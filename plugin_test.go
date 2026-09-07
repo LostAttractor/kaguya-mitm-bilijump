@@ -363,6 +363,9 @@ func TestCookieIsolationAndPersistentResults(t *testing.T) {
 		await(t, state.done)
 	}
 	stop()
+	if snapshot := p.Report().(report); snapshot.Cached != 3 || len(snapshot.Tasks) != 1 || len(snapshot.Tasks[0].Contexts) != 3 {
+		t.Fatalf("client tasks must stay isolated but share one video row: %+v", snapshot)
+	}
 	seenMu.Lock()
 	if !seen["SESSDATA=client-a"] || !seen["SESSDATA=client-b"] || !seen[""] || len(seen) != 3 {
 		t.Error("cookies crossed client boundaries")

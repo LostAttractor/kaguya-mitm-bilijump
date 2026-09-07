@@ -40,6 +40,14 @@ type taskStatus struct {
 type taskReport struct {
 	taskStatus
 	Segments []segment `json:"segments,omitempty"`
+	// Present only for a video with multiple request contexts. The first is
+	// the representative shown in the table; each retains its own outcome.
+	Contexts []taskContext `json:"contexts,omitempty"`
+}
+
+type taskContext struct {
+	taskStatus
+	Segments []segment `json:"segments,omitempty"`
 }
 
 type totals struct {
@@ -70,17 +78,23 @@ type report struct {
 	Tasks           []taskReport  `json:"tasks"`
 }
 
-// Report includes all active tasks and at most 20 recent completed tasks.
-// Counters describe live entries; Totals are cumulative since this activation.
+// Report groups tasks by video, retaining all request contexts within a group.
+// It includes all active videos and at most 20 recent completed videos.
+// Counters still describe live task entries, not grouped table rows;
+// Totals are cumulative since this activation.
 // Video context is intentional. Credentials, client addresses and subtitle URLs
 // never leave the plugin through this report.
 func (p *bilijump) Report() any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, BilibiliAPI: p.api, Totals: p.totals, Tasks: make([]taskReport, 0)}
-	recent := make([]taskReport, 0)
+	type keyedTask struct {
+		key string
+		taskReport
+	}
+	tasks := make([]keyedTask, 0, len(p.entries))
 	now := time.Now()
-	for _, e := range p.entries {
+	for key, e := range p.entries {
 		if e.finished() && e.State != stateRetryWait && !now.Before(e.expires) {
 			continue
 		}
@@ -103,6 +117,9 @@ func (p *bilijump) Report() any {
 			status.InvalidCookie++
 		}
 		task := taskReport{taskStatus: e.taskStatus, Segments: slices.Clone(e.ads)}
+		if task.BVID == "" {
+			task.BVID = bvidForAid(task.AID)
+		}
 		if !task.StartedAt.IsZero() {
 			end := task.FinishedAt
 			if end.IsZero() {
@@ -113,19 +130,99 @@ func (p *bilijump) Report() any {
 				task.StageElapsedMS = max(0, end.Sub(task.StageStartedAt).Milliseconds())
 			}
 		}
-		if !e.finished() {
-			status.Tasks = append(status.Tasks, task)
-		} else if !task.FinishedAt.IsZero() {
-			recent = append(recent, task)
+		if !e.finished() || !task.FinishedAt.IsZero() {
+			tasks = append(tasks, keyedTask{key, task})
 		}
 	}
-	sort.Slice(status.Tasks, func(i, j int) bool { return status.Tasks[i].QueuedAt.Before(status.Tasks[j].QueuedAt) })
-	sort.Slice(recent, func(i, j int) bool { return recent[i].FinishedAt.After(recent[j].FinishedAt) })
+
+	// Prefer a running task, then a queued task, otherwise the latest attempt.
+	// The private cache key breaks timestamp ties without exposing credentials
+	// or addresses, and prevents map iteration from changing the chosen row.
+	sort.Slice(tasks, func(i, j int) bool {
+		a, b := tasks[i], tasks[j]
+		if x, y := taskPriority(a.State), taskPriority(b.State); x != y {
+			return x < y
+		}
+		if x, y := taskAttemptTime(a.taskStatus), taskAttemptTime(b.taskStatus); !x.Equal(y) {
+			return x.After(y)
+		}
+		return a.key < b.key
+	})
+	groups := make([]taskReport, 0, len(tasks))
+	indices := make(map[string]int)
+	for _, task := range tasks {
+		key := taskVideoKey(task.taskStatus, task.key)
+		if index, ok := indices[key]; ok {
+			group := &groups[index]
+			if len(group.Contexts) == 0 {
+				group.Contexts = append(group.Contexts, taskContext{group.taskStatus, slices.Clone(group.Segments)})
+			}
+			group.Contexts = append(group.Contexts, taskContext{task.taskStatus, task.Segments})
+			// A video title can be filled from another context. State, model,
+			// intervals and timings always belong to the selected attempt.
+			if group.Title == "" {
+				group.Title = task.Title
+			}
+		} else {
+			indices[key] = len(groups)
+			groups = append(groups, task.taskReport)
+		}
+	}
+	recent := make([]taskReport, 0, len(groups))
+	for _, group := range groups {
+		if taskPriority(group.State) < 2 {
+			status.Tasks = append(status.Tasks, group)
+		} else {
+			recent = append(recent, group)
+		}
+	}
+	sort.SliceStable(status.Tasks, func(i, j int) bool { return status.Tasks[i].QueuedAt.Before(status.Tasks[j].QueuedAt) })
+	sort.SliceStable(recent, func(i, j int) bool {
+		return taskAttemptTime(recent[i].taskStatus).After(taskAttemptTime(recent[j].taskStatus))
+	})
 	if len(recent) > 20 {
 		recent = recent[:20]
 	}
 	status.Tasks = append(status.Tasks, recent...)
 	return status
+}
+
+func taskPriority(state string) int {
+	switch state {
+	case stateRunning:
+		return 0
+	case stateQueued:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func taskAttemptTime(task taskStatus) time.Time {
+	if !task.QueuedAt.IsZero() {
+		return task.QueuedAt
+	}
+	if !task.StartedAt.IsZero() {
+		return task.StartedAt
+	}
+	return task.FinishedAt
+}
+
+func taskVideoKey(task taskStatus, fallback string) string {
+	if task.CID == 0 {
+		return "entry:" + fallback
+	}
+	bvid := task.BVID
+	if bvid == "" {
+		bvid = bvidForAid(task.AID)
+	}
+	if bvid != "" {
+		return fmt.Sprintf("bv:%s:%d", bvid, task.CID)
+	}
+	if task.AID != 0 {
+		return fmt.Sprintf("av:%d:%d", task.AID, task.CID)
+	}
+	return "entry:" + fallback
 }
 
 // adTimeRanges uses the original video timeline, before airborne cue offsets.

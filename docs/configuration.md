@@ -209,6 +209,14 @@ dae mitm bilijump status --json               # Full task details; segments keep
 ```
 
 The top of status shows the configured model and the time budget for the whole task. The table is aligned by display width, titles longer than 48 columns are truncated, and multiple ad intervals are shown on separate lines in the same cell.
+The same BV/CID appears as one row in the table, and different CIDs (parts) are shown separately. When client addresses (including IPv4/IPv6) or Cookies differ,
+recognition and caching still use separate request contexts, so a logged-out result does not suppress recognition after login. When multiple contexts exist, a `CONTEXTS` column is added,
+and `Request contexts:` lists the state and elapsed time of each of the video's contexts on one line.
+The table prefers a running task, then a queued task, otherwise the most recent attempt; among tasks of the same kind, the most recently queued one is chosen.
+The row's state, model, ad intervals and elapsed time all belong to the same selected task; a missing title can be filled in from other contexts of the same video.
+`Active:` and `Errors:` keep the running and error details of each context; numbers such as `[context 1/2]` follow the order in the current report and may change after a refresh.
+For example, when the same video gets `no_subtitle` and `awaiting request` in different contexts, both results are kept; this does not mean that all clients have no subtitles or all encountered failures.
+`Current` at the top still counts actual task entries, so it may differ from the number of merged table rows.
 `MODEL` shows the model name being requested or actually returned; a `success/cloud` row shows the model name from the cloud cache record, which does not mean this machine called it.
 `MODEL` as `-` means the model has not been called yet or an older daemon provided no model information. Model names longer than 32 columns are truncated; active/error details and JSON keep the full name.
 `ADS` as `none` means success with no ads, and `-` means there is no successful result yet. The running stage is shown directly in the `STATE` column of the same row:
@@ -222,7 +230,9 @@ Error details show the relevant model, or explicitly show `Model: not called` wh
 `--json` keeps the full title, AID, stage, attempt count, reason and `segments: [{"start_time": 83, "end_time": 105}]` (in seconds), and provides `requested_model`, `stage_started_at`, `stage_elapsed_ms`, `configured_model` and `task_timeout_ms`.
 
 The command queries the running daemon through the local `/var/run/dae.sock`; it does not need `api_port` and does not start recognition tasks.
-Status includes all queued/running tasks and up to 20 recently completed tasks; BV/CID/title appear in local logs and status,
+Status includes all videos with queued/running tasks and up to 20 recently completed videos, merging the same BV/CID before applying the display limit;
+full task snapshots of multiple contexts are kept in JSON `tasks[].contexts[]`, where the first entry corresponds to the task selected for the table and only the title may be filled in for the table.
+A single context does not repeat `contexts`. BV/CID/title appear in local logs and status,
 while client IPs, Cookies, keys and subtitle URLs never enter the report. The disk cache still stores only hashed keys, ad intervals and expiry times.
 
 `queued`, `running`, `cached`, `retry_wait`, `failed`, `no_subtitle`, `missing_cookie`,
