@@ -18,7 +18,21 @@ See [examples/dae.conf](../examples/dae.conf) for the full configuration, includ
 
 `wait_timeout` and `task_timeout` are both business settings of `mitm.bilijump`. The host does not know about these two parameters; the Surge plugin's `script_timeout` and the sgmodule script `timeout` control the JS execution budget and are unrelated to the background recognition and response waiting here.
 
-A relative `cache_file` is resolved against `DAE_LOCATION_CACHE`. The file is replaced atomically, has permissions `0600`, and stores only hashed keys, ad intervals and expiry times; it does not store Cookies, API keys or subtitles. Different instances should use different files. After the model, endpoint, recognition prompt, client source or Cookie changes, results from the old context are not reused. Successful empty ad lists are cached too; failures only back off briefly in memory and must not be treated as "no ads". A reload cancels old tasks, and the new instance can read successful results already saved.
+A relative `cache_file` is resolved against `DAE_LOCATION_CACHE`. The file is replaced atomically, has permissions `0600`, and stores only hashed keys, ad intervals and expiry times; it does not store Cookies, API keys or subtitles. Different instances should use different files. After the model, endpoint, recognition prompt, client source or Cookie changes, results from the old context are not reused. Successful empty ad lists are cached too; failures, missing subtitles and credential problems are kept only in memory and must not be treated as "no ads". A reload cancels old tasks, and the new instance can read successful results already saved.
+
+## Domain and protocol matching
+
+The plugin only captures TCP 80/443 connections to `grpc.biliapi.net`, `app.bilibili.com`, `api.bilibili.com` and `www.bilibili.com`.
+Consistent with the upstream sgmodule, an enabled instance also blocks `api.biliapi.com`, `app.biliapi.com`, `api.biliapi.net` and `app.biliapi.net` with priority,
+so the App cannot bypass the plugin through these uncovered fallback API domains. These four rules take precedence over normal outbound routing and use dae's `block`,
+without emulating Surge's DNS No Record or TCP RST. After the instance is disabled, these plugin rules are removed on reload.
+
+Kernel domain matching relies on the regular DNS domain-to-IP mapping; when a mapping is missing, connections that were originally eBPF direct keep passing straight through the kernel.
+The plugin does not capture all TCP or all 443 connections just to read SNI/Host. If the client uses encrypted DNS, HTTPDNS or a stale cache, first confirm that resolution of the targets goes through dae.
+
+Supported gRPC endpoints accept uncompressed and gzip frames; gzip frames without `Grpc-Encoding` are also validated and decompressed.
+Data that explicitly declares another compression algorithm, corrupt frames and data over the size limit are left unchanged. Zero tasks does not necessarily mean the domains were not matched;
+no recognition task is created either when the request path, Content-Type or frame format is unsupported.
 
 ## How danmaku loads when the model is slow
 
@@ -34,22 +48,170 @@ To make the first danmaku response carry results when possible, set a bounded du
 
 When successful subtitle metadata from mobile `DmView` or web `/x/player/wbi/v2` or `/x/player/v2` is observed, the task is enqueued early and reuses the subtitle URLs in it. These responses do not wait for the model. Subtitle URLs arriving later can be supplied to an already queued task; if the anonymous web subtitle query fails, newly arriving App subtitle metadata can also resume recognition, still with only one model call and without waiting for the failure backoff to expire. Playback-info prewarming, metadata reuse and the persistent cache improve first-round timing, but cannot guarantee that the model finishes before the client preloads.
 
+## API cloud cache
+
+The cloud cache implementation is compatible with the Cloudflare D1 protocol used by the upstream [browser extension](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/BilibiliAiSkip/content.js#L290)
+and [Surge script](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/script/bilijump.protobuf.request.js).
+`cloud_cache` defaults to `true` and uses the browser extension's default endpoint and public client credentials, with no extra configuration needed.
+`cloud_writeback` defaults to `false`, so shared results are only queried; enable it explicitly when you want to share local recognition results.
+
+```dae
+bilijump {
+  # Keep the existing model settings such as api_url and model.
+  cloud_cache: true        # Enabled by default; set to false to disable.
+  cloud_writeback: false  # Set to true to enable result writeback.
+  cloud_timeout: 3s
+}
+```
+
+`cloud_api_url` defaults to the upstream [shared D1 query endpoint](https://api.cloudflare.com/client/v4/accounts/34c49ed8e1d2bd41c330fb65de4c5890/d1/database/c1ad567a-2375-49b4-83e2-d1de52a0902f/query).
+The default token comes from the browser extension's public client configuration. It can be overridden with `cloud_api_key` or `cloud_api_key_env`; the two cannot be set together.
+You can also specify your own compatible endpoint; the built-in token is used only for the upstream endpoint whose URL exactly matches the default, and is never sent automatically to a custom endpoint.
+Tokens required by a self-hosted endpoint must be configured explicitly; endpoints without authentication can omit the token. Cloud cache tokens are never mixed with model keys or Bilibili Cookies.
+`cloud_writeback: false` only queries, and `cloud_cache: false` disables all cloud operations; enabling writeback requires querying to be enabled as well.
+
+The processing order is **local cache → cloud query by CID → local subtitle/model recognition → writeback on success**:
+
+- A cloud hit needs no Bilibili video info, Cookie, subtitles or model configuration, and keeps the cloud model source and title. An empty `ads: []` is also a successful hit.
+- The query uses `SELECT data,model,title FROM bilijump WHERE cid = ? LIMIT 1`. The JSON in `result[0].results[0].data` is read, and timestamps may be numbers or numeric strings.
+- Only validated local recognition results are written back, including "no ads"; missing subtitles, Cookie problems and recognition failures are never written back. Cloud hits are not written back again either.
+- Writes use the upstream's nine columns: `aid,bid,cid,data,subtitle,title,type,model,tokens`. On a CID conflict, only `data,subtitle` are updated; the other columns keep their existing upstream values.
+- `data` contains `ads` and a nonempty `msg`; ad intervals use original-video seconds. The current model only extracts intervals, and the compatibility fields `product_name` and `ad_content` are written as empty strings.
+  `subtitle` is empty, `type` is `字幕`, and token usage takes the value actually returned by the model, or `null` when missing. Subtitle text, Cookies, model keys and client addresses are never uploaded.
+- Writeback runs after a successful recognition has been published, so requests waiting for danmaku need not wait for writeback; a failure keeps the local result and records the cloud write failure separately. Counts never report "injected" as "skipped".
+
+Queries and writeback use the daemon's runtime HTTP client, follow dae outbound routing and do not follow redirects.
+`cloud_timeout` defaults to 3 seconds and must be greater than 0 and at most 30 seconds; queries are also bounded by `task_timeout`.
+Writeback uses a separate `cloud_timeout` and is completed by the same worker before it accepts the next task; reload/stop cancels it and waits for it to finish.
+When the query fails or the record is invalid, local recognition continues if a model is configured. Without a model configuration, a cloud miss enters `retry_wait`, and the next matching request queries again after the backoff ends.
+
+What is shared with the upstream is the per-CID result, not partitioned by model, Cookie or client. The cloud protocol has no TTL; locally, successful and skipped results are still kept for `cache_ttl`,
+so new cloud revisions are not queried while the local entry still hits. After the cloud cache URL, credentials or switch change, local keys from the old cloud cache context are not reused.
+With `wait_timeout: 0s`, the first danmaku does not wait for the cloud query either; to make this response wait for the result, use the existing bounded wait setting.
+
+In `status`, `success/cloud` indicates a cloud result, and ad intervals are shown as usual; `--json` also includes `source`, `model`,
+`cloud_write` (`pending/saved/failed/canceled`) and `cloud_error`. `Cloud:` separately shows counts of hits, misses, query failures, pending writebacks, saved writebacks and writeback failures.
+When disabled, it explicitly shows `Cloud: disabled (local recognition only)` and no cloud queries are made.
+Older versions disable queries by default, and their CLI omits the `Cloud:` line entirely when disabled. After updating the binary and restarting the daemon, queries are enabled by default;
+if an existing configuration explicitly sets `cloud_cache: false`, remove that line or change it to `true` to use the default behavior.
+The first enablement switches the local cache context; replaying a video starts a query, without deleting the whole cache.
+Cloud read/write failures are not mixed into the failure/retry counts of successful recognition tasks. All these counts reset when the instance reloads.
+
+## Automatic skipping
+
+When the plugin is enabled, it processes the Chronos resource descriptions in `bilibili.app.view.v1.View/ViewProgress` and
+`bilibili.app.viewunite.v1.View/ViewProgress` responses, replacing `md5` and `file` and removing the original `sign`.
+The client then downloads the modified Chronos and performs automatic skipping when it receives an `airborne` danmaku whose content is `空指部已就位`;
+this content is a fixed marker recognized by the client. No additional sgmodule needs to be loaded, nor does this JavaScript need to run inside dae.
+
+Version mapping follows [Sparkle](https://github.com/kokoryh/Sparkle/blob/a4e25fb8befb8e91d20b131e92b5396507fc6b7a/src/script/bilibili/protobuf/handler.ts#L158),
+and resources are pinned to [Chronos commit 69a8996](https://github.com/kokoryh/chronos/tree/69a8996b1f1311b606021e3f194b0390280ab618).
+Known MD5 values match exactly; unknown versions follow the upstream approach and select the universal, HD or international resource by User-Agent.
+An unknown MD5 does not mean model recognition failed; it means there is no exact version mapping and the fallback resource has been written into the response, but its compatibility with the current client has not been verified.
+Logs use `selection=edition_fallback compatibility=unverified` and also show `original_md5`, the target `chronos` and `edition`.
+Each instance keeps the most recent 64 MD5/edition-branch combinations; the first occurrence of a combination is logged at **warn**, repeated rewrites only at **debug**, and counting restarts after a reload.
+For example, `e69d438bd71f425ec90b347b8ee720a5` has no verified exact mapping yet; it still falls back by client edition branch and is not marked as known compatible.
+Already replaced versions are no longer misidentified as unknown versions. Missing or corrupt resource descriptions, duplicate fields, unsupported encodings and error responses are left unchanged.
+
+The client must be able to reach `raw.githubusercontent.com` to download resources; that connection follows existing dae routing.
+`Bilijump: Chronos resource updated for automatic skipping` means the resource description was written into the response; it does not prove that the client downloaded or loaded it successfully.
+After updating dae and restarting the service, reopen the video to trigger `ViewProgress`; if necessary, fully quit and reopen the App.
+Resource selection and danmaku injection provide no client skip acknowledgment; `injected` only counts airborne actions written into responses.
+
+Automatic skipping still depends on the App being compatible with the resource version, the client loading the resource in time, and the ad danmaku arriving before its trigger time.
+If background recognition is too late, the danmaku segment has already returned, or playback has passed the trigger point, automatic skipping is not guaranteed for the current playback.
+
 ## Cookies and recognition limits
 
 The plugin captures request Cookies that actually pass through MITM on `api.bilibili.com`, `app.bilibili.com`, `www.bilibili.com` and `grpc.biliapi.net`. They are isolated by the client source IP seen by dae; at most 256 sources are kept in memory, and entries are invalidated after 1 hour without updates; a changed source IP requires capturing again. Multiple users sharing one source IP cannot be told apart, so IP isolation must not be understood as user authentication; when a fixed account is needed, disable automatic capture, use explicit credentials and restrict the host's client scope.
 
 Only `SESSDATA`, `bili_jct`, `DedeUserID`, `DedeUserID__ckMd5`, `buvid3` and `buvid4` are kept. Cookies are sent only to fixed Bilibili APIs; the subtitle CDN receives no Cookies, and the model receives only the title, duration, subtitles and its own API key. The runtime client uses no `Cookie jar` and does not follow redirects automatically. Set `capture_cookie: false` to use only explicit credentials.
 
-**MITM can only obtain Cookies that requests actually carry.** The App's gRPC login metadata/access token cannot be used directly as a web `SESSDATA`. If a usable subtitle URL returned to the App has already been observed, the subtitles can be downloaded directly; otherwise `cookie_env` may be needed, or Bilibili can be visited in a logged-in browser on the same source device. When there are no subtitles, the login has expired, the API requires a new WBI signature, or requests are rate-limited, the original danmaku is kept and a failure reason without credentials is logged.
+**MITM can only obtain Cookies that requests actually carry.** The App's gRPC login metadata/access token cannot be used directly as a web `SESSDATA`. If a usable subtitle URL returned to the App has already been observed, the subtitles can be downloaded directly; otherwise `cookie_env` may be needed, or Bilibili can be visited in a logged-in browser on the same source device. When there are no subtitles, the login has expired, the API requires a new WBI signature, or requests are rate-limited, the original danmaku is kept; the log records the skip reason, credential problem or API error separately.
 
-Intervals returned by the model must be valid numbers within the current part's duration; overlapping intervals are merged. Airborne actions are added only to the 6-minute danmaku segment they belong to, use the real CID, and avoid duplicating an existing action with the same target. The model may misjudge; how airborne cues and skips actually behave depends on the mobile client's support for `airborne`.
+Intervals returned by the model must be valid numbers within the current part's duration; overlapping intervals are merged. Airborne actions are added only to the 6-minute danmaku segment they belong to, use the real CID, and avoid duplicating an existing action with the same target. The model may misjudge; automatic skipping is performed on the client by the Chronos resources described above.
 
 ## Support scope and verification
 
 Currently supported are regular video requests (`type=1`) to `bilibili.community.service.dm.v1.DM/DmSegMobile` on `grpc.biliapi.net` / `app.bilibili.com`, including single-message gRPC, HTTP/gRPC gzip, and preservation of unknown fields and trailers. Unrecognized encodings and corrupt or over-limit messages pass through unchanged. The request snapshot limit is 64 KiB, the response and decompressed message limit is 4 MiB, and the model subtitle input limit is 256 KiB; exceeding a limit never truncates the input and then claims recognition is complete.
 
-Recognition currently uses existing Bilibili subtitles. There is no audio download/ASR, cloud public database read/write, web player skipping or HTTP/3 decryption, and enhancements of the original sgmodule such as home-page cleanup are not included. When stacked with other rewriting plugins on the same request, the host's configuration order applies; enabling only one set of airborne injection logic is recommended.
+Local recognition uses existing Bilibili subtitles; cloud hits can directly use upstream cached recognition results from subtitles or audio. There is no audio download/ASR, web player skipping or HTTP/3 decryption, and enhancements of the original sgmodule such as home-page cleanup are not included. When stacked with other rewriting plugins on the same request, the host's configuration order applies; enabling only one set of airborne injection logic is recommended.
 
-Offline tests cover asynchronous recognition, caching, cancellation, credential isolation and gRPC rewriting without using real accounts or paid models; end-to-end verification with real iOS/Android Apps is not yet complete.
+Offline tests cover asynchronous recognition, caching, cancellation, credential isolation, D1 cache reads/writes and error fallback, Chronos version mapping, automatic-skip markers and gRPC rewriting without using real accounts or paid models; end-to-end verification with real iOS/Android Apps is not yet complete.
 
-The entry point is [`setup.go`](../setup.go); see the [README](../README.md) for build steps. The status API's `details` provides `queued` (queued), `pending` (queued and running), `cached` (valid successful results) and `retry` (failed results still in backoff); it contains no video identifiers, Cookies or API keys.
+## Logs and status
+
+`global.log_level: info` is enough to see queueing, start, fetching video info, checking/downloading subtitles, calling the model, completion and airborne injection.
+All messages take the form `Bilijump: <action or result>`; progress uses verbs and no longer prints internal names such as `video_metadata` directly.
+Logs keep `bvid`, `cid` and the `title` once obtained; `aid` is used instead when the BV cannot be obtained. `attempt` is shown only on retries.
+The start message shows `task_timeout` (the time budget for the whole recognition); progress logs show `elapsed` accumulated since the task started (such as `853ms`, `12.5s`), and completion or failure also shows `step_elapsed` for the last step.
+Success shows the number of ad intervals and `ranges=01:23–01:45,05:10–05:30`; when there are no ads it shows `no ads found`.
+Model call logs use `source=<configured model name>`; completion or failure prefers the model name returned by the API and falls back to the configured value when the API provides no valid name.
+Cloud hits still show `source=cloud model=<recorded model name>`. In JSON status, `source` still denotes the `model`/`cloud` source category and `model` holds the model name; cloud writeback also uses the name recorded for this recognition.
+When the name returned by the API differs from the requested configured name, result logs also show `requested_model`, making it easy to confirm what a model alias actually resolved to. When a cloud cache miss or query failure falls through to local recognition, the `configured_model` used next is logged explicitly.
+Cloud cache writeback logs its start and its completion/failure separately, with its own `write_elapsed` duration that is not mixed with recognition time.
+For example, `Bilijump: recognition completed; no ads found source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
+Intervals use the original video timeline; fractional values show at most milliseconds, and times over one hour use `H:MM:SS`.
+A normal no-subtitle skip has no `error` or `ads=0`; Cookie problems state directly that credentials need to be supplied or updated next.
+Error logs show the failing `service` and the original status code or error description, and provide a `hint` for authentication failures, rate limiting, rejected requests, connection failures and similar errors.
+For example, HTTP 412 while fetching video info means the failure occurred in the Bilibili API request stage; the rejection reason is not guessed from it, nor is it recorded as a model call failure.
+Retryable errors show both `retry_after` and `retry_at`; after expiry the plugin still waits for a new matching request and does not retry automatically.
+Internal `event`, `stage` and `state` are no longer printed one by one; detailed task status is still available through `status --json`.
+
+For example, progress and result for one video (log prefix and title omitted):
+
+```text
+Bilijump: fetching video info bvid=BV1ni8s6SEkv cid=41178828342
+Bilijump: checking subtitle availability bvid=BV1ni8s6SEkv cid=41178828342
+Bilijump: no subtitles available; recognition skipped bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
+```
+
+Even if the video info request fails, the BV can still be derived from a valid AID; logs do not output Cookies, API keys, subtitle text or URLs with parameters.
+
+- `no_subtitle`: when login/subtitle access conditions are clear and the subtitle list is empty, or a valid subtitle track has no text, a normal skip is logged at **info**. The model is not called, and nothing counts as a failure or retry.
+- `missing_cookie`: no usable `SESSDATA`, so it cannot be determined whether subtitles are hidden by login conditions; a **warn** suggests configuring `cookie_env` or capturing a login Cookie. Device Cookies such as buvid alone do not count as a provided login Cookie.
+- `invalid_cookie`: `SESSDATA` was provided but the API still explicitly requires login; a **warn** suggests updating credentials.
+- An empty response without login/access evidence is not inferred as no subtitles; specific errors such as `subtitle_unavailable` are kept.
+- HTTP 412, 429, 5xx, connection errors and timeouts count as failures and enter `retry_wait`; logs give the actual error, `retry_after` and a note that a new request can retry after the backoff ends. 412 does not mean no subtitles or a missing Cookie.
+- Other errors, such as model authentication failures and invalid responses, are `failed`. Logs do not output Cookies, API keys, subtitle text or URLs with parameters.
+
+```sh
+dae mitm status                              # Summary of all plugins
+dae mitm status --json                       # Full report
+dae mitm bilijump status                     # BV/CID, state, elapsed time, ad intervals and title
+dae mitm bilijump status --instance personal  # Filter by configured instance ID
+dae mitm bilijump status --json               # Full task details; segments keep raw seconds
+```
+
+The top of status shows the configured model and the time budget for the whole task. The table is aligned by display width, titles longer than 48 columns are truncated, and multiple ad intervals are shown on separate lines in the same cell.
+`MODEL` shows the model name being requested or actually returned; a `success/cloud` row shows the model name from the cloud cache record, which does not mean this machine called it.
+`MODEL` as `-` means the model has not been called yet or an older daemon provided no model information. Model names longer than 32 columns are truncated; active/error details and JSON keep the full name.
+`ADS` as `none` means success with no ads, and `-` means there is no successful result yet. The running stage is shown directly in the `STATE` column of the same row:
+`fetching video info`, `checking subtitles`, `downloading subtitles`,
+`calling model` or `checking cloud cache`; retries show the attempt number such as `(#2)`.
+`ELAPSED` is the elapsed time of the whole task; the `Active:` section additionally shows the current step, that step's elapsed time, the total elapsed time and the full model name.
+`retry cooldown` means the cooldown is still running, and `awaiting request` means the cooldown has ended and a new matching request is awaited; when an older daemon lacks the retry time, `awaiting retry` is shown without inferring that its cooldown has ended.
+Error details are separated from the table by a blank line and shown in a separate `Errors:` section: the video BV/CID on its own line, and the next line describing the failed action and reason;
+videos are separated by blank lines, without leading indentation. No-subtitle results show the state only once without an extra error description; failures and Cookie problems keep detailed reasons.
+Error details show the relevant model, or explicitly show `Model: not called` when the failure happened before the model call, followed by checks to perform and retry conditions. Cloud cache writeback failures are described separately, and successful local recognition results remain usable.
+`--json` keeps the full title, AID, stage, attempt count, reason and `segments: [{"start_time": 83, "end_time": 105}]` (in seconds), and provides `requested_model`, `stage_started_at`, `stage_elapsed_ms`, `configured_model` and `task_timeout_ms`.
+
+The command queries the running daemon through the local `/var/run/dae.sock`; it does not need `api_port` and does not start recognition tasks.
+Status includes all queued/running tasks and up to 20 recently completed tasks; BV/CID/title appear in local logs and status,
+while client IPs, Cookies, keys and subtitle URLs never enter the report. The disk cache still stores only hashed keys, ad intervals and expiry times.
+
+`queued`, `running`, `cached`, `retry_wait`, `failed`, `no_subtitle`, `missing_cookie`,
+and `invalid_cookie` are counts of current in-memory entries. `cached` includes empty ad lists successfully returned by the model.
+`totals` accumulate from instance start and reset after a reload: `started` is the number of actual starts, `succeeded` the number of successes,
+`failed` the number of failed attempts, `retries` increases only when a subsequent retry after a failure actually starts, and `injected` is the number of airborne actions written into responses;
+no-subtitle results and the two kinds of Cookie problems are counted separately and not mixed into `failed`/`retries`.
+The text summary shows cumulative failures as `failed_attempts` and written actions as `cues_added`, to distinguish them from the current number of `failed` entries and from the number of actual client skips. Attempts that enter `retry_wait` after a failure still count as cumulative failures, so a current `failed=0` and cumulative failures above 0 can hold at the same time.
+
+The plugin has no timed retry loop: after `retry_wait` expires, it still waits for the next matching request before retrying, so "waiting to retry" does not mean
+"retrying". Other finished results suppress duplicate tasks within `cache_ttl`; new credentials create a separate context, and a newly observed
+usable subtitle URL can immediately resume a task whose subtitle discovery failed. After cache capacity limits or eviction, in-memory entries and task history disappear.
+
+Check `started`/the current stage first, then `succeeded` and `injected`: only when recognition succeeds with ads found and the client subsequently
+requests the corresponding segment can airborne actions appear. With `wait_timeout: 0s`, danmaku already returned still cannot be updated.
+
+The implementation entry point is [`setup.go`](../setup.go), commands are in [`command.go`](../command.go), and build steps are in the [README](../README.md).

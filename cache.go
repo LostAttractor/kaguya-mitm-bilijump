@@ -46,7 +46,7 @@ func (p *bilijump) loadCache() {
 		if err != nil {
 			continue
 		}
-		state := &entry{done: make(chan struct{}), finished: true, success: true, ads: ads, expires: result.Expires, used: now}
+		state := &entry{done: make(chan struct{}), taskStatus: taskStatus{State: stateSuccess, Ads: len(ads)}, ads: ads, expires: result.Expires, used: now}
 		close(state.done)
 		p.entries[key] = state
 		if len(p.entries) >= p.conf.CacheEntries {
@@ -65,7 +65,7 @@ func (p *bilijump) saveCache() {
 	data := make(map[string]cachedResult)
 	now := time.Now()
 	for key, state := range p.entries {
-		if state.finished && state.success && now.Before(state.expires) {
+		if state.State == stateSuccess && now.Before(state.expires) {
 			data[key] = cachedResult{state.ads, state.expires}
 		}
 	}
@@ -103,6 +103,6 @@ func writeCache(path string, raw []byte) error {
 
 func (p *bilijump) cacheWarning() {
 	if p.log != nil {
-		p.log("cannot load or save bilijump cache; using memory cache")
+		p.log.Warn("cannot load or save cache; using memory cache")
 	}
 }

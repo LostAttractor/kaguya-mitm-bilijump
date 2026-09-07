@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	log "github.com/sirupsen/logrus"
 )
 
 func (p *bilijump) enqueue(source, cookie string, v video) *entry {
@@ -20,7 +23,7 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 		// A player response may carry both identifiers; mobile requests use aid.
 		identity = fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d", recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, v.Aid, v.CID)
 	}
-	hash := sha256.Sum256([]byte(identity))
+	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + identity))
 	key := hex.EncodeToString(hash[:])
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -28,21 +31,30 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 		return nil
 	}
 	now := time.Now()
+	attempt := 1
+	if v.BVID == "" {
+		v.BVID = bvidForAid(v.Aid)
+	}
 	if state := p.entries[key]; state != nil {
 		newSubtitle := v.SubtitleURL != "" && state.subtitleURL == ""
-		if newSubtitle && !state.finished {
+		if newSubtitle && !state.finished() {
 			state.subtitleURL = v.SubtitleURL
 		}
-		if !state.finished || now.Before(state.expires) && !(state.needsSubtitle && newSubtitle) {
+		if !state.finished() || now.Before(state.expires) && !(state.needsSubtitle && newSubtitle) {
 			state.used = now
+			if state.BVID == "" {
+				state.BVID, state.AID, state.CID = v.BVID, v.Aid, v.CID
+			}
 			return state
 		}
-		delete(p.entries, key)
+		if state.State == stateRetryWait || state.State == stateFailed {
+			attempt = state.Attempt + 1
+		}
 	}
-	if len(p.entries) >= p.conf.CacheEntries {
+	if p.entries[key] == nil && len(p.entries) >= p.conf.CacheEntries {
 		oldest := ""
 		for k, state := range p.entries {
-			if state.finished && (oldest == "" || state.used.Before(p.entries[oldest].used)) {
+			if state.finished() && (oldest == "" || state.used.Before(p.entries[oldest].used)) {
 				oldest = k
 			}
 		}
@@ -51,12 +63,14 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 		}
 		delete(p.entries, oldest)
 	}
-	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL}
+	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, taskStatus: taskStatus{State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}}
 	select {
-	case p.queue <- job{v, cookie, state}:
+	case p.queue <- job{video: v, cookie: cookie, entry: state}:
 		p.entries[key] = state
+		p.logTask(log.InfoLevel, "recognition queued", state.taskStatus, nil)
 		return state
 	default:
+		p.logTask(log.WarnLevel, "queue full; recognition skipped", state.taskStatus, nil)
 		return nil
 	}
 }
@@ -69,8 +83,6 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 	}
 	p.running = true
 	p.mu.Unlock()
-	// Keep the runtime transport (including dae routing), but never inherit a
-	// cookie jar or follow redirects carrying credentials to another endpoint.
 	client := *runtimeClient
 	client.Jar = nil
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -85,36 +97,7 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 					if ctx.Err() != nil {
 						return
 					}
-					budget, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
-					p.mu.Lock()
-					task.video.SubtitleURL = task.entry.subtitleURL
-					p.mu.Unlock()
-					ads, err := p.recognize(budget, &client, task.video, task.cookie)
-					p.mu.Lock()
-					// A DmView response can arrive while an early playback job
-					// is discovering subtitles. Consume that new input once,
-					// within the same budget, before publishing a failure.
-					if errors.Is(err, errSubtitleMetadata) && budget.Err() == nil && task.video.SubtitleURL == "" && task.entry.subtitleURL != "" {
-						task.video.SubtitleURL = task.entry.subtitleURL
-						p.mu.Unlock()
-						ads, err = p.recognize(budget, &client, task.video, task.cookie)
-						p.mu.Lock()
-					}
-					cancel()
-					task.entry.ads, task.entry.success, task.entry.finished = ads, err == nil, true
-					task.entry.needsSubtitle = errors.Is(err, errSubtitleMetadata)
-					ttl := p.conf.CacheTTL
-					if err != nil {
-						ttl = p.conf.RetryAfter
-					}
-					task.entry.expires = time.Now().Add(ttl)
-					close(task.entry.done)
-					p.mu.Unlock()
-					if err == nil {
-						p.saveCache()
-					} else if ctx.Err() == nil && p.log != nil {
-						p.log(fmt.Sprintf("cid %d: %v; original danmaku retained", task.video.CID, err))
-					}
+					p.runTask(ctx, &client, task)
 				}
 			}
 		})
@@ -128,8 +111,8 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, state := range p.entries {
-		if !state.finished {
-			state.finished = true
+		if !state.finished() {
+			state.State, state.FinishedAt = stateCanceled, time.Now()
 			close(state.done)
 		}
 	}
@@ -137,4 +120,112 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 		<-p.queue
 	}
 	return nil
+}
+
+func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
+	budget, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
+	defer cancel()
+	p.mu.Lock()
+	task.entry.State, task.entry.StartedAt = stateRunning, time.Now()
+	task.video.SubtitleURL = task.entry.subtitleURL
+	p.totals.Started++
+	if task.entry.Attempt > 1 {
+		p.totals.Retries++
+	}
+	snapshot := task.entry.taskStatus
+	p.mu.Unlock()
+	p.logTask(log.InfoLevel, "recognition started", snapshot, log.Fields{"has_cookie": hasSession(task.cookie), "task_timeout": p.conf.TaskTimeout.String()})
+	ads, err := p.recognizeWithCache(budget, client, &task)
+	p.mu.Lock()
+	if errors.Is(err, errSubtitleMetadata) && budget.Err() == nil && task.video.SubtitleURL == "" && task.entry.subtitleURL != "" {
+		task.video.SubtitleURL = task.entry.subtitleURL
+		p.mu.Unlock()
+		ads, err = p.recognize(budget, client, &task)
+		p.mu.Lock()
+	}
+	state := task.entry
+	state.ads, state.Ads = ads, len(ads)
+	state.needsSubtitle = errors.Is(err, errSubtitleMetadata)
+	state.FinishedAt = time.Now()
+	ttl := p.conf.CacheTTL
+	level, message := log.InfoLevel, "recognition completed"
+	if err == nil {
+		state.State = stateSuccess
+		p.totals.Succeeded++
+	} else if ctx.Err() != nil {
+		state.State = stateCanceled
+		message = "recognition canceled"
+	} else {
+		state.State, state.Reason, state.Error = stateFailed, "recognition_error", err.Error()
+		var detail *failure
+		if errors.As(err, &detail) {
+			state.Reason = detail.kind
+			if detail.retryable {
+				state.State = stateRetryWait
+				ttl = p.conf.RetryAfter
+				state.RetryAt = state.FinishedAt.Add(ttl)
+			}
+			switch detail.kind {
+			case stateNoSubtitle, stateMissingCookie, stateInvalidCookie:
+				state.State = detail.kind
+			}
+		}
+		level, message = log.WarnLevel, "recognition failed while "+stageAction(state.Stage)
+		switch state.State {
+		case stateNoSubtitle:
+			p.totals.NoSubtitle++
+			level, message = log.InfoLevel, "no subtitles available; recognition skipped"
+		case stateMissingCookie:
+			p.totals.MissingCookie++
+			message = "login Cookie missing; cannot determine subtitle availability; configure cookie_env or capture a logged-in Cookie"
+		case stateInvalidCookie:
+			p.totals.InvalidCookie++
+			message = "login Cookie not accepted; refresh the Cookie and try again"
+		default:
+			p.totals.Failed++
+		}
+	}
+	if state.State == stateSuccess && state.Source == "model" && p.conf.CloudCache && p.conf.CloudWriteback {
+		state.CloudWrite = "pending"
+		p.cloud.Pending++
+	}
+	state.expires = state.FinishedAt.Add(ttl)
+	snapshot = state.taskStatus
+	p.mu.Unlock()
+	fields := log.Fields{"elapsed": snapshot.FinishedAt.Sub(snapshot.StartedAt).Round(time.Millisecond).String()}
+	if !snapshot.StageStartedAt.IsZero() {
+		fields["step_elapsed"] = snapshot.FinishedAt.Sub(snapshot.StageStartedAt).Round(time.Millisecond).String()
+	}
+	if snapshot.State == stateSuccess {
+		fields["ads"] = snapshot.Ads
+		if snapshot.Source == "cloud" {
+			message = "shared cache hit"
+		}
+		if snapshot.Ads == 0 {
+			message += "; no ads found"
+		} else {
+			fields["ranges"] = strings.Join(adTimeRanges(ads), ",")
+		}
+	}
+	if snapshot.State == stateFailed || snapshot.State == stateRetryWait {
+		fields["error"] = taskErrorDetail(snapshot)
+		fields["service"] = stageService(snapshot.Stage)
+		if hint := taskRecoveryHint(snapshot); hint != "" {
+			fields["hint"] = hint
+		}
+	}
+	if !snapshot.RetryAt.IsZero() {
+		fields["retry_after"] = p.conf.RetryAfter.String()
+		fields["retry_at"] = snapshot.RetryAt.Format(time.RFC3339)
+		message += "; waiting for a new matching request after cooldown"
+	}
+	p.logTask(level, message, snapshot, fields)
+	// Publish completion after its diagnostic, so status/tests can observe both.
+	close(state.done)
+	if err == nil {
+		p.saveCache()
+		if snapshot.CloudWrite == "pending" {
+			p.storeCloud(ctx, client, &task, ads)
+		}
+	}
 }

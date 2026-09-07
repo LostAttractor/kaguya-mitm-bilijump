@@ -16,29 +16,38 @@ import (
 )
 
 type config struct {
-	APIURL        string
-	APIKey        string
-	APIKeyEnv     string
-	Model         string
-	Cookie        string
-	CookieEnv     string
-	CaptureCookie bool
-	CacheFile     string
-	WaitTimeout   time.Duration
-	TaskTimeout   time.Duration
-	CacheTTL      time.Duration
-	RetryAfter    time.Duration
-	Workers       int
-	QueueSize     int
-	CacheEntries  int
+	APIURL         string
+	APIKey         string
+	APIKeyEnv      string
+	Model          string
+	Cookie         string
+	CookieEnv      string
+	CaptureCookie  bool
+	CloudCache     bool
+	CloudWriteback bool
+	CloudAPIURL    string
+	CloudAPIKey    string
+	CloudAPIKeyEnv string
+	CloudTimeout   time.Duration
+	CacheFile      string
+	WaitTimeout    time.Duration
+	TaskTimeout    time.Duration
+	CacheTTL       time.Duration
+	RetryAfter     time.Duration
+	Workers        int
+	QueueSize      int
+	CacheEntries   int
 }
 
 func parseConfig(section *config_parser.Section) (config, error) {
-	c := config{CaptureCookie: true, TaskTimeout: 120 * time.Second, CacheTTL: 24 * time.Hour, RetryAfter: time.Minute, Workers: 2, QueueSize: 32, CacheEntries: 512}
+	c := config{CloudCache: true, CloudWriteback: false, CloudAPIURL: defaultCloudAPIURL, CloudTimeout: 3 * time.Second, CaptureCookie: true, TaskTimeout: 120 * time.Second, CacheTTL: 24 * time.Hour, RetryAfter: time.Minute, Workers: 2, QueueSize: 32, CacheEntries: 512}
 	err := plugin.DecodeSettings(section, map[string]any{
 		"api_url": &c.APIURL, "api_key": &c.APIKey, "api_key_env": &c.APIKeyEnv, "model": &c.Model,
 		"cookie": &c.Cookie, "cookie_env": &c.CookieEnv, "capture_cookie": &c.CaptureCookie,
-		"cache_file": &c.CacheFile, "wait_timeout": &c.WaitTimeout, "task_timeout": &c.TaskTimeout,
+		"cloud_cache": &c.CloudCache, "cloud_writeback": &c.CloudWriteback,
+		"cloud_api_url": &c.CloudAPIURL, "cloud_api_key": &c.CloudAPIKey, "cloud_api_key_env": &c.CloudAPIKeyEnv,
+		"cloud_timeout": &c.CloudTimeout,
+		"cache_file":    &c.CacheFile, "wait_timeout": &c.WaitTimeout, "task_timeout": &c.TaskTimeout,
 		"cache_ttl": &c.CacheTTL, "retry_after": &c.RetryAfter, "workers": &c.Workers,
 		"queue_size": &c.QueueSize, "cache_entries": &c.CacheEntries,
 	})
@@ -49,7 +58,7 @@ func (c *config) validate() error {
 	for _, secret := range []struct {
 		value *string
 		env   string
-	}{{&c.APIKey, c.APIKeyEnv}, {&c.Cookie, c.CookieEnv}} {
+	}{{&c.APIKey, c.APIKeyEnv}, {&c.Cookie, c.CookieEnv}, {&c.CloudAPIKey, c.CloudAPIKeyEnv}} {
 		if secret.env != "" {
 			if *secret.value != "" {
 				return errors.New("configure a secret value or its environment variable, not both")
@@ -63,12 +72,27 @@ func (c *config) validate() error {
 			return errors.New("invalid bilijump credential")
 		}
 	}
-	u, err := url.Parse(c.APIURL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" {
-		return errors.New("api_url must be a complete HTTP(S) chat completions endpoint")
+	if c.CloudCache {
+		if !validAPIEndpoint(c.CloudAPIURL) {
+			return errors.New("cloud_api_url must be a complete HTTP(S) D1 query endpoint")
+		}
+		if c.CloudAPIKey == "" && c.CloudAPIURL == defaultCloudAPIURL {
+			c.CloudAPIKey = defaultCloudAPIKey
+		}
 	}
-	if strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 {
-		return errors.New("model is required and must be at most 256 bytes")
+	if !c.CloudCache || c.APIURL != "" || c.Model != "" || c.APIKey != "" {
+		if !validAPIEndpoint(c.APIURL) {
+			return errors.New("api_url must be a complete HTTP(S) chat completions endpoint")
+		}
+		if strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 {
+			return errors.New("model is required and must be at most 256 bytes")
+		}
+	}
+	if c.CloudWriteback && !c.CloudCache {
+		return errors.New("cloud_writeback requires cloud_cache")
+	}
+	if c.CloudTimeout <= 0 || c.CloudTimeout > 30*time.Second {
+		return errors.New("cloud_timeout must be positive and at most 30s")
 	}
 	if c.Workers < 1 || c.Workers > 16 || c.QueueSize < 1 || c.QueueSize > 1024 || c.CacheEntries < c.Workers+c.QueueSize || c.CacheEntries > 8192 {
 		return errors.New("require workers 1..16, queue_size 1..1024, and cache_entries workers+queue_size..8192")
@@ -83,4 +107,9 @@ func (c *config) validate() error {
 		}
 	}
 	return nil
+}
+
+func validAPIEndpoint(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	return err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Fragment == ""
 }

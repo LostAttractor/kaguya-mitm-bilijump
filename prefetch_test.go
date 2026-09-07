@@ -120,7 +120,7 @@ func TestObservedSubtitleRescuesAnonymousPrefetch(t *testing.T) {
 			if when == "after-failure" {
 				close(release)
 				await(t, state.done)
-				if state.success || !state.needsSubtitle {
+				if state.State == stateSuccess || !state.needsSubtitle {
 					t.Fatal("anonymous lookup did not fail as expected")
 				}
 			}
@@ -130,7 +130,7 @@ func TestObservedSubtitleRescuesAnonymousPrefetch(t *testing.T) {
 			}
 			state = p.enqueue("192.0.2.1", "", video{Aid: 100, CID: 200})
 			await(t, state.done)
-			if !state.success || modelCalls.Load() != 1 {
+			if state.State != stateSuccess || modelCalls.Load() != 1 {
 				t.Fatal("new App metadata did not recover without duplicate model calls")
 			}
 		})

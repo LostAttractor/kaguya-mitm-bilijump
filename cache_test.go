@@ -43,7 +43,7 @@ func TestCacheRequiresExplicitValidIntervals(t *testing.T) {
 				}
 				return
 			}
-			if state == nil || !state.finished || !state.success || !reflect.DeepEqual(state.ads, test.want) {
+			if state == nil || !state.finished() || state.State != stateSuccess || state.Ads != len(test.want) || !reflect.DeepEqual(state.ads, test.want) {
 				t.Fatalf("cached intervals = %+v, want %v", state, test.want)
 			}
 		})

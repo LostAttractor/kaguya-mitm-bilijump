@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"github.com/daeuniverse/dae/pkg/config_parser"
+	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -23,9 +25,8 @@ const (
 )
 
 type entry struct {
+	taskStatus
 	done          chan struct{}
-	finished      bool
-	success       bool
 	ads           []segment // Immutable after completion.
 	expires       time.Time
 	used          time.Time
@@ -33,10 +34,13 @@ type entry struct {
 	needsSubtitle bool
 }
 
+func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
+
 type job struct {
 	video  video
 	cookie string
 	entry  *entry
+	tokens *int64
 }
 
 type credential struct {
@@ -46,7 +50,9 @@ type credential struct {
 
 type bilijump struct {
 	conf      config
-	log       func(string)
+	log       *log.Entry
+	cloud     cloudStatus
+	totals    totals
 	mu        sync.Mutex
 	entries   map[string]*entry
 	cookies   map[string]credential
@@ -54,13 +60,16 @@ type bilijump struct {
 	running   bool
 	stopped   bool
 	persistMu sync.Mutex
+	// Protected by mu; only recent version/edition fallback warnings are kept.
+	chronosWarnings []chronosWarning
 }
 
-func newPlugin(conf config, log func(string)) (*bilijump, error) {
+func newPlugin(conf config, logger *log.Entry) (*bilijump, error) {
 	if err := conf.validate(); err != nil {
 		return nil, err
 	}
-	p := &bilijump{conf: conf, log: log, entries: make(map[string]*entry), cookies: make(map[string]credential), queue: make(chan job, conf.QueueSize)}
+	p := &bilijump{conf: conf, log: logger, entries: make(map[string]*entry), cookies: make(map[string]credential), queue: make(chan job, conf.QueueSize)}
+	p.cloud = cloudStatus{Enabled: conf.CloudCache, Writeback: conf.CloudCache && conf.CloudWriteback}
 	p.loadCache()
 	return p, nil
 }
@@ -70,7 +79,17 @@ func (p *bilijump) Plan() plugin.Plan {
 	for _, host := range []string{"grpc.biliapi.net", "app.bilibili.com", "api.bilibili.com", "www.bilibili.com"} {
 		scope = append(scope, plugin.HostRule{Host: host, Ports: []uint16{80, 443}})
 	}
-	return plugin.Plan{Scopes: []plugin.Scope{scope}}
+	plan := plugin.Plan{Scopes: []plugin.Scope{scope}}
+	// Keep the upstream sgmodule's prerequisite rejects. These alternate API
+	// hosts are outside its MITM scope; allowing them bypasses the handlers.
+	// Use ordinary exact-domain routing, including its DNS mapping semantics.
+	for _, host := range []string{"api.biliapi.com", "app.biliapi.com", "api.biliapi.net", "app.biliapi.net"} {
+		plan.EarlyRoutes = append(plan.EarlyRoutes, &config_parser.RoutingRule{
+			AndFunctions: []*config_parser.Function{{Name: "domain", Params: []*config_parser.Param{{Key: "full", Val: host}}}},
+			Outbound:     config_parser.Function{Name: "block"},
+		})
+	}
+	return plan
 }
 
 func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
@@ -100,6 +119,12 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			return next(e)
 		}
 		switch r.URL.Path {
+		case viewProgressPath, viewUniteProgressPath:
+			response, err := next(e)
+			if err == nil {
+				p.rewriteChronos(response, r.UserAgent())
+			}
+			return response, err
 		case dmSegmentPath, dmViewPath, playViewPath, playUnitePath:
 		default:
 			return next(e)
@@ -159,10 +184,16 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		}
 		p.mu.Lock()
 		ads := state.ads
-		ready := state.finished && state.success
+		ready := state.State == stateSuccess
+		snapshot := state.taskStatus
 		p.mu.Unlock()
 		if ready && len(ads) > 0 && r.Context().Err() == nil {
-			injectResponse(response, v.CID, index, ads)
+			if count := injectResponse(response, v.CID, index, ads); count > 0 {
+				p.mu.Lock()
+				p.totals.Injected += uint64(count)
+				p.mu.Unlock()
+				p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": index, "cues": count})
+			}
 		}
 		return response, nil
 	}

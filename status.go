@@ -2,30 +2,148 @@
 
 package bilijump
 
-import "time"
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
 
-// Report exposes workload counts, never video identities, cookies or API keys.
+type taskStatus struct {
+	BVID           string    `json:"bvid,omitempty"`
+	AID            uint64    `json:"aid"`
+	CID            uint64    `json:"cid"`
+	Title          string    `json:"title,omitempty"`
+	State          string    `json:"state"`
+	Stage          string    `json:"stage,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
+	Error          string    `json:"error,omitempty"`
+	Attempt        int       `json:"attempt"`
+	Source         string    `json:"source,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	RequestedModel string    `json:"requested_model,omitempty"`
+	CloudWrite     string    `json:"cloud_write,omitempty"`
+	CloudError     string    `json:"cloud_error,omitempty"`
+	Ads            int       `json:"ads"`
+	QueuedAt       time.Time `json:"queued_at,omitzero"`
+	StartedAt      time.Time `json:"started_at,omitzero"`
+	StageStartedAt time.Time `json:"stage_started_at,omitzero"`
+	FinishedAt     time.Time `json:"finished_at,omitzero"`
+	RetryAt        time.Time `json:"retry_at,omitzero"`
+	ElapsedMS      int64     `json:"elapsed_ms"`
+	StageElapsedMS int64     `json:"stage_elapsed_ms,omitempty"`
+}
+
+// Segment seconds remain exact in JSON; only the text display is rounded.
+type taskReport struct {
+	taskStatus
+	Segments []segment `json:"segments,omitempty"`
+}
+
+type totals struct {
+	Started       uint64 `json:"started"`
+	Succeeded     uint64 `json:"succeeded"`
+	Failed        uint64 `json:"failed"`
+	Retries       uint64 `json:"retries"`
+	NoSubtitle    uint64 `json:"no_subtitle"`
+	MissingCookie uint64 `json:"missing_cookie"`
+	InvalidCookie uint64 `json:"invalid_cookie"`
+	Injected      uint64 `json:"injected"`
+}
+
+type report struct {
+	ConfiguredModel string       `json:"configured_model,omitempty"`
+	TaskTimeoutMS   int64        `json:"task_timeout_ms,omitempty"`
+	CloudCache      cloudStatus  `json:"cloud_cache"`
+	Queued          int          `json:"queued"`
+	Running         int          `json:"running"`
+	Cached          int          `json:"cached"`
+	RetryWait       int          `json:"retry_wait"`
+	Failed          int          `json:"failed"`
+	NoSubtitle      int          `json:"no_subtitle"`
+	MissingCookie   int          `json:"missing_cookie"`
+	InvalidCookie   int          `json:"invalid_cookie"`
+	Totals          totals       `json:"totals"`
+	Tasks           []taskReport `json:"tasks"`
+}
+
+// Report includes all active tasks and at most 20 recent completed tasks.
+// Counters describe live entries; Totals are cumulative since this activation.
+// Video context is intentional. Credentials, client addresses and subtitle URLs
+// never leave the plugin through this report.
 func (p *bilijump) Report() any {
-	status := struct {
-		Queued  int `json:"queued"`
-		Pending int `json:"pending"`
-		Cached  int `json:"cached"`
-		Retry   int `json:"retry"`
-	}{}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	status.Queued = len(p.queue)
+	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, Totals: p.totals, Tasks: make([]taskReport, 0)}
+	recent := make([]taskReport, 0)
 	now := time.Now()
 	for _, e := range p.entries {
-		switch {
-		case !e.finished:
-			status.Pending++
-		case !now.Before(e.expires):
-		case e.success:
+		if e.finished() && e.State != stateRetryWait && !now.Before(e.expires) {
+			continue
+		}
+		switch e.State {
+		case stateQueued:
+			status.Queued++
+		case stateRunning:
+			status.Running++
+		case stateSuccess:
 			status.Cached++
-		default:
-			status.Retry++
+		case stateRetryWait:
+			status.RetryWait++
+		case stateFailed:
+			status.Failed++
+		case stateNoSubtitle:
+			status.NoSubtitle++
+		case stateMissingCookie:
+			status.MissingCookie++
+		case stateInvalidCookie:
+			status.InvalidCookie++
+		}
+		task := taskReport{taskStatus: e.taskStatus, Segments: slices.Clone(e.ads)}
+		if !task.StartedAt.IsZero() {
+			end := task.FinishedAt
+			if end.IsZero() {
+				end = now
+			}
+			task.ElapsedMS = end.Sub(task.StartedAt).Milliseconds()
+			if !task.StageStartedAt.IsZero() {
+				task.StageElapsedMS = max(0, end.Sub(task.StageStartedAt).Milliseconds())
+			}
+		}
+		if !e.finished() {
+			status.Tasks = append(status.Tasks, task)
+		} else if !task.FinishedAt.IsZero() {
+			recent = append(recent, task)
 		}
 	}
+	sort.Slice(status.Tasks, func(i, j int) bool { return status.Tasks[i].QueuedAt.Before(status.Tasks[j].QueuedAt) })
+	sort.Slice(recent, func(i, j int) bool { return recent[i].FinishedAt.After(recent[j].FinishedAt) })
+	if len(recent) > 20 {
+		recent = recent[:20]
+	}
+	status.Tasks = append(status.Tasks, recent...)
 	return status
+}
+
+// adTimeRanges uses the original video timeline, before airborne cue offsets.
+func adTimeRanges(ads []segment) []string {
+	ranges := make([]string, 0, len(ads))
+	for _, ad := range ads {
+		ranges = append(ranges, videoTimestamp(ad.Start)+"–"+videoTimestamp(ad.End))
+	}
+	return ranges
+}
+
+func videoTimestamp(seconds float64) string {
+	ms := time.Duration(seconds * float64(time.Second)).Round(time.Millisecond).Milliseconds()
+	s := ms / 1000
+	stamp := fmt.Sprintf("%02d:%02d", s/60, s%60)
+	if s >= 3600 {
+		stamp = fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	if ms%1000 != 0 {
+		stamp += strings.TrimRight(fmt.Sprintf(".%03d", ms%1000), "0")
+	}
+	return stamp
 }

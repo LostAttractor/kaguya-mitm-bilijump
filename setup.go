@@ -21,5 +21,5 @@ func Setup(ctx context.Context, spec plugin.Spec, services plugin.Services) (plu
 	if conf.CacheFile != "" && !filepath.IsAbs(conf.CacheFile) {
 		conf.CacheFile = filepath.Join(services.BaseDir, conf.CacheFile)
 	}
-	return newPlugin(conf, func(message string) { services.Logger.Warn(message) })
+	return newPlugin(conf, services.Logger)
 }

@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package bilijump
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode"
+
+	log "github.com/sirupsen/logrus"
+)
+
+const (
+	stateQueued        = "queued"
+	stateRunning       = "running"
+	stateSuccess       = "success"
+	stateNoSubtitle    = "no_subtitle"
+	stateMissingCookie = "missing_cookie"
+	stateInvalidCookie = "invalid_cookie"
+	stateRetryWait     = "retry_wait"
+	stateFailed        = "failed"
+	stateCanceled      = "canceled"
+)
+
+type failure struct {
+	kind      string
+	retryable bool
+	message   string
+}
+
+func (e *failure) Error() string { return e.message }
+
+type httpStatusError int
+
+func (e httpStatusError) Error() string { return fmt.Sprintf("HTTP status %d", e) }
+
+func hasSession(cookie string) bool {
+	request := http.Request{Header: http.Header{"Cookie": {cookie}}}
+	session, err := request.Cookie("SESSDATA")
+	return err == nil && session.Value != ""
+}
+
+func loginFailure(cookie string) error {
+	if !hasSession(cookie) {
+		return &failure{kind: stateMissingCookie, message: "no SESSDATA Cookie available; subtitle availability is unknown; configure cookie_env or capture a logged-in browser request"}
+	}
+	return &failure{kind: stateInvalidCookie, message: "Bilibili requires login despite the supplied SESSDATA; refresh the login Cookie"}
+}
+
+func requestFailure(stage string, err error, cookie string) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &failure{kind: "timeout", retryable: true, message: stage + ": task deadline exceeded"}
+	}
+	var status httpStatusError
+	if errors.As(err, &status) {
+		if (stage == "video_metadata" || stage == "subtitle_metadata") && status == 401 {
+			return loginFailure(cookie)
+		}
+		kind := "http_error"
+		if status == 412 {
+			kind = "request_rejected"
+		}
+		if status == 429 {
+			kind = "rate_limited"
+		}
+		if stage == "model" && (status == 401 || status == 403) {
+			kind = "model_auth"
+		}
+		return &failure{kind: kind, retryable: status == 408 || status == 412 || status == 429 || status >= 500,
+			message: stage + ": " + err.Error()}
+	}
+	var known *failure
+	if errors.As(err, &known) {
+		return err
+	}
+	return &failure{kind: "request_error", retryable: true, message: stage + ": " + err.Error()}
+}
+
+// BV encoding constants and permutation: https://github.com/Colerar/abv/blob/main/src/lib.rs
+// Derive the identifier before network access, so metadata failures still show a BV.
+func bvidForAid(aid uint64) string {
+	if aid == 0 || aid >= 1<<51 {
+		return ""
+	}
+	const alphabet = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+	out := []byte("BV1000000000")
+	value := (uint64(1)<<51 | aid) ^ 23442827791579
+	for i := 11; i >= 3; i-- {
+		out[i] = alphabet[value%58]
+		value /= 58
+	}
+	out[3], out[9] = out[9], out[3]
+	out[4], out[7] = out[7], out[4]
+	return string(out)
+}
+
+func safeTitle(title string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, title)
+}
+
+func (p *bilijump) logTask(level log.Level, message string, status taskStatus, fields log.Fields) {
+	if p.log == nil {
+		return
+	}
+	values := log.Fields{"cid": status.CID}
+	if status.BVID != "" {
+		values["bvid"] = status.BVID
+	} else {
+		values["aid"] = status.AID
+	}
+	if status.Attempt > 1 {
+		values["attempt"] = status.Attempt
+	}
+	if status.Title != "" {
+		values["title"] = status.Title
+	}
+	if status.State == stateRunning && !status.StartedAt.IsZero() {
+		values["elapsed"] = time.Since(status.StartedAt).Round(time.Millisecond).String()
+	}
+	if status.Source != "" {
+		values["source"] = status.Source
+		if status.Source == "model" && status.Model != "" {
+			values["source"] = status.Model
+			if status.RequestedModel != "" && status.RequestedModel != status.Model {
+				values["requested_model"] = status.RequestedModel
+			}
+		} else if status.Model != "" {
+			values["model"] = status.Model
+		}
+	}
+	for key, value := range fields {
+		values[key] = value
+	}
+	p.log.WithFields(values).Log(level, message)
+}
+
+func (p *bilijump) stage(task *job, stage string) {
+	p.mu.Lock()
+	task.entry.Stage = stage
+	task.entry.StageStartedAt = time.Now()
+	snapshot := task.entry.taskStatus
+	p.mu.Unlock()
+	p.logTask(log.InfoLevel, stageAction(stage), snapshot, nil)
+}
+
+func stageService(stage string) string {
+	switch stage {
+	case "video_metadata", "subtitle_metadata":
+		return "Bilibili API"
+	case "subtitle_download":
+		return "subtitle CDN"
+	case "model":
+		return "model API"
+	case "cloud_cache":
+		return "shared cache"
+	default:
+		return "recognition service"
+	}
+}
+
+func taskErrorDetail(task taskStatus) string {
+	detail := strings.TrimPrefix(task.Error, "subtitle discovery: ")
+	return safeTitle(strings.TrimPrefix(detail, task.Stage+": "))
+}
+
+// Keep status and daemon diagnostics consistent, without guessing why a server
+// rejected a request or exposing response bodies, credentials or signed URLs.
+func taskRecoveryHint(task taskStatus) string {
+	switch {
+	case task.State == stateMissingCookie:
+		return "Configure cookie_env or capture a logged-in request containing SESSDATA."
+	case task.State == stateInvalidCookie:
+		return "Refresh the login Cookie."
+	case task.Reason == "model_auth" || task.Stage == "model" && (strings.Contains(task.Error, "HTTP status 401") || strings.Contains(task.Error, "HTTP status 403")):
+		return "Check api_key/api_key_env and permission to use the configured model."
+	case task.Reason == "rate_limited" || strings.Contains(task.Error, "HTTP status 429"):
+		return "Reduce request frequency or workers before retrying."
+	case task.Reason == "request_rejected" || strings.Contains(task.Error, "HTTP status 412"):
+		return "Check " + stageService(task.Stage) + " access through dae's selected outbound before retrying."
+	case task.Reason == "timeout":
+		return "Check " + stageService(task.Stage) + " latency and task_timeout; the timeout covers the entire task."
+	case task.Reason == "request_error" || strings.Contains(task.Error, "HTTP request failed"):
+		return "Check connectivity to the " + stageService(task.Stage) + " through dae's selected outbound."
+	case task.Reason == "cache_miss":
+		return "Configure api_url and model to recognize videos missing from the shared cache."
+	case task.Stage == "model" && (task.Reason == "invalid_response" || task.Reason == "recognition_error"):
+		return "Check that the model API returns a complete response with valid advertisement time ranges."
+	default:
+		return ""
+	}
+}
+
+// Use the same action wording in progress and failure messages.
+func stageAction(stage string) string {
+	switch stage {
+	case "cloud_cache":
+		return "checking shared cache"
+	case "video_metadata":
+		return "fetching video info"
+	case "subtitle_metadata":
+		return "checking subtitle availability"
+	case "subtitle_download":
+		return "downloading subtitles"
+	case "model":
+		return "calling the model to identify ads"
+	default:
+		return "recognizing ads"
+	}
+}

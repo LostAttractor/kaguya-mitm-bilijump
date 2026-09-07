@@ -58,7 +58,11 @@ func decodeGRPC(raw []byte, h http.Header) ([]byte, error) {
 	case 0:
 		return raw[5:], nil
 	case 1:
-		if strings.EqualFold(h.Get("Grpc-Encoding"), "gzip") {
+		// Bilibili's framed gzip payloads can omit Grpc-Encoding; the Surge
+		// script decodes these using the frame flag. The gzip reader validates
+		// the stream and bounds expansion. Never override an explicit codec.
+		switch strings.ToLower(strings.TrimSpace(h.Get("Grpc-Encoding"))) {
+		case "", "gzip":
 			return ungzip(raw[5:])
 		}
 	}
@@ -150,7 +154,8 @@ func airborne(cid uint64, start, end uint64) []byte {
 	for _, field := range [][2]uint64{{1, id}, {2, start}, {3, 5}, {4, 50}, {5, 0xffffff}, {9, 11}, {13, 1310724}, {25, 1}, {26, cid}, {27, 1}} {
 		elem = appendNumber(elem, protowire.Number(field[0]), field[1])
 	}
-	elem = appendString(elem, 7, "Bilijump：跳过广告")
+	// The patched Chronos uses this exact text to trigger automatic seeking.
+	elem = appendString(elem, 7, "空指部已就位")
 	elem = appendString(elem, 10, "airborne:"+strconv.FormatUint(end, 10))
 	elem = appendString(elem, 12, strconv.FormatUint(id, 10))
 	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)
@@ -165,20 +170,20 @@ func grpcSuccess(response *http.Response) bool {
 	return true
 }
 
-func injectResponse(response *http.Response, cid, index uint64, ads []segment) {
+func injectResponse(response *http.Response, cid, index uint64, ads []segment) int {
 	if !grpcSuccess(response) {
-		return
+		return 0
 	}
 	raw, err := plugin.SnapshotBody(&response.Body, maxBody)
 	if err != nil {
-		return
+		return 0
 	}
 	if !grpcSuccess(response) {
-		return
+		return 0
 	}
 	payload, err := decodeGRPC(raw, response.Header)
 	if err != nil {
-		return
+		return 0
 	}
 	existing := make(map[string]bool)
 	valid := true
@@ -196,9 +201,10 @@ func injectResponse(response *http.Response, cid, index uint64, ads []segment) {
 			valid = false
 		}
 	}) || !valid {
-		return
+		return 0
 	}
 	var addition []byte
+	count := 0
 	for _, ad := range ads {
 		// Match the mobile cue's short display delay, including short ads.
 		start := uint64(math.Floor((ad.Start + math.Min(2, (ad.End-ad.Start)/2)) * 1000))
@@ -207,9 +213,10 @@ func injectResponse(response *http.Response, cid, index uint64, ads []segment) {
 			continue
 		}
 		addition = append(addition, airborne(cid, start, end)...)
+		count++
 	}
 	if len(addition) == 0 || len(payload)+len(addition)+5 > maxBody {
-		return
+		return 0
 	}
 	out := make([]byte, 5, 5+len(payload)+len(addition))
 	binary.BigEndian.PutUint32(out[1:], uint32(len(payload)+len(addition)))
@@ -218,4 +225,5 @@ func injectResponse(response *http.Response, cid, index uint64, ads []segment) {
 	plugin.ReplaceResponseBody(response, out)
 	response.Header.Del("Grpc-Encoding")
 	response.Header.Set("Cache-Control", "private, no-store")
+	return count
 }

@@ -1,31 +1,141 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-
 package bilijump
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/daeuniverse/dae/component/mitm/plugin"
+	daelog "github.com/daeuniverse/dae/pkg/logger"
+	log "github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 )
 
-func TestReportCountsOnlyLiveWorkWithoutCredentials(t *testing.T) {
+func TestRecognitionStatusLogsAndInjection(t *testing.T) {
+	logger, hook := test.NewNullLogger()
 	p := newTestPlugin(t, testConfig(t))
-	p.conf.APIKey = "private-key"
-	p.cookies["client"] = credential{cookie: "SESSDATA=private-cookie"}
-	future := time.Now().Add(time.Hour)
-	p.entries = map[string]*entry{
-		"pending-video": {},
-		"cached-video":  {finished: true, success: true, expires: future},
-		"retry-video":   {finished: true, expires: future},
-		"old-video":     {finished: true, success: true, expires: time.Now().Add(-time.Second)},
+	p.log = log.NewEntry(logger).WithField("mitm_instance", "personal")
+	entered, release := make(chan struct{}), make(chan struct{})
+	startWorker(t, p, fixtureClient(t, func(r *http.Request) (*http.Response, error) {
+		close(entered)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+		return modelResponse(`{"ads":[{"start_time":10.125,"end_time":20},{"start_time":390,"end_time":400.5}]}`), nil
+	}, nil))
+	state := p.enqueue("192.0.2.1", "SESSDATA=secret-session", video{Aid: 100, CID: 200})
+	await(t, entered)
+	snapshot := p.Report().(report)
+	if snapshot.Running != 1 || snapshot.Queued != 0 || len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Stage != "model" || snapshot.Tasks[0].BVID != bvidForAid(100) {
+		t.Fatalf("missing live task context: %+v", snapshot)
 	}
-	p.queue <- job{}
-	wire, err := json.Marshal(p.Report())
-	if err != nil {
-		t.Fatal(err)
+	if snapshot.ConfiguredModel != p.conf.Model || snapshot.TaskTimeoutMS != p.conf.TaskTimeout.Milliseconds() || snapshot.Tasks[0].StageStartedAt.Before(snapshot.Tasks[0].StartedAt) || snapshot.Tasks[0].StageStartedAt.IsZero() || snapshot.Tasks[0].RequestedModel != p.conf.Model {
+		t.Fatalf("missing active model/timing context: %+v", snapshot)
 	}
-	if string(wire) != `{"queued":1,"pending":1,"cached":1,"retry":1}` || strings.Contains(string(wire), "private") {
-		t.Fatalf("unexpected public workload report: %s", wire)
+	detail, _ := json.Marshal(snapshot)
+	command := Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
+		return []plugin.InstanceStatus{{ID: "personal", Type: "bilijump", State: "active", Details: detail}}, nil
+	}})[0]
+	var output bytes.Buffer
+	command.SetOut(&output)
+	if err := command.Execute(); err != nil || !strings.Contains(output.String(), bvidForAid(100)) || !strings.Contains(output.String(), "model") {
+		t.Fatalf("status command: %v\n%s", err, output.String())
+	}
+	close(release)
+	await(t, state.done)
+	request := dmRequest(context.Background(), 200, 1)
+	request.Header.Set("Cookie", "SESSDATA=secret-session")
+	response := callMobile(t, p, request, nil)
+	if !hasCue(t, response) {
+		t.Fatal("successful result did not inject a cue")
+	}
+	snapshot = p.Report().(report)
+	if snapshot.Running != 0 || snapshot.Cached != 1 || snapshot.Totals.Succeeded != 1 || snapshot.Totals.Injected != 1 || snapshot.Totals.Failed != 0 {
+		t.Fatalf("wrong completed counts: %+v", snapshot)
+	}
+	wantSegments := []segment{{10.125, 20}, {390, 400.5}}
+	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Ads != 2 || !reflect.DeepEqual(snapshot.Tasks[0].Segments, wantSegments) {
+		t.Fatalf("completed report lost ad intervals: %+v", snapshot)
+	}
+	if snapshot.Tasks[0].StageElapsedMS < 0 || snapshot.Tasks[0].StageElapsedMS > snapshot.Tasks[0].ElapsedMS {
+		t.Fatalf("step duration exceeds total attempt duration: %+v", snapshot.Tasks[0])
+	}
+	detail, _ = json.Marshal(snapshot)
+	var decoded report
+	if err := json.Unmarshal(detail, &decoded); err != nil || !reflect.DeepEqual(decoded.Tasks[0].Segments, wantSegments) {
+		t.Fatalf("JSON lost original fractional seconds: %s (%v)", detail, err)
+	}
+	snapshot.Tasks[0].Segments[0].Start = 99
+	if got := p.Report().(report).Tasks[0].Segments; !reflect.DeepEqual(got, wantSegments) {
+		t.Fatalf("report shared mutable intervals with the cache: %v", got)
+	}
+	messages := make(map[string]bool)
+	for _, entry := range hook.AllEntries() {
+		messages[entry.Message] = true
+		if entry.Data["mitm_instance"] != "personal" || strings.HasPrefix(entry.Message, "Bilijump:") {
+			t.Fatalf("instance context must identify the plugin without a message prefix: %+v", entry)
+		}
+		if entry.Message == "recognition completed" && (entry.Data["ads"] != 2 || entry.Data["ranges"] != "00:10.125–00:20,06:30–06:40.5") {
+			t.Fatalf("success log lost original ad times: %+v", entry.Data)
+		}
+		if entry.Message == "recognition completed" {
+			rendered, err := daelog.NewTextFormatter(true).Format(entry)
+			if err != nil || !strings.HasPrefix(string(rendered), "mitm_instance=personal level=info msg=recognition completed source=") {
+				t.Fatalf("completion log lacks leading instance context: %s (%v)", rendered, err)
+			}
+			t.Log(strings.TrimSpace(string(rendered)))
+		}
+		if entry.Data["bvid"] != bvidForAid(100) || entry.Data["cid"] != uint64(200) {
+			t.Fatalf("missing video context: %+v", entry.Data)
+		}
+		raw, _ := json.Marshal(entry.Data)
+		for _, secret := range []string{"secret-session", "model-secret", "192.0.2.1", "aisubtitle.hdslb.com"} {
+			if bytes.Contains(raw, []byte(secret)) || bytes.Contains(detail, []byte(secret)) {
+				t.Fatalf("diagnostics leaked %s", secret)
+			}
+		}
+	}
+	for _, message := range []string{"recognition queued", "recognition started", "calling the model to identify ads", "recognition completed", "airborne cues added to danmaku"} {
+		if !messages[message] {
+			t.Fatalf("missing %s: %v", message, messages)
+		}
+	}
+}
+
+func TestReportBoundsRecentTasksAndKeepsActiveWork(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	now := time.Now()
+	for i := 0; i < 30; i++ {
+		p.entries[string(rune(i))] = &entry{taskStatus: taskStatus{State: stateNoSubtitle, CID: uint64(i), FinishedAt: now.Add(time.Duration(i) * time.Second)}, expires: now.Add(time.Hour)}
+	}
+	p.entries["active"] = &entry{taskStatus: taskStatus{State: stateRunning, CID: 99, QueuedAt: now}}
+	p.entries["retry"] = &entry{taskStatus: taskStatus{State: stateRetryWait, CID: 100, RetryAt: now.Add(-time.Second)}, expires: now.Add(-time.Second)}
+	got := p.Report().(report)
+	if got.NoSubtitle != 30 || got.Running != 1 || got.RetryWait != 1 || len(got.Tasks) != 21 || got.Tasks[0].CID != 99 || got.Tasks[1].CID != 29 {
+		t.Fatalf("bad task selection: %+v", got)
+	}
+}
+
+func TestAdTimeRanges(t *testing.T) {
+	for _, tc := range []struct {
+		ads  []segment
+		want string
+	}{
+		{nil, ""},
+		{[]segment{{0, 83}, {105, 200}}, "00:00–01:23,01:45–03:20"},
+		{[]segment{{59.9996, 60.125}}, "01:00–01:00.125"},
+		{[]segment{{3599.5, 3600}, {86399, 86400}}, "59:59.5–1:00:00,23:59:59–24:00:00"},
+	} {
+		if got := strings.Join(adTimeRanges(tc.ads), ","); got != tc.want {
+			t.Errorf("ranges %v = %q, want %q", tc.ads, got, tc.want)
+		}
 	}
 }

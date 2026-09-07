@@ -30,7 +30,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func testConfig(t *testing.T) config {
 	t.Helper()
-	sections, err := config_parser.Parse(`bilijump { api_url: 'https://model.test/v1/chat/completions' model: 'fixture' api_key: 'model-secret' }`)
+	sections, err := config_parser.Parse(`bilijump { cloud_cache: false api_url: 'https://model.test/v1/chat/completions' model: 'fixture' api_key: 'model-secret' }`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,12 +381,12 @@ func TestCookieIsolationAndPersistentResults(t *testing.T) {
 	}
 	reloaded := newTestPlugin(t, conf)
 	state := reloaded.enqueue("client-a", "SESSDATA=client-a", video{Aid: 100, CID: 200})
-	if !state.finished || !state.success || len(state.ads) != 0 || len(reloaded.queue) != 0 {
+	if !state.finished() || state.State != stateSuccess || len(state.ads) != 0 || len(reloaded.queue) != 0 {
 		t.Fatal("successful no-ad result was not restored")
 	}
 	conf.Model = "different-model"
 	changed := newTestPlugin(t, conf)
-	if changed.enqueue("client-a", "SESSDATA=client-a", video{Aid: 100, CID: 200}).finished {
+	if changed.enqueue("client-a", "SESSDATA=client-a", video{Aid: 100, CID: 200}).finished() {
 		t.Fatal("cache crossed model configuration boundaries")
 	}
 }
@@ -420,7 +420,7 @@ func TestObservedPlayerWarmsMobileCacheWithoutWaiting(t *testing.T) {
 		}
 	}))
 	await(t, state.done)
-	if !state.success {
+	if state.State != stateSuccess {
 		t.Fatal("observed subtitle recognition failed")
 	}
 }

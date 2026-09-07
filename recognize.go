@@ -22,7 +22,7 @@ const maxTranscript = 256 << 10
 const maxSegments = 128
 const maxVideoSeconds = 24 * 60 * 60
 
-var errSubtitleMetadata = errors.New("subtitle metadata unavailable")
+var errSubtitleMetadata = errors.New("subtitle discovery")
 
 type segment struct {
 	Start float64 `json:"start_time"`
@@ -93,14 +93,14 @@ func fetchJSON(ctx context.Context, client *http.Client, method, endpoint, cooki
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP status %d", resp.StatusCode)
+		return httpStatusError(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(data) > maxBody {
-		return errors.New("unreadable or oversized JSON response")
+		return &failure{kind: "invalid_response", message: "unreadable or oversized JSON response"}
 	}
 	if json.Unmarshal(data, out) != nil {
-		return errors.New("invalid JSON response")
+		return &failure{kind: "invalid_response", message: "invalid JSON response"}
 	}
 	return nil
 }
@@ -122,7 +122,9 @@ func allowedSubtitle(raw string) (string, bool) {
 	return "", false
 }
 
-func (p *bilijump) recognize(ctx context.Context, client *http.Client, v video, cookie string) ([]segment, error) {
+func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job) ([]segment, error) {
+	v, cookie := task.video, task.cookie
+	p.stage(task, "video_metadata")
 	query := url.Values{}
 	if v.Aid != 0 {
 		query.Set("aid", strconv.FormatUint(v.Aid, 10))
@@ -130,7 +132,7 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, v video, 
 		query.Set("bvid", v.BVID)
 	}
 	var view struct {
-		Code int `json:"code"`
+		Code *int `json:"code"`
 		Data struct {
 			Aid, CID uint64
 			Title    string
@@ -142,11 +144,19 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, v video, 
 		}
 	}
 	if err := fetchJSON(ctx, client, "GET", "https://api.bilibili.com/x/web-interface/view?"+query.Encode(), cookie, "", nil, &view); err != nil {
-		return nil, fmt.Errorf("video metadata: %w", err)
+		return nil, requestFailure("video_metadata", err, cookie)
 	}
-	if view.Code != 0 || view.Data.Aid == 0 || v.Aid != 0 && view.Data.Aid != v.Aid {
+	if view.Code != nil && *view.Code != 0 {
+		return nil, biliFailure("video_metadata", *view.Code, cookie)
+	}
+	if view.Code == nil || view.Data.Aid == 0 || v.Aid != 0 && view.Data.Aid != v.Aid {
 		return nil, errors.New("video metadata unavailable")
 	}
+	p.mu.Lock()
+	task.entry.AID = view.Data.Aid
+	task.entry.BVID = bvidForAid(view.Data.Aid)
+	task.entry.Title = safeTitle(view.Data.Title)
+	p.mu.Unlock()
 	duration := float64(0)
 	for _, page := range view.Data.Pages {
 		if page.CID == v.CID {
@@ -161,25 +171,19 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, v video, 
 		return nil, errors.New("video page or duration unavailable")
 	}
 	if v.SubtitleURL == "" {
-		var player struct {
-			Code int `json:"code"`
-			Data struct {
-				Subtitle struct {
-					Subtitles []struct {
-						URL string `json:"subtitle_url"`
-					}
-				}
-			}
-		}
+		p.stage(task, "subtitle_metadata")
+		var player playerMetadata
 		endpoint := fmt.Sprintf("https://api.bilibili.com/x/player/wbi/v2?aid=%d&cid=%d", view.Data.Aid, v.CID)
 		if err := fetchJSON(ctx, client, "GET", endpoint, cookie, "", nil, &player); err != nil {
-			return nil, fmt.Errorf("%w: %v", errSubtitleMetadata, err)
+			return nil, fmt.Errorf("%w: %w", errSubtitleMetadata, requestFailure("subtitle_metadata", err, cookie))
 		}
-		if player.Code != 0 || len(player.Data.Subtitle.Subtitles) == 0 {
-			return nil, fmt.Errorf("%w; an observed DmView response or logged-in Bilibili Cookie may be needed", errSubtitleMetadata)
+		var err error
+		v.SubtitleURL, err = player.subtitleURL(cookie)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errSubtitleMetadata, err)
 		}
-		v.SubtitleURL = player.Data.Subtitle.Subtitles[0].URL
 	}
+	p.stage(task, "subtitle_download")
 	endpoint, ok := allowedSubtitle(v.SubtitleURL)
 	if !ok {
 		return nil, errors.New("unsupported subtitle URL")
@@ -188,10 +192,13 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, v video, 
 		Body []subtitle `json:"body"`
 	}
 	if err := fetchJSON(ctx, client, "GET", endpoint, "", "", nil, &transcript); err != nil {
-		return nil, fmt.Errorf("subtitles: %w", err)
+		return nil, requestFailure("subtitle_download", err, "")
 	}
-	if len(transcript.Body) == 0 || len(transcript.Body) > 20000 {
-		return nil, errors.New("empty or oversized transcript")
+	if transcript.Body == nil || len(transcript.Body) > 20000 {
+		return nil, errors.New("missing or oversized transcript")
+	}
+	if len(transcript.Body) == 0 {
+		return nil, &failure{kind: stateNoSubtitle, message: "subtitle track contains no text"}
 	}
 	textBytes := 0
 	for _, line := range transcript.Body {
@@ -201,7 +208,7 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, v video, 
 		textBytes += len(strings.TrimSpace(line.Content))
 	}
 	if textBytes == 0 {
-		return nil, errors.New("empty transcript")
+		return nil, &failure{kind: stateNoSubtitle, message: "subtitle track contains no text"}
 	}
 	input, _ := json.Marshal(struct {
 		Title     string     `json:"title"`
@@ -211,23 +218,45 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, v video, 
 	if len(input) > maxTranscript {
 		return nil, errors.New("transcript exceeds the model input limit")
 	}
+	p.mu.Lock()
+	task.entry.Source, task.entry.Model = "model", safeTitle(p.conf.Model)
+	task.entry.RequestedModel = task.entry.Model
+	p.mu.Unlock()
+	p.stage(task, "model")
 	body, _ := json.Marshal(map[string]any{
 		"model": p.conf.Model, "stream": false,
 		"messages": []map[string]string{{"role": "system", "content": recognitionPrompt}, {"role": "user", "content": string(input)}},
 	})
 	var completion struct {
+		Model json.RawMessage `json:"model"`
+		Usage struct {
+			TotalTokens *int64 `json:"total_tokens"`
+		} `json:"usage"`
 		Choices []struct {
 			Message struct{ Content string }
 			Finish  string `json:"finish_reason"`
 		}
 	}
 	if err := fetchJSON(ctx, client, "POST", p.conf.APIURL, "", p.conf.APIKey, body, &completion); err != nil {
-		return nil, fmt.Errorf("model: %w", err)
+		return nil, requestFailure("model", err, "")
+	}
+	// Compatible providers may resolve a configured alias to a concrete model.
+	// Missing or malformed metadata must not discard a valid recognition result.
+	var reportedModel string
+	_ = json.Unmarshal(completion.Model, &reportedModel)
+	if model := strings.TrimSpace(safeTitle(reportedModel)); model != "" && len(model) <= 256 {
+		p.mu.Lock()
+		task.entry.Model = model
+		p.mu.Unlock()
 	}
 	if len(completion.Choices) != 1 || completion.Choices[0].Finish != "" && completion.Choices[0].Finish != "stop" {
 		return nil, errors.New("model returned an incomplete completion")
 	}
-	return parseSegments(completion.Choices[0].Message.Content, duration)
+	ads, err := parseSegments(completion.Choices[0].Message.Content, duration)
+	if err == nil && completion.Usage.TotalTokens != nil && *completion.Usage.TotalTokens >= 0 {
+		task.tokens = completion.Usage.TotalTokens
+	}
+	return ads, err
 }
 
 func parseSegments(content string, duration float64) ([]segment, error) {

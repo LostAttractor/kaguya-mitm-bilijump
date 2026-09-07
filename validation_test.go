@@ -137,7 +137,7 @@ func TestFailuresBackOffWithoutBecomingNoAdResults(t *testing.T) {
 			}
 			first := p.enqueue("client", "", v)
 			await(t, first.done)
-			if first.success || first.expires.IsZero() || p.enqueue("client", "", v) != first {
+			if first.State == stateSuccess || first.expires.IsZero() || p.enqueue("client", "", v) != first {
 				t.Fatal("failure was treated as success or retried without backoff")
 			}
 			p.mu.Lock()
