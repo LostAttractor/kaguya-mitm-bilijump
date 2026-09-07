@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package bilijump_test
+
+import (
+	"context"
+	bilijump "example.com/dae-mitm-bilijump"
+	"fmt"
+	"github.com/daeuniverse/dae/component/mitm"
+	"github.com/daeuniverse/dae/component/mitm/ca"
+	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"github.com/daeuniverse/dae/pkg/config_parser"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+type preparationTransport struct{ t *testing.T }
+
+func (p preparationTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	p.t.Error("network request during preparation")
+	return nil, fmt.Errorf("unexpected request")
+}
+
+// Exercise the external Setup through dae's public host, without cmd, control,
+// a registry, or package-private constructors.
+func TestPublicHostComposition(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca.key")
+	if err := mitmca.Generate(cert, key, "plugin test", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	authority, err := mitmca.Load(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sections, err := config_parser.Parse(`example { api_url: 'https://model.test/v1/chat/completions' model: fixture cache_file: 'cache.json' }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: preparationTransport{t}}
+	host, err := mitm.Load(context.Background(), map[string]plugin.Setup{"bilijump": bilijump.Setup},
+		[]plugin.Spec{{ID: "example", Type: "bilijump", Config: sections[0]}},
+		mitm.Options{Authority: authority}, plugin.Services{BaseDir: dir, PrepareClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	if len(host.Status()) != 1 || host.Status()[0].Type != "bilijump" || !host.Match("grpc.biliapi.net", 443) || host.Match("model.test", 443) {
+		t.Fatal("external plugin was not composed correctly")
+	}
+}

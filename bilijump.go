@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package bilijump
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/daeuniverse/dae/component/mitm/plugin"
+)
+
+const (
+	dmSegmentPath = "/bilibili.community.service.dm.v1.DM/DmSegMobile"
+	dmViewPath    = "/bilibili.community.service.dm.v1.DM/DmView"
+	playViewPath  = "/bilibili.app.playurl.v1.PlayURL/PlayView"
+	playUnitePath = "/bilibili.app.playerunite.v1.Player/PlayViewUnite"
+)
+
+type entry struct {
+	done          chan struct{}
+	finished      bool
+	success       bool
+	ads           []segment // Immutable after completion.
+	expires       time.Time
+	used          time.Time
+	subtitleURL   string
+	needsSubtitle bool
+}
+
+type job struct {
+	video  video
+	cookie string
+	entry  *entry
+}
+
+type credential struct {
+	cookie string
+	seen   time.Time
+}
+
+type bilijump struct {
+	conf      config
+	log       func(string)
+	mu        sync.Mutex
+	entries   map[string]*entry
+	cookies   map[string]credential
+	queue     chan job
+	running   bool
+	stopped   bool
+	persistMu sync.Mutex
+}
+
+func newPlugin(conf config, log func(string)) (*bilijump, error) {
+	if err := conf.validate(); err != nil {
+		return nil, err
+	}
+	p := &bilijump{conf: conf, log: log, entries: make(map[string]*entry), cookies: make(map[string]credential), queue: make(chan job, conf.QueueSize)}
+	p.loadCache()
+	return p, nil
+}
+
+func (p *bilijump) Plan() plugin.Plan {
+	var scope plugin.Scope
+	for _, host := range []string{"grpc.biliapi.net", "app.bilibili.com", "api.bilibili.com", "www.bilibili.com"} {
+		scope = append(scope, plugin.HostRule{Host: host, Ports: []uint16{80, 443}})
+	}
+	return plugin.Plan{Scopes: []plugin.Scope{scope}}
+}
+
+func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
+	return func(e *plugin.Exchange) (*http.Response, error) {
+		r := e.Request
+		host := strings.ToLower(r.URL.Hostname())
+		if host != "grpc.biliapi.net" && host != "app.bilibili.com" && host != "api.bilibili.com" && host != "www.bilibili.com" {
+			return next(e)
+		}
+		source := ""
+		if flow.Source.IsValid() {
+			source = flow.Source.Addr().Unmap().String()
+		} else if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			source = h
+		}
+		cookie := p.cookieFor(source, r)
+		if r.Method == "GET" && host == "api.bilibili.com" && (r.URL.Path == "/x/player/wbi/v2" || r.URL.Path == "/x/player/v2") {
+			// Observe the browser's successful, possibly WBI-signed metadata
+			// response. Playback metadata itself never waits for recognition.
+			response, err := next(e)
+			if err == nil && response != nil && response.StatusCode == 200 {
+				p.observePlayer(source, cookie, r, response)
+			}
+			return response, err
+		}
+		if r.Method != "POST" || host != "grpc.biliapi.net" && host != "app.bilibili.com" || !isGRPC(r.Header) {
+			return next(e)
+		}
+		switch r.URL.Path {
+		case dmSegmentPath, dmViewPath, playViewPath, playUnitePath:
+		default:
+			return next(e)
+		}
+		deadline := time.Now().Add(p.conf.WaitTimeout)
+		raw, err := plugin.SnapshotBody(&r.Body, 64<<10)
+		if err != nil {
+			return next(e)
+		}
+		payload, err := decodeGRPC(raw, r.Header)
+		if err != nil {
+			return next(e)
+		}
+		if r.URL.Path == playViewPath || r.URL.Path == playUnitePath {
+			if r.URL.Path == playUnitePath {
+				payload, _ = bytesField(payload, 1)
+			}
+			if v, ok := parseVideoIDs(payload); ok {
+				p.enqueue(source, cookie, v)
+			}
+			return next(e)
+		}
+		v, index, ok := parseDMRequest(payload, r.URL.Path == dmSegmentPath)
+		if !ok {
+			return next(e)
+		}
+		if r.URL.Path == dmViewPath {
+			response, err := next(e)
+			if err == nil && response != nil && response.StatusCode == 200 && isGRPC(response.Header) {
+				if raw, err := plugin.SnapshotBody(&response.Body, maxBody); err == nil && grpcSuccess(response) {
+					if payload, err := decodeGRPC(raw, response.Header); err == nil {
+						// DmViewReply.subtitle -> VideoSubtitle.subtitles[0]
+						// -> SubtitleItem.subtitle_url.
+						if rawURL, ok := bytesField(payload, 3, 3, 5); ok {
+							if v.SubtitleURL, ok = allowedSubtitle(string(rawURL)); ok {
+								p.enqueue(source, cookie, v)
+							}
+						}
+					}
+				}
+			}
+			return response, err
+		}
+		state := p.enqueue(source, cookie, v)
+		response, err := next(e)
+		if err != nil || response.StatusCode != 200 || !isGRPC(response.Header) || state == nil {
+			return response, err
+		}
+		if wait := time.Until(deadline); p.conf.WaitTimeout > 0 && wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-state.done:
+			case <-timer.C:
+			case <-r.Context().Done():
+			}
+			timer.Stop()
+		}
+		p.mu.Lock()
+		ads := state.ads
+		ready := state.finished && state.success
+		p.mu.Unlock()
+		if ready && len(ads) > 0 && r.Context().Err() == nil {
+			injectResponse(response, v.CID, index, ads)
+		}
+		return response, nil
+	}
+}
+
+func (p *bilijump) observePlayer(source, cookie string, r *http.Request, response *http.Response) {
+	v := video{BVID: r.URL.Query().Get("bvid")}
+	v.Aid, _ = strconv.ParseUint(r.URL.Query().Get("aid"), 10, 63)
+	v.CID, _ = strconv.ParseUint(r.URL.Query().Get("cid"), 10, 63)
+	if v.CID == 0 || v.Aid == 0 && (len(v.BVID) != 12 || !strings.HasPrefix(v.BVID, "BV")) {
+		return
+	}
+	raw, err := plugin.SnapshotBody(&response.Body, maxBody)
+	if err != nil {
+		return
+	}
+	raw, err = decodeHTTP(raw, response.Header)
+	if err != nil {
+		return
+	}
+	var player struct {
+		Code int
+		Data struct {
+			Aid      uint64
+			CID      uint64
+			Subtitle struct {
+				Subtitles []struct {
+					URL string `json:"subtitle_url"`
+				}
+			}
+		}
+	}
+	if json.Unmarshal(raw, &player) != nil || player.Code != 0 || player.Data.CID != v.CID || len(player.Data.Subtitle.Subtitles) == 0 {
+		return
+	}
+	if v.Aid == 0 {
+		v.Aid = player.Data.Aid
+	}
+	var ok bool
+	v.SubtitleURL, ok = allowedSubtitle(player.Data.Subtitle.Subtitles[0].URL)
+	if ok {
+		p.enqueue(source, cookie, v)
+	}
+}
+
+func usableCookie(raw string) string {
+	r := &http.Request{Header: http.Header{"Cookie": []string{raw}}}
+	values := make(map[string]string)
+	for _, c := range r.Cookies() {
+		switch c.Name {
+		case "SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "buvid3", "buvid4":
+			values[c.Name] = c.Value
+		}
+	}
+	var keys, out []string
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, (&http.Cookie{Name: k, Value: values[k]}).String())
+	}
+	return strings.Join(out, "; ")
+}
+
+func (p *bilijump) cookieFor(source string, r *http.Request) string {
+	if !p.conf.CaptureCookie {
+		return p.conf.Cookie
+	}
+	current := ""
+	if raw := r.Header.Get("Cookie"); len(raw) <= 16384 {
+		current = usableCookie(raw)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	for key, c := range p.cookies {
+		if now.Sub(c.seen) > time.Hour {
+			delete(p.cookies, key)
+		}
+	}
+	if current != "" {
+		// Without a source identity a cookie is usable only for this request.
+		if source != "" && !p.stopped {
+			if len(p.cookies) >= 256 {
+				oldest := ""
+				for key, c := range p.cookies {
+					if oldest == "" || c.seen.Before(p.cookies[oldest].seen) {
+						oldest = key
+					}
+				}
+				delete(p.cookies, oldest)
+			}
+			p.cookies[source] = credential{current, now}
+		}
+		return current
+	}
+	if c, ok := p.cookies[source]; source != "" && ok {
+		return c.cookie
+	}
+	return p.conf.Cookie
+}
