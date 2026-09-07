@@ -24,10 +24,12 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 	}
 	now := time.Now()
 	attempt := 1
+	var progress *danmakuProgress
 	if v.BVID == "" {
 		v.BVID = bvidForAid(v.Aid)
 	}
 	if state := p.entries[key]; state != nil {
+		progress = state.danmaku
 		p.applyMetadataLocked(key, state)
 		newMetadata := state.needsMetadata && validDuration(state.duration)
 		if newMetadata && v.SubtitleURL == "" {
@@ -64,6 +66,10 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 	p.applyMetadataLocked(key, state)
 	select {
 	case p.queue <- job{video: v, cookie: cookie, entry: state}:
+		state.danmaku = progress
+		if progress != nil {
+			progress.owner = state
+		}
 		p.entries[key] = state
 		p.logTask(log.InfoLevel, "recognition queued", state.taskStatus, nil)
 		return state
@@ -228,6 +234,9 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 		message += "; waiting for a new matching request after cooldown"
 	}
 	p.logTask(level, message, snapshot, fields)
+	p.mu.Lock()
+	p.warnLateDanmakuLocked(state)
+	p.mu.Unlock()
 	// Publish completion after its diagnostic, so status/tests can observe both.
 	close(state.done)
 	if err == nil {

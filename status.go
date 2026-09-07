@@ -39,7 +39,8 @@ type taskStatus struct {
 // Segment seconds remain exact in JSON; only the text display is rounded.
 type taskReport struct {
 	taskStatus
-	Segments []segment `json:"segments,omitempty"`
+	Segments []segment      `json:"segments,omitempty"`
+	Danmaku  *danmakuStatus `json:"danmaku,omitempty"`
 	// Present only for a video with multiple request contexts. The first is
 	// the representative shown in the table; each retains its own outcome.
 	Contexts []taskContext `json:"contexts,omitempty"`
@@ -47,7 +48,8 @@ type taskReport struct {
 
 type taskContext struct {
 	taskStatus
-	Segments []segment `json:"segments,omitempty"`
+	Segments []segment      `json:"segments,omitempty"`
+	Danmaku  *danmakuStatus `json:"danmaku,omitempty"`
 }
 
 type totals struct {
@@ -116,7 +118,7 @@ func (p *bilijump) Report() any {
 		case stateInvalidCookie:
 			status.InvalidCookie++
 		}
-		task := taskReport{taskStatus: e.taskStatus, Segments: slices.Clone(e.ads)}
+		task := taskReport{taskStatus: e.taskStatus, Segments: slices.Clone(e.ads), Danmaku: danmakuSnapshot(e, now)}
 		if task.BVID == "" {
 			task.BVID = bvidForAid(task.AID)
 		}
@@ -130,7 +132,7 @@ func (p *bilijump) Report() any {
 				task.StageElapsedMS = max(0, end.Sub(task.StageStartedAt).Milliseconds())
 			}
 		}
-		if !e.finished() || !task.FinishedAt.IsZero() {
+		if !e.finished() || !task.FinishedAt.IsZero() || task.Danmaku != nil {
 			tasks = append(tasks, keyedTask{key, task})
 		}
 	}
@@ -143,7 +145,7 @@ func (p *bilijump) Report() any {
 		if x, y := taskPriority(a.State), taskPriority(b.State); x != y {
 			return x < y
 		}
-		if x, y := taskAttemptTime(a.taskStatus), taskAttemptTime(b.taskStatus); !x.Equal(y) {
+		if x, y := taskReportTime(a.taskReport), taskReportTime(b.taskReport); !x.Equal(y) {
 			return x.After(y)
 		}
 		return a.key < b.key
@@ -155,9 +157,9 @@ func (p *bilijump) Report() any {
 		if index, ok := indices[key]; ok {
 			group := &groups[index]
 			if len(group.Contexts) == 0 {
-				group.Contexts = append(group.Contexts, taskContext{group.taskStatus, slices.Clone(group.Segments)})
+				group.Contexts = append(group.Contexts, taskContext{group.taskStatus, slices.Clone(group.Segments), cloneDanmaku(group.Danmaku)})
 			}
-			group.Contexts = append(group.Contexts, taskContext{task.taskStatus, task.Segments})
+			group.Contexts = append(group.Contexts, taskContext{task.taskStatus, task.Segments, task.Danmaku})
 			// A video title can be filled from another context. State, model,
 			// intervals and timings always belong to the selected attempt.
 			if group.Title == "" {
@@ -178,7 +180,7 @@ func (p *bilijump) Report() any {
 	}
 	sort.SliceStable(status.Tasks, func(i, j int) bool { return status.Tasks[i].QueuedAt.Before(status.Tasks[j].QueuedAt) })
 	sort.SliceStable(recent, func(i, j int) bool {
-		return taskAttemptTime(recent[i].taskStatus).After(taskAttemptTime(recent[j].taskStatus))
+		return taskReportTime(recent[i]).After(taskReportTime(recent[j]))
 	})
 	if len(recent) > 20 {
 		recent = recent[:20]
@@ -206,6 +208,18 @@ func taskAttemptTime(task taskStatus) time.Time {
 		return task.StartedAt
 	}
 	return task.FinishedAt
+}
+
+func taskReportTime(task taskReport) time.Time {
+	if when := taskAttemptTime(task.taskStatus); !when.IsZero() {
+		return when
+	}
+	// Disk results have no recognition timestamps. A newly observed response
+	// should still make their delivery diagnostics visible among recent tasks.
+	if task.Danmaku != nil {
+		return task.Danmaku.LastResponseAt
+	}
+	return time.Time{}
 }
 
 func taskVideoKey(task taskStatus, fallback string) string {

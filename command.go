@@ -82,6 +82,11 @@ func Commands(services plugin.CommandServices) []*cobra.Command {
 						return err
 					}
 				}
+				if details := renderDanmaku(state.Tasks); details != "" {
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\nDanmaku:\n%s\n", details); err != nil {
+						return err
+					}
+				}
 				if details := renderTaskErrors(state.Tasks); details != "" {
 					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\nErrors:\n\n%s\n", details); err != nil {
 						return err
@@ -219,7 +224,7 @@ func taskViews(tasks []taskReport) []taskView {
 		}
 		for i, context := range task.Contexts {
 			views = append(views, taskView{
-				taskReport{taskStatus: context.taskStatus, Segments: context.Segments},
+				taskReport{taskStatus: context.taskStatus, Segments: context.Segments, Danmaku: context.Danmaku},
 				fmt.Sprintf("%s [context %d/%d]", identity, i+1, len(task.Contexts)),
 			})
 		}

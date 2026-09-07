@@ -34,6 +34,7 @@ type entry struct {
 	needsSubtitle bool
 	needsMetadata bool
 	duration      float64
+	danmaku       *danmakuProgress
 }
 
 func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
@@ -185,6 +186,10 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			return response, err
 		}
 		state := p.enqueue(source, cookie, v)
+		var progress *danmakuProgress
+		if state != nil {
+			state, progress = p.beginDanmaku(p.taskKey(source, cookie, v))
+		}
 		response, err := next(e)
 		if err != nil || response == nil || response.StatusCode != 200 || !isGRPC(response.Header) || state == nil {
 			return response, err
@@ -198,17 +203,39 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			}
 			timer.Stop()
 		}
-		p.mu.Lock()
-		ads := state.ads
-		ready := state.State == stateSuccess
-		snapshot := state.taskStatus
-		p.mu.Unlock()
-		if ready && len(ads) > 0 && r.Context().Err() == nil {
-			if count := injectResponse(response, v.CID, index, ads); count > 0 {
+		if r.Context().Err() == nil {
+			var snapshot taskStatus
+			locked := false
+			defer func() {
+				if locked {
+					progress.releaseMu.Unlock()
+				}
+			}()
+			result := prepareDanmakuWhenReady(response, v.CID, index, func() []segment {
+				if progress != nil {
+					progress.releaseMu.Lock()
+					locked = true
+				}
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				active := state
+				if progress != nil {
+					active = progress.owner
+				}
+				snapshot = active.taskStatus
+				if active.State == stateSuccess && r.Context().Err() == nil {
+					return progress.pendingAds(active.ads, index)
+				}
+				return nil
+			})
+			if count := result.added; count > 0 {
 				p.mu.Lock()
 				p.totals.Injected += uint64(count)
 				p.mu.Unlock()
-				p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": index, "cues": count})
+				p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": index, "cues": count, "continuation_cues": result.continuations})
+			}
+			if r.Context().Err() == nil {
+				p.recordDanmaku(progress, index, result)
 			}
 		}
 		return response, nil
