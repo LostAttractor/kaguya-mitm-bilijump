@@ -31,6 +31,8 @@ func TestSubtitleOutcomesAndSeverity(t *testing.T) {
 	}{
 		{"no subtitles logged in", `{"code":0,"data":{"login_mid":1,"subtitle":{"subtitles":[]}}}`, "SESSDATA=session", stateNoSubtitle, log.InfoLevel},
 		{"no login required", `{"code":0,"data":{"need_login_subtitle":false,"subtitle":{"subtitles":[]}}}`, "", stateNoSubtitle, log.InfoLevel},
+		{"no subtitle object with video identity", `{"code":0,"data":{"aid":100,"cid":200,"need_login_subtitle":false}}`, "", stateNoSubtitle, log.InfoLevel},
+		{"incomplete subtitle object", `{"code":0,"data":{"aid":100,"cid":200,"need_login_subtitle":false,"subtitle":{}}}`, "", stateFailed, log.WarnLevel},
 		{"no Cookie", `{"code":0,"data":{"need_login_subtitle":true,"subtitle":{"subtitles":[]}}}`, "buvid3=device", stateMissingCookie, log.WarnLevel},
 		{"expired Cookie", `{"code":-101}`, "SESSDATA=expired", stateInvalidCookie, log.WarnLevel},
 		{"not logged in", `{"code":0,"data":{"login_mid":0,"subtitle":{"subtitles":[]}}}`, "SESSDATA=expired", stateInvalidCookie, log.WarnLevel},
@@ -134,6 +136,7 @@ func TestHTTPRejectionAndActualRetry(t *testing.T) {
 			}
 			p.mu.Lock()
 			state.expires = time.Now().Add(-time.Second)
+			p.api.CooldownUntil = time.Now().Add(-time.Second)
 			p.mu.Unlock()
 			retried := p.enqueue("client", "", v)
 			await(t, retried.done)

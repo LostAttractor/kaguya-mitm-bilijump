@@ -1,6 +1,6 @@
 # dae-mitm-bilijump
 
-A standalone dae Go MITM plugin: by default it first queries the upstream shared cloud cache; on a miss, it uses an LLM to recognize embedded ads in Bilibili subtitles, appends airborne actions to mobile danmaku, and replaces the client's Chronos resources to trigger automatic skipping. Recognition runs in the background by default, so regular danmaku does not wait for results; segments already returned cannot be rewritten later. The cloud cache uses the browser extension's default endpoint and public client credentials, and can be disabled explicitly or switched to a self-hosted endpoint; result writeback must be enabled separately. See the [usage guide](docs/configuration.md) for configuration and limitations.
+A standalone dae Go MITM plugin: by default it first queries the upstream shared cloud cache; on a miss, it uses an LLM to recognize embedded ads in Bilibili subtitles, appends airborne actions to mobile danmaku, and replaces the client's Chronos resources to trigger automatic skipping. It reuses the App's playback/subtitle metadata to reduce extra API requests, and pauses consecutive queries after the API rejects them. Recognition runs in the background by default, so regular danmaku does not wait for results; segments already returned cannot be rewritten later. The cloud cache uses the browser extension's default endpoint and public client credentials, and can be disabled explicitly or switched to a self-hosted endpoint; result writeback must be enabled separately. See the [usage guide](docs/configuration.md) for configuration and limitations.
 
 Add `bilijump:example.com/dae-mitm-bilijump` to dae's `mitm_plugins.cfg`, then run `make` in the dae directory. See dae's `docs/en/user-guide/build-by-yourself.md` for local Go workspace and multi-plugin build steps. The module path and the dae `v0.0.0` dependency are local placeholders; replace them with the actual path and a compatible version when publishing.
 
@@ -14,3 +14,5 @@ GOWORK="$PWD/go.work" make -C ../dae-mitm-bilijump test
 The compile-time entry point is `Plugin = plugin.Definition{Setup: Setup, Commands: Commands}`. `dae mitm bilijump status` shows task BV IDs, stages and results; `dae mitm status` summarizes all plugins.
 
 The entry point is [setup.go](setup.go); [worker.go](worker.go) manages tasks, [recognize.go](recognize.go) calls the model, and [wire.go](wire.go) handles protobuf/gRPC. Tests use offline fixtures; end-to-end verification with the real App and online models is not yet complete.
+
+See the [API review notes](docs/api-review.md) for this round's protocol review, fixed issues and follow-up improvements.

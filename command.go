@@ -68,6 +68,7 @@ func Commands(services plugin.CommandServices) []*cobra.Command {
 				} else {
 					fmt.Fprintln(cmd.OutOrStdout(), "Cloud: disabled (local recognition only)")
 				}
+				fmt.Fprintln(cmd.OutOrStdout(), renderBiliAPI(state.BilibiliAPI))
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", renderTasks(state.Tasks)); err != nil {
 					return err
 				}
@@ -106,6 +107,8 @@ func renderTasks(tasks []taskReport) string {
 			switch task.Stage {
 			case "cloud_cache":
 				state = "checking cloud cache"
+			case "playback_metadata":
+				state = "using playback info"
 			case "video_metadata":
 				state = "fetching video info"
 			case "subtitle_metadata":
@@ -215,7 +218,11 @@ func renderTaskErrors(tasks []taskReport) string {
 			details.WriteString("\nModel: not called")
 		}
 		if hasError {
-			fmt.Fprintf(&details, "\nFailed while %s: %s", stageAction(task.Stage), taskErrorDetail(task.taskStatus))
+			if task.Reason == "bilibili_cooldown" {
+				fmt.Fprintf(&details, "\nWaiting before %s: %s", stageAction(task.Stage), taskErrorDetail(task.taskStatus))
+			} else {
+				fmt.Fprintf(&details, "\nFailed while %s: %s", stageAction(task.Stage), taskErrorDetail(task.taskStatus))
+			}
 			if hint := taskRecoveryHint(task.taskStatus); hint != "" {
 				fmt.Fprintf(&details, "\nAction: %s", hint)
 			}

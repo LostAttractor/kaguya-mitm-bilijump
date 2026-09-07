@@ -2,7 +2,12 @@
 
 package bilijump
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+
+	"google.golang.org/protobuf/encoding/protowire"
+)
 
 // Keep login evidence separate from an empty list. The server can hide subtitles
 // for anonymous requests. need_login_subtitle is also checked by yt-dlp:
@@ -11,12 +16,15 @@ import "fmt"
 type playerMetadata struct {
 	Code *int `json:"code"`
 	Data *struct {
+		AID       uint64 `json:"aid"`
+		BVID      string `json:"bvid"`
+		CID       uint64 `json:"cid"`
+		Voucher   string `json:"v_voucher"`
 		LoginMID  *int64 `json:"login_mid"`
 		NeedLogin *bool  `json:"need_login_subtitle"`
 		Subtitle  *struct {
-			Subtitles *[]struct {
-				URL string `json:"subtitle_url"`
-			} `json:"subtitles"`
+			Language  string           `json:"lan"`
+			Subtitles *[]subtitleTrack `json:"subtitles"`
 		} `json:"subtitle"`
 	} `json:"data"`
 }
@@ -25,7 +33,14 @@ func biliFailure(stage string, code int, cookie string) error {
 	if code == -101 {
 		return loginFailure(cookie)
 	}
-	return &failure{kind: "bilibili_api_error", retryable: code == -352 || code == -412 || code == -509,
+	kind := "bilibili_api_error"
+	if code == -412 || code == -352 {
+		kind = "request_rejected"
+	}
+	if code == -509 {
+		kind = "rate_limited"
+	}
+	return &failure{kind: kind, retryable: code == -352 || code == -412 || code == -509,
 		message: fmt.Sprintf("%s: Bilibili API code %d", stage, code)}
 }
 
@@ -39,12 +54,13 @@ func (p playerMetadata) subtitleURL(cookie string) (string, error) {
 	if p.Data == nil {
 		return "", &failure{kind: "invalid_response", message: "subtitle metadata is missing data"}
 	}
+	if p.apiVoucher() != "" {
+		return "", verificationFailure("subtitle_metadata")
+	}
 	data := p.Data
 	if data.Subtitle != nil && data.Subtitle.Subtitles != nil && len(*data.Subtitle.Subtitles) > 0 {
-		for _, subtitle := range *data.Subtitle.Subtitles {
-			if endpoint, ok := allowedSubtitle(subtitle.URL); ok {
-				return endpoint, nil
-			}
+		if endpoint := selectSubtitle(*data.Subtitle.Subtitles, data.Subtitle.Language); endpoint != "" {
+			return endpoint, nil
 		}
 		return "", &failure{kind: "invalid_response", message: "subtitle metadata contains no supported subtitle URL"}
 	}
@@ -53,6 +69,12 @@ func (p playerMetadata) subtitleURL(cookie string) (string, error) {
 	}
 	knownAccess := data.LoginMID != nil && *data.LoginMID > 0 || data.NeedLogin != nil && !*data.NeedLogin
 	if knownAccess {
+		// The documented player response can omit subtitle entirely when
+		// there are no tracks. Require video identity as well as access
+		// evidence, so a partial/challenge response is not a negative result.
+		if data.Subtitle == nil && data.AID > 0 && data.CID > 0 {
+			return "", &failure{kind: stateNoSubtitle, message: "Bilibili returned video metadata without subtitle tracks, with subtitle access confirmed"}
+		}
 		if data.Subtitle == nil || data.Subtitle.Subtitles == nil {
 			return "", &failure{kind: "invalid_response", message: "subtitle metadata is missing the subtitle list"}
 		}
@@ -62,4 +84,92 @@ func (p playerMetadata) subtitleURL(cookie string) (string, error) {
 		return "", loginFailure(cookie)
 	}
 	return "", &failure{kind: "subtitle_unavailable", message: "empty subtitle metadata without login/access evidence; cannot confirm that the video has no subtitles"}
+}
+
+func (p *playerMetadata) apiCode() *int { return p.Code }
+
+func (p *playerMetadata) apiVoucher() string {
+	if p.Data == nil {
+		return ""
+	}
+	return p.Data.Voucher
+}
+
+// Check every returned ID against the requested video. Passive observations
+// require a matching CID; background responses without IDs remain supported.
+func (p playerMetadata) matchesVideo(v video, observed bool) bool {
+	if p.Data == nil {
+		return false
+	}
+	d := p.Data
+	bvid := v.BVID
+	if bvid == "" {
+		bvid = bvidForAid(v.Aid)
+	}
+	return (!observed || d.CID == v.CID) && (d.CID == 0 || d.CID == v.CID) &&
+		(d.AID == 0 || v.Aid != 0 && d.AID == v.Aid || v.Aid == 0 && bvidForAid(d.AID) == bvid) &&
+		(d.BVID == "" || d.BVID == bvid)
+}
+
+type subtitleTrack struct {
+	URL      string `json:"subtitle_url"`
+	Language string `json:"lan"`
+	Type     uint64 `json:"type"`    // 0: CC, 1: AI.
+	AIType   uint64 `json:"ai_type"` // 0: original, 1: translated.
+}
+
+// Prefer the video's original language and non-translated CC tracks. Preserve
+// server order for ties, and skip unusable URLs instead of stopping at item 0.
+func selectSubtitle(tracks []subtitleTrack, original string) string {
+	normalize := func(lan string) string {
+		return strings.TrimPrefix(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(lan)), "_", "-"), "ai-")
+	}
+	original = normalize(original)
+	best, bestRank := "", 100
+	for _, track := range tracks {
+		endpoint, ok := allowedSubtitle(track.URL)
+		if !ok {
+			continue
+		}
+		rank := 0
+		if track.AIType != 0 {
+			rank += 4
+		}
+		if original != "" && normalize(track.Language) != original {
+			rank += 2
+		}
+		if track.Type != 0 {
+			rank++
+		}
+		if rank < bestRank {
+			best, bestRank = endpoint, rank
+		}
+	}
+	return best
+}
+
+func mobileSubtitleURL(payload []byte) string {
+	// DmViewReply.subtitle -> VideoSubtitle; subtitles is repeated field 3.
+	info, ok := metadataBytes(payload, 3)
+	if !ok {
+		return ""
+	}
+	language, _ := metadataBytes(info, 1)
+	var tracks []subtitleTrack
+	if !fields(info, func(num protowire.Number, kind protowire.Type, value []byte) {
+		if num != 3 || kind != protowire.BytesType {
+			return
+		}
+		item, _ := protowire.ConsumeBytes(value)
+		url, urlOK := metadataBytes(item, 5)
+		lan, _ := metadataBytes(item, 3)
+		typ, _, typeOK := optionalMetadataNumber(item, 7)
+		aiType, _, aiOK := optionalMetadataNumber(item, 9)
+		if urlOK && typeOK && aiOK {
+			tracks = append(tracks, subtitleTrack{URL: string(url), Language: string(lan), Type: typ, AIType: aiType})
+		}
+	}) {
+		return ""
+	}
+	return selectSubtitle(tracks, string(language))
 }

@@ -32,15 +32,18 @@ type entry struct {
 	used          time.Time
 	subtitleURL   string
 	needsSubtitle bool
+	needsMetadata bool
+	duration      float64
 }
 
 func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
 
 type job struct {
-	video  video
-	cookie string
-	entry  *entry
-	tokens *int64
+	video    video
+	cookie   string
+	entry    *entry
+	tokens   *int64
+	metadata *observedMetadata
 }
 
 type credential struct {
@@ -52,6 +55,9 @@ type bilijump struct {
 	conf      config
 	log       *log.Entry
 	cloud     cloudStatus
+	api       biliAPIStatus
+	apiGate   chan struct{}
+	metadata  map[string]observedMetadata
 	totals    totals
 	mu        sync.Mutex
 	entries   map[string]*entry
@@ -69,6 +75,8 @@ func newPlugin(conf config, logger *log.Entry) (*bilijump, error) {
 		return nil, err
 	}
 	p := &bilijump{conf: conf, log: logger, entries: make(map[string]*entry), cookies: make(map[string]credential), queue: make(chan job, conf.QueueSize)}
+	p.apiGate = make(chan struct{}, 1)
+	p.metadata = make(map[string]observedMetadata)
 	p.cloud = cloudStatus{Enabled: conf.CloudCache, Writeback: conf.CloudCache && conf.CloudWriteback}
 	p.loadCache()
 	return p, nil
@@ -125,7 +133,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 				p.rewriteChronos(response, r.UserAgent())
 			}
 			return response, err
-		case dmSegmentPath, dmViewPath, playViewPath, playUnitePath:
+		case dmSegmentPath, dmViewPath, playViewPath, playUnitePath, mobileViewPath:
 		default:
 			return next(e)
 		}
@@ -138,14 +146,26 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		if err != nil {
 			return next(e)
 		}
+		if r.URL.Path == mobileViewPath {
+			response, err := next(e)
+			if err == nil {
+				p.observeMobileView(source, cookie, payload, response)
+			}
+			return response, err
+		}
 		if r.URL.Path == playViewPath || r.URL.Path == playUnitePath {
 			if r.URL.Path == playUnitePath {
 				payload, _ = bytesField(payload, 1)
 			}
-			if v, ok := parseVideoIDs(payload); ok {
+			v, ok := parseVideoIDs(payload)
+			response, err := next(e)
+			if ok {
+				if err == nil {
+					p.observePlayback(source, cookie, v, r.URL.Path, response)
+				}
 				p.enqueue(source, cookie, v)
 			}
-			return next(e)
+			return response, err
 		}
 		v, index, ok := parseDMRequest(payload, r.URL.Path == dmSegmentPath)
 		if !ok {
@@ -156,12 +176,8 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			if err == nil && response != nil && response.StatusCode == 200 && isGRPC(response.Header) {
 				if raw, err := plugin.SnapshotBody(&response.Body, maxBody); err == nil && grpcSuccess(response) {
 					if payload, err := decodeGRPC(raw, response.Header); err == nil {
-						// DmViewReply.subtitle -> VideoSubtitle.subtitles[0]
-						// -> SubtitleItem.subtitle_url.
-						if rawURL, ok := bytesField(payload, 3, 3, 5); ok {
-							if v.SubtitleURL, ok = allowedSubtitle(string(rawURL)); ok {
-								p.enqueue(source, cookie, v)
-							}
+						if v.SubtitleURL = mobileSubtitleURL(payload); v.SubtitleURL != "" {
+							p.enqueue(source, cookie, v)
 						}
 					}
 				}
@@ -170,7 +186,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		}
 		state := p.enqueue(source, cookie, v)
 		response, err := next(e)
-		if err != nil || response.StatusCode != 200 || !isGRPC(response.Header) || state == nil {
+		if err != nil || response == nil || response.StatusCode != 200 || !isGRPC(response.Header) || state == nil {
 			return response, err
 		}
 		if wait := time.Until(deadline); p.conf.WaitTimeout > 0 && wait > 0 {
@@ -214,27 +230,15 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	if err != nil {
 		return
 	}
-	var player struct {
-		Code int
-		Data struct {
-			Aid      uint64
-			CID      uint64
-			Subtitle struct {
-				Subtitles []struct {
-					URL string `json:"subtitle_url"`
-				}
-			}
-		}
-	}
-	if json.Unmarshal(raw, &player) != nil || player.Code != 0 || player.Data.CID != v.CID || len(player.Data.Subtitle.Subtitles) == 0 {
+	var player playerMetadata
+	if json.Unmarshal(raw, &player) != nil || !player.matchesVideo(v, true) {
 		return
 	}
 	if v.Aid == 0 {
-		v.Aid = player.Data.Aid
+		v.Aid = player.Data.AID
 	}
-	var ok bool
-	v.SubtitleURL, ok = allowedSubtitle(player.Data.Subtitle.Subtitles[0].URL)
-	if ok {
+	v.SubtitleURL, err = player.subtitleURL(cookie)
+	if err == nil {
 		p.enqueue(source, cookie, v)
 	}
 }

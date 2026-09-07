@@ -22,6 +22,7 @@ type taskStatus struct {
 	Attempt        int       `json:"attempt"`
 	Source         string    `json:"source,omitempty"`
 	Model          string    `json:"model,omitempty"`
+	MetadataSource string    `json:"metadata_source,omitempty"`
 	RequestedModel string    `json:"requested_model,omitempty"`
 	CloudWrite     string    `json:"cloud_write,omitempty"`
 	CloudError     string    `json:"cloud_error,omitempty"`
@@ -53,19 +54,20 @@ type totals struct {
 }
 
 type report struct {
-	ConfiguredModel string       `json:"configured_model,omitempty"`
-	TaskTimeoutMS   int64        `json:"task_timeout_ms,omitempty"`
-	CloudCache      cloudStatus  `json:"cloud_cache"`
-	Queued          int          `json:"queued"`
-	Running         int          `json:"running"`
-	Cached          int          `json:"cached"`
-	RetryWait       int          `json:"retry_wait"`
-	Failed          int          `json:"failed"`
-	NoSubtitle      int          `json:"no_subtitle"`
-	MissingCookie   int          `json:"missing_cookie"`
-	InvalidCookie   int          `json:"invalid_cookie"`
-	Totals          totals       `json:"totals"`
-	Tasks           []taskReport `json:"tasks"`
+	ConfiguredModel string        `json:"configured_model,omitempty"`
+	TaskTimeoutMS   int64         `json:"task_timeout_ms,omitempty"`
+	BilibiliAPI     biliAPIStatus `json:"bilibili_api"`
+	CloudCache      cloudStatus   `json:"cloud_cache"`
+	Queued          int           `json:"queued"`
+	Running         int           `json:"running"`
+	Cached          int           `json:"cached"`
+	RetryWait       int           `json:"retry_wait"`
+	Failed          int           `json:"failed"`
+	NoSubtitle      int           `json:"no_subtitle"`
+	MissingCookie   int           `json:"missing_cookie"`
+	InvalidCookie   int           `json:"invalid_cookie"`
+	Totals          totals        `json:"totals"`
+	Tasks           []taskReport  `json:"tasks"`
 }
 
 // Report includes all active tasks and at most 20 recent completed tasks.
@@ -75,7 +77,7 @@ type report struct {
 func (p *bilijump) Report() any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, Totals: p.totals, Tasks: make([]taskReport, 0)}
+	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, BilibiliAPI: p.api, Totals: p.totals, Tasks: make([]taskReport, 0)}
 	recent := make([]taskReport, 0)
 	now := time.Now()
 	for _, e := range p.entries {

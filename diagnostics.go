@@ -30,6 +30,7 @@ type failure struct {
 	kind      string
 	retryable bool
 	message   string
+	retryAt   time.Time
 }
 
 func (e *failure) Error() string { return e.message }
@@ -120,6 +121,9 @@ func (p *bilijump) logTask(level log.Level, message string, status taskStatus, f
 	if status.Attempt > 1 {
 		values["attempt"] = status.Attempt
 	}
+	if status.MetadataSource != "" {
+		values["metadata_source"] = status.MetadataSource
+	}
 	if status.Title != "" {
 		values["title"] = status.Title
 	}
@@ -182,10 +186,16 @@ func taskRecoveryHint(task taskStatus) string {
 		return "Refresh the login Cookie."
 	case task.Reason == "model_auth" || task.Stage == "model" && (strings.Contains(task.Error, "HTTP status 401") || strings.Contains(task.Error, "HTTP status 403")):
 		return "Check api_key/api_key_env and permission to use the configured model."
+	case task.Reason == "bilibili_cooldown":
+		return "Extra Bilibili API requests are paused for this instance. Playback metadata and shared-cache results remain usable."
 	case task.Reason == "rate_limited" || strings.Contains(task.Error, "HTTP status 429"):
 		return "Reduce request frequency or workers before retrying."
+	case strings.Contains(task.Error, "verification (v_voucher)"):
+		return "Check Bilibili's verification prompt in its client/browser. Captured playback/subtitle metadata can be reused; wait for cooldown before retrying the API."
 	case task.Reason == "request_rejected" || strings.Contains(task.Error, "HTTP status 412"):
-		return "Check " + stageService(task.Stage) + " access through dae's selected outbound before retrying."
+		return "Check " + stageService(task.Stage) + " access through dae's selected outbound (download_dial); it may differ from the App's outbound. Avoid repeated retries after a rejection."
+	case task.Stage == "subtitle_download" && (strings.Contains(task.Error, "HTTP status 401") || strings.Contains(task.Error, "HTTP status 403")):
+		return "The signed subtitle URL may have expired. Reopen the video to obtain fresh subtitle metadata."
 	case task.Reason == "timeout":
 		return "Check " + stageService(task.Stage) + " latency and task_timeout; the timeout covers the entire task."
 	case task.Reason == "request_error" || strings.Contains(task.Error, "HTTP request failed"):
@@ -204,6 +214,8 @@ func stageAction(stage string) string {
 	switch stage {
 	case "cloud_cache":
 		return "checking shared cache"
+	case "playback_metadata":
+		return "using video info from playback"
 	case "video_metadata":
 		return "fetching video info"
 	case "subtitle_metadata":

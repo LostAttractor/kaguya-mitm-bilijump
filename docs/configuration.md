@@ -38,7 +38,7 @@ no recognition task is created either when the request path, Content-Type or fra
 
 With the default `wait_timeout: 0s`:
 
-1. The current AID/CID is taken from a mobile `PlayView` / `PlayViewUnite` playback-info request, and the task is enqueued early; if these endpoints are not hit, the danmaku request triggers it. Only the required video identifiers and usable Cookies are copied, and the same video under the same client and credentials shares one task.
+1. The AID/CID is taken from a mobile `PlayView` / `PlayViewUnite` request; after the playback response arrives, the current part's duration is reused and the task is enqueued early; if these endpoints are not hit, the danmaku request triggers it. Only the required video info and usable Cookies are copied, and the same video under the same client and credentials shares one task.
 2. The upstream is requested normally and regular danmaku is returned without waiting for the model. The background work uses the runtime HTTP client provided by the host, follows dae outbound routing, and is limited by a separate task budget.
 3. After recognition completes, danmaku segments in later requests can read the cache and receive airborne actions. Original danmaku and unknown protobuf fields are preserved.
 
@@ -46,7 +46,32 @@ With the default `wait_timeout: 0s`:
 
 To make the first danmaku response carry results when possible, set a bounded duration such as `wait_timeout: 20s`, no greater than `task_timeout`. This budget starts when the current danmaku request enters the plugin and includes the wait for upstream response headers; it only waits for the shared task of the current video. On timeout, a full queue or recognition failure, the original response is returned. Waiting delays this danmaku response but does not block the video media stream or other requests; the client's own shorter timeouts still apply. Canceling one request only ends that request's wait; the background task keeps serving other requests and the cache.
 
-When successful subtitle metadata from mobile `DmView` or web `/x/player/wbi/v2` or `/x/player/v2` is observed, the task is enqueued early and reuses the subtitle URLs in it. These responses do not wait for the model. Subtitle URLs arriving later can be supplied to an already queued task; if the anonymous web subtitle query fails, newly arriving App subtitle metadata can also resume recognition, still with only one model call and without waiting for the failure backoff to expire. Playback-info prewarming, metadata reuse and the persistent cache improve first-round timing, but cannot guarantee that the model finishes before the client preloads.
+When successful subtitle metadata from mobile `DmView` or web `/x/player/wbi/v2` or `/x/player/v2` is observed, the task is enqueued early and reuses the subtitle URLs in it. These responses do not wait for the model.
+The subtitle list is scanned across all tracks, skipping unsupported URLs; non-machine-translated tracks are preferred, then tracks matching the original language, then CC subtitles within the same language, and server order is kept when conditions are equal. Translated subtitles are still used when they are the only ones.
+Web observation requires the CID to match the request; AID/BVID provided in the response must also match, and the subtitle task is not prewarmed when the API `code` is missing or `v_voucher` is present. Background queries also check the IDs provided in responses.
+Subtitle URLs arriving later can be supplied to an already queued task; if the anonymous web subtitle query fails, newly arriving App subtitle metadata can also resume recognition, still with only one model call and without waiting for the failure backoff to expire. Playback-info prewarming, metadata reuse and the persistent cache improve first-round timing, but cannot guarantee that the model finishes before the client preloads.
+After a subtitle download fails, if the App later provides a different valid URL (for example, with updated signature parameters), recognition can resume immediately; a new URL received during the download can resume it at most once within the same task budget.
+The same failed URL does not trigger an immediate retry; a new URL also does not rerun a successful recognition or a model-stage failure. HTTP 401/403 from the subtitle CDN produces a hint that the URL may have become invalid and how to refresh metadata.
+
+## Bilibili API returns 412
+
+`Failed while fetching video info: HTTP status 412` means the server rejected the extra web video info request made by dae; it does not show that MITM failed to capture playback traffic. Nor can the HTTP status alone establish whether the cause is the Cookie, the egress IP or a particular risk-control condition.
+
+Local recognition now prefers to reuse metadata the client has already obtained:
+
+- The current CID duration in `PlayView` / `PlayViewUnite` playback responses (milliseconds converted to seconds).
+- The video title and each CID's part duration in `View` responses; the total video duration is never used in place of the current part.
+- Valid subtitle URLs in `DmView` or web player responses.
+
+Once a reliable duration is available, `/x/web-interface/view` is no longer requested just to get video info. If the title has not appeared yet, recognition starts with the subtitles; a title arriving later can be added to the task. The web info API is requested only when a reliable duration is missing. Web video info already obtained is also reused within the same task, so it does not need to be queried again after a subtitle URL arrives.
+
+Playback metadata is isolated by client source, Cookie context and AID/CID and kept only in bounded memory, for at most 10 minutes or the shorter `cache_ttl`. Observing `View` does not queue every part for recognition. Valid playback metadata that arrives later can resume a task previously interrupted by a video info failure, without retrying the rejected video info API.
+
+Extra video/subtitle info API requests from the same Bilijump instance run serially. After HTTP 412, 429 or Bilibili API `code=-412/-352/-509`, the instance pauses further extra API requests for `retry_after`. A response with HTTP 200 and `code=0` but containing `data.v_voucher` is also treated as requiring verification and enters the same cooldown; logs only state that verification is required and do not output the voucher value. Other videos do not keep sending their own requests, nor do they extend this cooldown; there is no timed background retry. The cloud cache, subtitle CDN, model, and the client's own requests are not affected by this gate. Tasks that already have playback metadata and subtitles can still be recognized.
+
+`Bilibili API:` in `status` shows the number of actual requests, playback metadata reuses, rejections, requests skipped during cooldown, and the cooldown end time. Tasks whose request was skipped show `Waiting before ...` and do not count as new `failed_attempts`; see `bilibili_api` in JSON. `metadata_source=playback/web_api` in tasks and logs indicates which video info source this recognition used.
+
+If rejections persist, check the `outbound` of `domain=api.bilibili.com event=download_dial` in the same period. Background API queries follow dae's runtime download routing and may use a different egress from the App's original connection. The plugin does not change your routing automatically, nor does it pretend that another outbound will necessarily solve 412; for persistent rejections, confirm that the egress can reach Bilibili normally, then wait for the cooldown or supply metadata through a new playback request.
 
 ## API cloud cache
 
@@ -133,7 +158,7 @@ Intervals returned by the model must be valid numbers within the current part's 
 
 ## Support scope and verification
 
-Currently supported are regular video requests (`type=1`) to `bilibili.community.service.dm.v1.DM/DmSegMobile` on `grpc.biliapi.net` / `app.bilibili.com`, including single-message gRPC, HTTP/gRPC gzip, and preservation of unknown fields and trailers. Unrecognized encodings and corrupt or over-limit messages pass through unchanged. The request snapshot limit is 64 KiB, the response and decompressed message limit is 4 MiB, and the model subtitle input limit is 256 KiB; exceeding a limit never truncates the input and then claims recognition is complete.
+Currently supported are regular video requests (`type=1`) to `bilibili.community.service.dm.v1.DM/DmSegMobile` on `grpc.biliapi.net` / `app.bilibili.com`, including single-message gRPC, HTTP/gRPC gzip, and preservation of unknown fields and trailers. Responses with a nonzero `DmSegMobileReply.state` or ambiguous field encoding are not injected, respecting the server's state of disabled danmaku. Unrecognized encodings and corrupt or over-limit messages pass through unchanged. The request snapshot limit is 64 KiB, the response and decompressed message limit is 4 MiB, and the model subtitle input limit is 256 KiB; exceeding a limit never truncates the input and then claims recognition is complete.
 
 Local recognition uses existing Bilibili subtitles; cloud hits can directly use upstream cached recognition results from subtitles or audio. There is no audio download/ASR, web player skipping or HTTP/3 decryption, and enhancements of the original sgmodule such as home-page cleanup are not included. When stacked with other rewriting plugins on the same request, the host's configuration order applies; enabling only one set of airborne injection logic is recommended.
 
@@ -171,7 +196,7 @@ Even if the video info request fails, the BV can still be derived from a valid A
 - `no_subtitle`: when login/subtitle access conditions are clear and the subtitle list is empty, or a valid subtitle track has no text, a normal skip is logged at **info**. The model is not called, and nothing counts as a failure or retry.
 - `missing_cookie`: no usable `SESSDATA`, so it cannot be determined whether subtitles are hidden by login conditions; a **warn** suggests configuring `cookie_env` or capturing a login Cookie. Device Cookies such as buvid alone do not count as a provided login Cookie.
 - `invalid_cookie`: `SESSDATA` was provided but the API still explicitly requires login; a **warn** suggests updating credentials.
-- An empty response without login/access evidence is not inferred as no subtitles; specific errors such as `subtitle_unavailable` are kept.
+- An empty response without login/access evidence is not inferred as no subtitles; specific errors such as `subtitle_unavailable` are kept. When the full video identity (AID/CID) and access evidence are present, the API may omit the entire `subtitle` object as documented, which is recorded as `no_subtitle`; an incomplete `subtitle: {}` is still treated as an invalid response.
 - HTTP 412, 429, 5xx, connection errors and timeouts count as failures and enter `retry_wait`; logs give the actual error, `retry_after` and a note that a new request can retry after the backoff ends. 412 does not mean no subtitles or a missing Cookie.
 - Other errors, such as model authentication failures and invalid responses, are `failed`. Logs do not output Cookies, API keys, subtitle text or URLs with parameters.
 
@@ -215,3 +240,5 @@ Check `started`/the current stage first, then `succeeded` and `injected`: only w
 requests the corresponding segment can airborne actions appear. With `wait_timeout: 0s`, danmaku already returned still cannot be updated.
 
 The implementation entry point is [`setup.go`](../setup.go), commands are in [`command.go`](../command.go), and build steps are in the [README](../README.md).
+
+See the [API review notes](api-review.md) for interface fields, version limits and pending improvements.

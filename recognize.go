@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -124,58 +123,24 @@ func allowedSubtitle(raw string) (string, bool) {
 
 func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job) ([]segment, error) {
 	v, cookie := task.video, task.cookie
-	p.stage(task, "video_metadata")
-	query := url.Values{}
-	if v.Aid != 0 {
-		query.Set("aid", strconv.FormatUint(v.Aid, 10))
-	} else {
-		query.Set("bvid", v.BVID)
+	metadata, err := p.videoMetadata(ctx, client, task)
+	if err != nil {
+		return nil, err
 	}
-	var view struct {
-		Code *int `json:"code"`
-		Data struct {
-			Aid, CID uint64
-			Title    string
-			Duration float64
-			Pages    []struct {
-				CID      uint64
-				Duration float64
-			}
-		}
-	}
-	if err := fetchJSON(ctx, client, "GET", "https://api.bilibili.com/x/web-interface/view?"+query.Encode(), cookie, "", nil, &view); err != nil {
-		return nil, requestFailure("video_metadata", err, cookie)
-	}
-	if view.Code != nil && *view.Code != 0 {
-		return nil, biliFailure("video_metadata", *view.Code, cookie)
-	}
-	if view.Code == nil || view.Data.Aid == 0 || v.Aid != 0 && view.Data.Aid != v.Aid {
-		return nil, errors.New("video metadata unavailable")
-	}
+	duration := metadata.Duration
 	p.mu.Lock()
-	task.entry.AID = view.Data.Aid
-	task.entry.BVID = bvidForAid(view.Data.Aid)
-	task.entry.Title = safeTitle(view.Data.Title)
+	v.Aid = task.entry.AID
+	v.SubtitleURL = task.entry.subtitleURL
 	p.mu.Unlock()
-	duration := float64(0)
-	for _, page := range view.Data.Pages {
-		if page.CID == v.CID {
-			duration = page.Duration
-			break
-		}
-	}
-	if duration == 0 && view.Data.CID == v.CID {
-		duration = view.Data.Duration
-	}
-	if duration <= 0 || duration > maxVideoSeconds {
-		return nil, errors.New("video page or duration unavailable")
-	}
 	if v.SubtitleURL == "" {
 		p.stage(task, "subtitle_metadata")
 		var player playerMetadata
-		endpoint := fmt.Sprintf("https://api.bilibili.com/x/player/wbi/v2?aid=%d&cid=%d", view.Data.Aid, v.CID)
-		if err := fetchJSON(ctx, client, "GET", endpoint, cookie, "", nil, &player); err != nil {
+		endpoint := fmt.Sprintf("https://api.bilibili.com/x/player/wbi/v2?aid=%d&cid=%d", v.Aid, v.CID)
+		if err := p.fetchBiliJSON(ctx, client, "subtitle_metadata", endpoint, cookie, &player); err != nil {
 			return nil, fmt.Errorf("%w: %w", errSubtitleMetadata, requestFailure("subtitle_metadata", err, cookie))
+		}
+		if !player.matchesVideo(v, false) {
+			return nil, fmt.Errorf("%w: %w", errSubtitleMetadata, &failure{kind: "invalid_response", message: "subtitle metadata identifiers do not match the requested video"})
 		}
 		var err error
 		v.SubtitleURL, err = player.subtitleURL(cookie)
@@ -188,6 +153,14 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job
 	if !ok {
 		return nil, errors.New("unsupported subtitle URL")
 	}
+	task.video.SubtitleURL = v.SubtitleURL // Actual URL used, for recovery on a fresh observation.
+	p.mu.Lock()
+	if task.entry.subtitleURL == "" {
+		// Remember a background lookup too, so observing this same failed URL
+		// does not count as fresh metadata. Keep any newer observation intact.
+		task.entry.subtitleURL = v.SubtitleURL
+	}
+	p.mu.Unlock()
 	var transcript struct {
 		Body []subtitle `json:"body"`
 	}
@@ -210,11 +183,14 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job
 	if textBytes == 0 {
 		return nil, &failure{kind: stateNoSubtitle, message: "subtitle track contains no text"}
 	}
+	p.mu.Lock()
+	metadata.Title = task.entry.Title // A View response may arrive during subtitle download.
+	p.mu.Unlock()
 	input, _ := json.Marshal(struct {
 		Title     string     `json:"title"`
 		Duration  float64    `json:"duration"`
 		Subtitles []subtitle `json:"subtitles"`
-	}{view.Data.Title, duration, transcript.Body})
+	}{metadata.Title, duration, transcript.Body})
 	if len(input) > maxTranscript {
 		return nil, errors.New("transcript exceeds the model input limit")
 	}

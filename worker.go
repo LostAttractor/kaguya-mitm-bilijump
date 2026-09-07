@@ -16,15 +16,7 @@ import (
 )
 
 func (p *bilijump) enqueue(source, cookie string, v video) *entry {
-	// Include the prompt/provider/model and credential context. Negative
-	// results from anonymous viewing must not suppress a newly logged-in job.
-	identity := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%s\x00%d", recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, v.Aid, v.BVID, v.CID)
-	if v.Aid != 0 {
-		// A player response may carry both identifiers; mobile requests use aid.
-		identity = fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d", recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, v.Aid, v.CID)
-	}
-	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + identity))
-	key := hex.EncodeToString(hash[:])
+	key := p.taskKey(source, cookie, v)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.stopped {
@@ -36,11 +28,16 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 		v.BVID = bvidForAid(v.Aid)
 	}
 	if state := p.entries[key]; state != nil {
-		newSubtitle := v.SubtitleURL != "" && state.subtitleURL == ""
+		p.applyMetadataLocked(key, state)
+		newMetadata := state.needsMetadata && validDuration(state.duration)
+		if newMetadata && v.SubtitleURL == "" {
+			v.SubtitleURL = state.subtitleURL
+		}
+		newSubtitle := v.SubtitleURL != "" && v.SubtitleURL != state.subtitleURL
 		if newSubtitle && !state.finished() {
 			state.subtitleURL = v.SubtitleURL
 		}
-		if !state.finished() || now.Before(state.expires) && !(state.needsSubtitle && newSubtitle) {
+		if !state.finished() || now.Before(state.expires) && !(state.needsSubtitle && newSubtitle) && !newMetadata {
 			state.used = now
 			if state.BVID == "" {
 				state.BVID, state.AID, state.CID = v.BVID, v.Aid, v.CID
@@ -64,6 +61,7 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 		delete(p.entries, oldest)
 	}
 	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, taskStatus: taskStatus{State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}}
+	p.applyMetadataLocked(key, state)
 	select {
 	case p.queue <- job{video: v, cookie: cookie, entry: state}:
 		p.entries[key] = state
@@ -106,6 +104,7 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 	p.mu.Lock()
 	p.stopped = true
 	p.cookies = make(map[string]credential)
+	p.metadata = make(map[string]observedMetadata)
 	p.mu.Unlock()
 	workers.Wait()
 	p.mu.Lock()
@@ -137,7 +136,7 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	p.logTask(log.InfoLevel, "recognition started", snapshot, log.Fields{"has_cookie": hasSession(task.cookie), "task_timeout": p.conf.TaskTimeout.String()})
 	ads, err := p.recognizeWithCache(budget, client, &task)
 	p.mu.Lock()
-	if errors.Is(err, errSubtitleMetadata) && budget.Err() == nil && task.video.SubtitleURL == "" && task.entry.subtitleURL != "" {
+	if subtitleFailure(err, task.entry.Stage) && budget.Err() == nil && task.entry.subtitleURL != "" && task.video.SubtitleURL != task.entry.subtitleURL {
 		task.video.SubtitleURL = task.entry.subtitleURL
 		p.mu.Unlock()
 		ads, err = p.recognize(budget, client, &task)
@@ -145,7 +144,8 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	}
 	state := task.entry
 	state.ads, state.Ads = ads, len(ads)
-	state.needsSubtitle = errors.Is(err, errSubtitleMetadata)
+	state.needsSubtitle = subtitleFailure(err, state.Stage)
+	state.needsMetadata = err != nil && state.Stage == "video_metadata"
 	state.FinishedAt = time.Now()
 	ttl := p.conf.CacheTTL
 	level, message := log.InfoLevel, "recognition completed"
@@ -164,6 +164,10 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 				state.State = stateRetryWait
 				ttl = p.conf.RetryAfter
 				state.RetryAt = state.FinishedAt.Add(ttl)
+				if !detail.retryAt.IsZero() {
+					state.RetryAt = detail.retryAt
+					ttl = max(0, state.RetryAt.Sub(state.FinishedAt))
+				}
 			}
 			switch detail.kind {
 			case stateNoSubtitle, stateMissingCookie, stateInvalidCookie:
@@ -182,7 +186,11 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 			p.totals.InvalidCookie++
 			message = "login Cookie not accepted; refresh the Cookie and try again"
 		default:
-			p.totals.Failed++
+			if state.Reason == "bilibili_cooldown" {
+				level, message = log.InfoLevel, "waiting for Bilibili API cooldown; no API request sent"
+			} else {
+				p.totals.Failed++
+			}
 		}
 	}
 	if state.State == stateSuccess && state.Source == "model" && p.conf.CloudCache && p.conf.CloudWriteback {
@@ -215,7 +223,7 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 		}
 	}
 	if !snapshot.RetryAt.IsZero() {
-		fields["retry_after"] = p.conf.RetryAfter.String()
+		fields["retry_after"] = max(0, snapshot.RetryAt.Sub(snapshot.FinishedAt)).Round(time.Second).String()
 		fields["retry_at"] = snapshot.RetryAt.Format(time.RFC3339)
 		message += "; waiting for a new matching request after cooldown"
 	}
@@ -228,4 +236,23 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 			p.storeCloud(ctx, client, &task, ads)
 		}
 	}
+}
+
+// A fresh signed subtitle URL may recover discovery or download failures,
+// but must never restart a model call that has already run.
+func subtitleFailure(err error, stage string) bool {
+	return err != nil && (errors.Is(err, errSubtitleMetadata) || stage == "subtitle_download")
+}
+
+func (p *bilijump) taskKey(source, cookie string, v video) string {
+	// Include the prompt/provider/model and credential context. Negative
+	// results from anonymous viewing must not suppress a newly logged-in job.
+	identity := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%s\x00%d", recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, v.Aid, v.BVID, v.CID)
+	if v.Aid != 0 {
+		// A player response may carry both identifiers; mobile requests use aid.
+		identity = fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d", recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, v.Aid, v.CID)
+	}
+	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + identity))
+	key := hex.EncodeToString(hash[:])
+	return key
 }

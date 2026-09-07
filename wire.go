@@ -185,6 +185,12 @@ func injectResponse(response *http.Response, cid, index uint64, ads []segment) i
 	if err != nil {
 		return 0
 	}
+	// DmSegMobileReply.state=1 means danmaku is closed. Respect it and
+	// preserve the original response instead of reporting an unusable cue.
+	state, _, validState := optionalMetadataNumber(payload, 2)
+	if !validState || state != 0 {
+		return 0
+	}
 	existing := make(map[string]bool)
 	valid := true
 	if !fields(payload, func(num protowire.Number, kind protowire.Type, value []byte) {
