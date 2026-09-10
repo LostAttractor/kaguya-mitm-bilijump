@@ -357,6 +357,12 @@ func TestCookieIsolationAndPersistentResults(t *testing.T) {
 			r.Header.Set("Cookie", "SESSDATA="+client+"; unrelated=drop")
 		}
 		p.cookieFor(client, r)
+		if client != "anonymous" {
+			r.Header.Set("Cookie", "buvid3=fixture-device")
+			if !hasSession(p.cookieFor(client, r)) {
+				t.Fatal("device-only request discarded the client login")
+			}
+		}
 		r.Header.Del("Cookie")
 		cookie := p.cookieFor(client, r)
 		state := p.enqueue(client, cookie, video{Aid: 100, CID: 200})

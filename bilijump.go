@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,26 +46,22 @@ type job struct {
 	metadata *observedMetadata
 }
 
-type credential struct {
-	cookie string
-	seen   time.Time
-}
-
 type bilijump struct {
-	conf      config
-	log       *log.Entry
-	cloud     cloudStatus
-	api       biliAPIStatus
-	apiGate   chan struct{}
-	metadata  map[string]observedMetadata
-	totals    totals
-	mu        sync.Mutex
-	entries   map[string]*entry
-	cookies   map[string]credential
-	queue     chan job
-	running   bool
-	stopped   bool
-	persistMu sync.Mutex
+	conf        config
+	log         *log.Entry
+	cloud       cloudStatus
+	api         biliAPIStatus
+	apiGate     chan struct{}
+	metadata    map[string]observedMetadata
+	totals      totals
+	mu          sync.Mutex
+	entries     map[string]*entry
+	cookies     map[string]credential
+	cookieStats cookieStatus
+	queue       chan job
+	running     bool
+	stopped     bool
+	persistMu   sync.Mutex
 	// Protected by mu; only recent version/edition fallback warnings are kept.
 	chronosWarnings []chronosWarning
 }
@@ -272,62 +267,4 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	if err == nil {
 		p.enqueue(source, cookie, v)
 	}
-}
-
-func usableCookie(raw string) string {
-	r := &http.Request{Header: http.Header{"Cookie": []string{raw}}}
-	values := make(map[string]string)
-	for _, c := range r.Cookies() {
-		switch c.Name {
-		case "SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "buvid3", "buvid4":
-			values[c.Name] = c.Value
-		}
-	}
-	var keys, out []string
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		out = append(out, (&http.Cookie{Name: k, Value: values[k]}).String())
-	}
-	return strings.Join(out, "; ")
-}
-
-func (p *bilijump) cookieFor(source string, r *http.Request) string {
-	if !p.conf.CaptureCookie {
-		return p.conf.Cookie
-	}
-	current := ""
-	if raw := r.Header.Get("Cookie"); len(raw) <= 16384 {
-		current = usableCookie(raw)
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now := time.Now()
-	for key, c := range p.cookies {
-		if now.Sub(c.seen) > time.Hour {
-			delete(p.cookies, key)
-		}
-	}
-	if current != "" {
-		// Without a source identity a cookie is usable only for this request.
-		if source != "" && !p.stopped {
-			if len(p.cookies) >= 256 {
-				oldest := ""
-				for key, c := range p.cookies {
-					if oldest == "" || c.seen.Before(p.cookies[oldest].seen) {
-						oldest = key
-					}
-				}
-				delete(p.cookies, oldest)
-			}
-			p.cookies[source] = credential{current, now}
-		}
-		return current
-	}
-	if c, ok := p.cookies[source]; source != "" && ok {
-		return c.cookie
-	}
-	return p.conf.Cookie
 }

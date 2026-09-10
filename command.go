@@ -69,6 +69,7 @@ func Commands(services plugin.CommandServices) []*cobra.Command {
 					fmt.Fprintln(cmd.OutOrStdout(), "Cloud: disabled (local recognition only)")
 				}
 				fmt.Fprintln(cmd.OutOrStdout(), renderBiliAPI(state.BilibiliAPI))
+				fmt.Fprintln(cmd.OutOrStdout(), renderCookies(state.Cookies))
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", renderTasks(state.Tasks)); err != nil {
 					return err
 				}

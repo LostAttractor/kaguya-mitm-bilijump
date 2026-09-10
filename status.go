@@ -67,6 +67,7 @@ type report struct {
 	ConfiguredModel string        `json:"configured_model,omitempty"`
 	TaskTimeoutMS   int64         `json:"task_timeout_ms,omitempty"`
 	BilibiliAPI     biliAPIStatus `json:"bilibili_api"`
+	Cookies         cookieStatus  `json:"cookies"`
 	CloudCache      cloudStatus   `json:"cloud_cache"`
 	Queued          int           `json:"queued"`
 	Running         int           `json:"running"`
@@ -96,6 +97,7 @@ func (p *bilijump) Report() any {
 	}
 	tasks := make([]keyedTask, 0, len(p.entries))
 	now := time.Now()
+	status.Cookies = p.cookieReportLocked(now)
 	for key, e := range p.entries {
 		if e.finished() && e.State != stateRetryWait && !now.Before(e.expires) {
 			continue
