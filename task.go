@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package bilijump
+
+import (
+	"errors"
+	"time"
+)
+
+type entry struct {
+	taskStatus
+	done        chan struct{}
+	ads         []segment // Immutable after completion.
+	expires     time.Time
+	used        time.Time
+	subtitleURL string
+	duration    float64
+	danmaku     *danmakuProgress
+}
+
+func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
+
+type job struct {
+	video    video
+	cookie   string
+	entry    *entry
+	tokens   *int64
+	metadata *observedMetadata
+}
+
+// Recovery is derived from the terminal outcome and stage, not mirrored flags.
+func (e *entry) failedAt(stage string) bool {
+	return e.finished() && e.State != stateSuccess && e.Stage == stage
+}
+
+func (e *entry) needsSubtitle() bool {
+	return e.failedAt("subtitle_metadata") || e.failedAt("subtitle_download")
+}
+
+type video struct {
+	Aid, CID    uint64
+	BVID        string
+	SubtitleURL string
+}
+
+// Caller holds p.mu. Completion state and counters change together.
+func (p *bilijump) finishTaskLocked(state *entry, ads []segment, err error, canceled bool) taskStatus {
+	state.ads, state.Ads = ads, len(ads)
+	state.FinishedAt = time.Now()
+	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
+	switch {
+	case err == nil:
+		state.State = stateSuccess
+	case canceled:
+		state.State = stateCanceled
+	default:
+		state.State, state.Reason, state.Error = stateFailed, "recognition_error", err.Error()
+		var detail *failure
+		if errors.As(err, &detail) {
+			state.Reason = detail.kind
+			if detail.retryable {
+				state.State = stateRetryWait
+				state.RetryAt = detail.retryAt
+				if state.RetryAt.IsZero() {
+					state.RetryAt = state.FinishedAt.Add(p.conf.RetryAfter)
+				}
+				state.expires = state.RetryAt
+			}
+			switch detail.kind {
+			case stateNoSubtitle, stateMissingCookie, stateInvalidCookie:
+				state.State = detail.kind
+			}
+		}
+	}
+	switch state.State {
+	case stateSuccess:
+		p.totals.Succeeded++
+		if state.Source == "model" && p.conf.CloudCache && p.conf.CloudWriteback {
+			state.CloudWrite = "pending"
+			p.cloud.Pending++
+		}
+	case stateNoSubtitle:
+		p.totals.NoSubtitle++
+	case stateMissingCookie:
+		p.totals.MissingCookie++
+	case stateInvalidCookie:
+		p.totals.InvalidCookie++
+	case stateFailed, stateRetryWait:
+		if state.Reason != "bilibili_cooldown" {
+			p.totals.Failed++
+		}
+	}
+	return state.taskStatus
+}

@@ -4,7 +4,6 @@ package bilijump
 
 import (
 	"sync"
-	"time"
 
 	"github.com/daeuniverse/dae/component/mitm/plugin"
 	"github.com/daeuniverse/dae/pkg/config_parser"
@@ -17,29 +16,6 @@ const (
 	playViewPath  = "/bilibili.app.playurl.v1.PlayURL/PlayView"
 	playUnitePath = "/bilibili.app.playerunite.v1.Player/PlayViewUnite"
 )
-
-type entry struct {
-	taskStatus
-	done          chan struct{}
-	ads           []segment // Immutable after completion.
-	expires       time.Time
-	used          time.Time
-	subtitleURL   string
-	needsSubtitle bool
-	needsMetadata bool
-	duration      float64
-	danmaku       *danmakuProgress
-}
-
-func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
-
-type job struct {
-	video    video
-	cookie   string
-	entry    *entry
-	tokens   *int64
-	metadata *observedMetadata
-}
 
 type bilijump struct {
 	conf        config
@@ -54,7 +30,6 @@ type bilijump struct {
 	cookies     map[string]credential
 	cookieStats cookieStatus
 	queue       chan job
-	running     bool
 	stopped     bool
 	persistMu   sync.Mutex
 	// Protected by mu; only recent version/edition fallback warnings are kept.

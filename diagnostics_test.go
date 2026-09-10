@@ -97,7 +97,7 @@ func TestHTTPRejectionAndActualRetry(t *testing.T) {
 		{"metadata rejected", "/x/web-interface/view", "request_rejected", stateRetryWait, 412},
 		{"subtitle limited", "/x/player/wbi/v2", "rate_limited", stateRetryWait, 429},
 		{"model key", "/v1/chat/completions", "model_auth", stateFailed, 401},
-		{"subtitle CDN authentication", "/fixture.json", "http_error", stateFailed, 401},
+		{"subtitle CDN authentication", "/fixture.json", "subtitle_auth", stateFailed, 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newTestPlugin(t, testConfig(t))

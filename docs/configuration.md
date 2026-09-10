@@ -181,7 +181,7 @@ Offline tests cover asynchronous recognition, caching, cancellation, credential 
 ## Logs and status
 
 `global.log_level: info` is enough to see queueing, start, fetching video info, checking/downloading subtitles, calling the model, completion and airborne injection.
-All messages take the form `Bilijump: <action or result>`; progress uses verbs and no longer prints internal names such as `video_metadata` directly.
+Messages describe an action or result, and the host provides the `mitm_instance` field to identify the instance; progress uses verbs and does not print internal names such as `video_metadata` directly.
 Logs keep `bvid`, `cid` and the `title` once obtained; `aid` is used instead when the BV cannot be obtained. `attempt` is shown only on retries.
 The start message shows `task_timeout` (the time budget for the whole recognition); progress logs show `elapsed` accumulated since the task started (such as `853ms`, `12.5s`), and completion or failure also shows `step_elapsed` for the last step.
 Success shows the number of ad intervals and `ranges=01:23–01:45,05:10–05:30`; when there are no ads it shows `no ads found`.
@@ -189,10 +189,11 @@ Model call logs use `source=<configured model name>`; completion or failure pref
 Cloud hits still show `source=cloud model=<recorded model name>`. In JSON status, `source` still denotes the `model`/`cloud` source category and `model` holds the model name; cloud writeback also uses the name recorded for this recognition.
 When the name returned by the API differs from the requested configured name, result logs also show `requested_model`, making it easy to confirm what a model alias actually resolved to. When a cloud cache miss or query failure falls through to local recognition, the `configured_model` used next is logged explicitly.
 Cloud cache writeback logs its start and its completion/failure separately, with its own `write_elapsed` duration that is not mixed with recognition time.
-For example, `Bilijump: recognition completed; no ads found source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
+For example, `mitm_instance=bilijump msg=recognition completed; no ads found source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
 Intervals use the original video timeline; fractional values show at most milliseconds, and times over one hour use `H:MM:SS`.
 A normal no-subtitle skip has no `error` or `ads=0`; Cookie problems state directly that credentials need to be supplied or updated next.
 Error logs show the failing `service` and the original status code or error description, and provide a `hint` for authentication failures, rate limiting, rejected requests, connection failures and similar errors.
+The JSON `reason` directly distinguishes `verification_required` (the API requires verification), `request_rejected` (the request was rejected), `subtitle_auth` (subtitle URL authentication failed) and `model_auth` (model authentication failed); diagnostics do not rely on matching error message text.
 For example, HTTP 412 while fetching video info means the failure occurred in the Bilibili API request stage; the rejection reason is not guessed from it, nor is it recorded as a model call failure.
 Retryable errors show both `retry_after` and `retry_at`; after expiry the plugin still waits for a new matching request and does not retry automatically.
 Internal `event`, `stage` and `state` are no longer printed one by one; detailed task status is still available through `status --json`.
@@ -200,9 +201,9 @@ Internal `event`, `stage` and `state` are no longer printed one by one; detailed
 For example, progress and result for one video (log prefix and title omitted):
 
 ```text
-Bilijump: fetching video info bvid=BV1ni8s6SEkv cid=41178828342
-Bilijump: checking subtitle availability bvid=BV1ni8s6SEkv cid=41178828342
-Bilijump: no subtitles available; recognition skipped bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
+mitm_instance=bilijump msg=fetching video info bvid=BV1ni8s6SEkv cid=41178828342
+mitm_instance=bilijump msg=checking subtitle availability bvid=BV1ni8s6SEkv cid=41178828342
+mitm_instance=bilijump msg=no subtitles available; recognition skipped bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
 ```
 
 Even if the video info request fails, the BV can still be derived from a valid AID; logs do not output Cookies, API keys, subtitle text or URLs with parameters.
@@ -232,7 +233,7 @@ The row's state, model, ad intervals and elapsed time all belong to the same sel
 For example, when the same video gets `no_subtitle` and `awaiting request` in different contexts, both results are kept; this does not mean that all clients have no subtitles or all encountered failures.
 `Current` at the top still counts actual task entries, so it may differ from the number of merged table rows.
 `MODEL` shows the model name being requested or actually returned; a `success/cloud` row shows the model name from the cloud cache record, which does not mean this machine called it.
-`MODEL` as `-` means the model has not been called yet or an older daemon provided no model information. Model names longer than 32 columns are truncated; active/error details and JSON keep the full name.
+`MODEL` as `-` means there is no model information for this attempt, for example because the model has not been called yet or a disk cache that stores only intervals was used. Model names longer than 32 columns are truncated; active/error details and JSON keep the full name.
 `ADS` as `none` means success with no ads, and `-` means there is no successful result yet. The running stage is shown directly in the `STATE` column of the same row:
 `fetching video info`, `checking subtitles`, `downloading subtitles`,
 `calling model` or `checking cloud cache`; retries show the attempt number such as `(#2)`.
@@ -242,7 +243,7 @@ For example, when the same video gets `no_subtitle` and `awaiting request` in di
 
 JSON `tasks[].danmaku` (also in `contexts[]` with multiple contexts) provides `returned_segments`, `closed_segments`, `contiguous_through`, `furthest_through`, `last_response_at` and per-ad suggestions in `ads`; boundaries and `cue_at` are in seconds. Suggestion states are `awaiting_segment`, `late_partial`, `late_unrecoverable`, `cue_returned` or `continuation_returned`. Injection logs add `continuation_cues`, counting the actions added at segment starts in this response, which still does not represent the actual number of skips.
 
-`retry cooldown` means the cooldown is still running, and `awaiting request` means the cooldown has ended and a new matching request is awaited; when an older daemon lacks the retry time, `awaiting retry` is shown without inferring that its cooldown has ended.
+`retry cooldown` means the cooldown is still running, and `awaiting request` means the cooldown has ended and a new matching request is awaited.
 Error details are separated from the table by a blank line and shown in a separate `Errors:` section: the video BV/CID on its own line, and the next line describing the failed action and reason;
 videos are separated by blank lines, without leading indentation. No-subtitle results show the state only once without an extra error description; failures and Cookie problems keep detailed reasons.
 Error details show the relevant model, or explicitly show `Model: not called` when the failure happened before the model call, followed by checks to perform and retry conditions. Cloud cache writeback failures are described separately, and successful local recognition results remain usable.

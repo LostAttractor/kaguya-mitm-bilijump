@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 )
 
@@ -55,5 +56,42 @@ func TestGRPCTrailerFailureAfterBodyRead(t *testing.T) {
 				t.Fatal("failed upstream response was changed")
 			}
 		})
+	}
+}
+
+func TestSubtitleRecoveryDoesNotRepeatWebLookup(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	entered, release := make(chan struct{}), make(chan struct{})
+	var web, models atomic.Int32
+	client := fixtureClient(t, func(*http.Request) (*http.Response, error) {
+		models.Add(1)
+		return modelResponse(`{"ads":[]}`), nil
+	}, nil)
+	original := client.Transport
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/x/web-interface/view" && web.Add(1) > 1 {
+			return &http.Response{StatusCode: 412, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		if r.URL.Query().Get("auth_key") == "old" {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			return &http.Response{StatusCode: 403, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		return original.RoundTrip(r)
+	})
+	startWorker(t, p, client)
+	v := video{Aid: 100, CID: 200, SubtitleURL: "https://aisubtitle.hdslb.com/fixture.json?auth_key=old"}
+	state := p.enqueue("client", "", v)
+	await(t, entered)
+	v.SubtitleURL = "https://aisubtitle.hdslb.com/fixture.json?auth_key=new"
+	p.enqueue("client", "", v)
+	close(release)
+	await(t, state.done)
+	if state.State != stateSuccess || web.Load() != 1 || models.Load() != 1 {
+		t.Fatalf("subtitle recovery: state=%s web=%d model=%d", state.State, web.Load(), models.Load())
 	}
 }

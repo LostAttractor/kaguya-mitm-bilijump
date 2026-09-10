@@ -22,11 +22,10 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 		"tasks": [
 			{"bvid":"BV1bHtd6CESR","cid":41544516634,"state":"success","source":"model","model":"resolved-model","requested_model":"configured-alias","cloud_error":"HTTP status 503","started_at":"2026-09-07T03:00:00Z","elapsed_ms":23100,"ads":2,"segments":[{"start_time":83,"end_time":105},{"start_time":310.125,"end_time":330.5}],"title":"天 雷 滚 滚 纽 约 城【神奇组织53】"},
 			{"bvid":"BV1hpAEzcEfZ","cid":36833724187,"state":"success","source":"cloud","model":"cached-model","started_at":"2026-09-07T03:00:00Z","elapsed_ms":12800,"ads":0,"title":"为什么每场战争的网传牺牲名单上，都有这三个游戏策划的名字？"},
-			{"bvid":"BV1ni8s6SEkv","cid":41178828342,"state":"no_subtitle","reason":"no_subtitle","error":"subtitle discovery: Bilibili returned no subtitle tracks with subtitle access confirmed","title":"游戏梗知识：新闻三要素！出事必死的三人组"},
-			{"bvid":"BV1Akbw6WECj","cid":41651735379,"state":"retry_wait","stage":"video_metadata","error":"video_metadata: HTTP status 412","retry_at":"FUTURE","attempt":2},
+			{"bvid":"BV1ni8s6SEkv","cid":41178828342,"state":"no_subtitle","reason":"no_subtitle","error":"Bilibili returned no subtitle tracks with subtitle access confirmed","title":"游戏梗知识：新闻三要素！出事必死的三人组"},
+			{"bvid":"BV1Akbw6WECj","cid":41651735379,"state":"retry_wait","stage":"video_metadata","reason":"request_rejected","error":"video_metadata: HTTP status 412","retry_at":"FUTURE","attempt":2},
 			{"bvid":"BV1SEt269EZC","cid":41609922715,"state":"running","stage":"model","source":"model","model":"configured-alias","requested_model":"configured-alias","started_at":"2026-09-07T03:00:00Z","stage_started_at":"2026-09-07T03:00:05.5Z","elapsed_ms":35500,"stage_elapsed_ms":30000},
-			{"bvid":"BV1WKbP6dEuA","cid":41660319245,"state":"retry_wait","stage":"video_metadata","error":"video_metadata: HTTP request failed","retry_at":"2000-01-01T00:00:00Z"},
-			{"bvid":"BV1ZpF4zHEgh","cid":35893412363,"state":"success","ads":1,"title":"older daemon"}
+			{"bvid":"BV1WKbP6dEuA","cid":41660319245,"state":"retry_wait","stage":"video_metadata","reason":"request_error","error":"video_metadata: HTTP request failed","retry_at":"2000-01-01T00:00:00Z"}
 		]
 	}`)
 	details = json.RawMessage(strings.ReplaceAll(string(details), "FUTURE", time.Now().Add(time.Minute).Format(time.RFC3339)))
@@ -41,7 +40,7 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 	}
 	got := output.String()
 	for _, want := range []string{
-		"01:23–01:45", "05:10.125–05:30.5", "23.1s", "none", "HTTP status 412", "retry cooldown (#2)", "awaiting request", "calling model", "…", "1 (times unavailable)",
+		"01:23–01:45", "05:10.125–05:30.5", "23.1s", "none", "HTTP status 412", "retry cooldown (#2)", "awaiting request", "calling model", "…",
 		"Recognition: configured model=configured-alias; task timeout=2m0s", "failed_attempts=2", "MODEL", "success/cloud", "cached-model",
 		"\nCloud: disabled (local recognition only)\n",
 		"\n\nActive:\n\nBV1SEt269EZC cid=41609922715\nNow: calling the model to identify ads; 30.0s in this step; 35.5s total\nModel: configured-alias",
@@ -70,7 +69,7 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 			adsColumn = text.RuneWidthWithoutEscSequences(line[:strings.Index(line, "ADS")])
 			continue
 		}
-		for _, title := range []string{"天 雷", "为什么", "游戏梗", "older daemon"} {
+		for _, title := range []string{"天 雷", "为什么", "游戏梗"} {
 			if at := strings.Index(line, title); at >= 0 {
 				if width := text.RuneWidthWithoutEscSequences(line[:at]); width != titleColumn || titleColumn == 0 {
 					t.Errorf("title at column %d, want %d: %s", width, titleColumn, line)
@@ -101,7 +100,7 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 	if err := json.Unmarshal(instances[0].Details, &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.Tasks[0].Segments[1] != (segment{310.125, 330.5}) || !strings.Contains(state.Tasks[2].Error, "subtitle discovery") || !strings.HasSuffix(state.Tasks[1].Title, "名字？") {
+	if state.Tasks[0].Segments[1] != (segment{310.125, 330.5}) || !strings.Contains(state.Tasks[2].Error, "no subtitle tracks") || !strings.HasSuffix(state.Tasks[1].Title, "名字？") {
 		t.Fatalf("JSON must retain intervals, full titles and skipped diagnostics: %+v", state.Tasks)
 	}
 }

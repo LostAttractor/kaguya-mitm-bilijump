@@ -26,7 +26,7 @@ type biliAPIResponse interface {
 }
 
 func verificationFailure(stage string) *failure {
-	return &failure{kind: "request_rejected", retryable: true, message: stage + ": Bilibili requested verification (v_voucher)"}
+	return &failure{kind: "verification_required", retryable: true, message: stage + ": Bilibili requested verification (v_voucher)"}
 }
 
 // Only background metadata lookups pass through this gate. Cloud, subtitles,

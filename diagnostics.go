@@ -68,8 +68,13 @@ func requestFailure(stage string, err error, cookie string) error {
 		if status == 429 {
 			kind = "rate_limited"
 		}
-		if stage == "model" && (status == 401 || status == 403) {
-			kind = "model_auth"
+		if status == 401 || status == 403 {
+			switch stage {
+			case "model":
+				kind = "model_auth"
+			case "subtitle_download":
+				kind = "subtitle_auth"
+			}
 		}
 		return &failure{kind: kind, retryable: status == 408 || status == 412 || status == 429 || status >= 500,
 			message: stage + ": " + err.Error()}
@@ -172,7 +177,7 @@ func stageService(stage string) string {
 }
 
 func taskErrorDetail(task taskStatus) string {
-	detail := strings.TrimPrefix(task.Error, "subtitle discovery: ")
+	detail := task.Error
 	return safeTitle(strings.TrimPrefix(detail, task.Stage+": "))
 }
 
@@ -184,21 +189,21 @@ func taskRecoveryHint(task taskStatus) string {
 		return "Configure cookie_env or capture a logged-in request containing SESSDATA."
 	case task.State == stateInvalidCookie:
 		return "Refresh the login Cookie."
-	case task.Reason == "model_auth" || task.Stage == "model" && (strings.Contains(task.Error, "HTTP status 401") || strings.Contains(task.Error, "HTTP status 403")):
+	case task.Reason == "model_auth":
 		return "Check api_key/api_key_env and permission to use the configured model."
 	case task.Reason == "bilibili_cooldown":
 		return "Extra Bilibili API requests are paused for this instance. Playback metadata and shared-cache results remain usable."
-	case task.Reason == "rate_limited" || strings.Contains(task.Error, "HTTP status 429"):
+	case task.Reason == "rate_limited":
 		return "Reduce request frequency or workers before retrying."
-	case strings.Contains(task.Error, "verification (v_voucher)"):
+	case task.Reason == "verification_required":
 		return "Check Bilibili's verification prompt in its client/browser. Captured playback/subtitle metadata can be reused; wait for cooldown before retrying the API."
-	case task.Reason == "request_rejected" || strings.Contains(task.Error, "HTTP status 412"):
+	case task.Reason == "request_rejected":
 		return "Check " + stageService(task.Stage) + " access through dae's selected outbound (download_dial); it may differ from the App's outbound. Avoid repeated retries after a rejection."
-	case task.Stage == "subtitle_download" && (strings.Contains(task.Error, "HTTP status 401") || strings.Contains(task.Error, "HTTP status 403")):
+	case task.Reason == "subtitle_auth":
 		return "The signed subtitle URL may have expired. Reopen the video to obtain fresh subtitle metadata."
 	case task.Reason == "timeout":
 		return "Check " + stageService(task.Stage) + " latency and task_timeout; the timeout covers the entire task."
-	case task.Reason == "request_error" || strings.Contains(task.Error, "HTTP request failed"):
+	case task.Reason == "request_error":
 		return "Check connectivity to the " + stageService(task.Stage) + " through dae's selected outbound."
 	case task.Reason == "cache_miss":
 		return "Configure api_url and model to recognize videos missing from the shared cache."
@@ -227,4 +232,48 @@ func stageAction(stage string) string {
 	default:
 		return "recognizing ads"
 	}
+}
+
+func (p *bilijump) logTaskCompletion(status taskStatus, ads []segment) {
+	level, message := log.InfoLevel, "recognition completed"
+	fields := log.Fields{"elapsed": status.FinishedAt.Sub(status.StartedAt).Round(time.Millisecond).String()}
+	if !status.StageStartedAt.IsZero() {
+		fields["step_elapsed"] = status.FinishedAt.Sub(status.StageStartedAt).Round(time.Millisecond).String()
+	}
+	switch status.State {
+	case stateSuccess:
+		fields["ads"] = status.Ads
+		if status.Source == "cloud" {
+			message = "shared cache hit"
+		}
+		if status.Ads == 0 {
+			message += "; no ads found"
+		} else {
+			fields["ranges"] = strings.Join(adTimeRanges(ads), ",")
+		}
+	case stateCanceled:
+		message = "recognition canceled"
+	case stateNoSubtitle:
+		message = "no subtitles available; recognition skipped"
+	case stateMissingCookie:
+		level, message = log.WarnLevel, "login Cookie missing; cannot determine subtitle availability; configure cookie_env or capture a logged-in Cookie"
+	case stateInvalidCookie:
+		level, message = log.WarnLevel, "login Cookie not accepted; refresh the Cookie and try again"
+	case stateFailed, stateRetryWait:
+		level, message = log.WarnLevel, "recognition failed while "+stageAction(status.Stage)
+		if status.Reason == "bilibili_cooldown" {
+			level, message = log.InfoLevel, "waiting for Bilibili API cooldown; no API request sent"
+		}
+		fields["error"] = taskErrorDetail(status)
+		fields["service"] = stageService(status.Stage)
+		if hint := taskRecoveryHint(status); hint != "" {
+			fields["hint"] = hint
+		}
+	}
+	if !status.RetryAt.IsZero() {
+		fields["retry_after"] = max(0, status.RetryAt.Sub(status.FinishedAt)).Round(time.Second).String()
+		fields["retry_at"] = status.RetryAt.Format(time.RFC3339)
+		message += "; waiting for a new matching request after cooldown"
+	}
+	p.logTask(level, message, status, fields)
 }

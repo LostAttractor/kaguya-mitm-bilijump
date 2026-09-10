@@ -82,7 +82,7 @@ func (p *bilijump) recordMetadata(source, cookie string, v video, info observedM
 	retry := false
 	if state := p.entries[key]; state != nil {
 		p.applyMetadataLocked(key, state)
-		retry = state.finished() && state.needsMetadata
+		retry = state.failedAt("video_metadata")
 	}
 	p.mu.Unlock()
 	// Newly observed metadata can recover a failed prerequisite without retrying

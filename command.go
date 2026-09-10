@@ -125,9 +125,6 @@ func renderTasks(tasks []taskReport) string {
 			if len(task.Segments) > 0 {
 				// One interval per line keeps additional ads from widening the table.
 				ads = strings.Join(adTimeRanges(task.Segments), "\n")
-			} else if task.Ads > 0 {
-				// A newer CLI can still read an older daemon's count-only report.
-				ads = fmt.Sprintf("%d (times unavailable)", task.Ads)
 			}
 		}
 		elapsed := taskElapsed(task.taskStatus)
@@ -171,8 +168,6 @@ func taskStateLabel(task taskStatus, now time.Time) string {
 	}
 	if task.State == stateRetryWait {
 		switch {
-		case task.RetryAt.IsZero():
-			state = "awaiting retry"
 		case task.RetryAt.After(now):
 			state = "retry cooldown"
 		default:
@@ -305,8 +300,6 @@ func renderTaskErrors(tasks []taskReport) string {
 			}
 			if task.State == stateRetryWait {
 				switch {
-				case task.RetryAt.IsZero():
-					details.WriteString("\nNext: retry on a new matching request after cooldown.")
 				case task.RetryAt.After(now):
 					fmt.Fprintf(&details, "\nNext: retry on a new matching request after %s (cooldown remaining: %s).", task.RetryAt.Format(time.RFC3339), max(time.Second, task.RetryAt.Sub(now).Round(time.Second)))
 				default:

@@ -13,6 +13,6 @@ GOWORK="$PWD/go.work" make -C ../dae-mitm-bilijump test
 
 The compile-time entry point is `Plugin = plugin.Definition{Setup: Setup, Commands: Commands}`. `dae mitm bilijump status` shows task BV IDs, stages and results; `dae mitm status` summarizes all plugins.
 
-The entry point is [setup.go](setup.go); [worker.go](worker.go) manages tasks, [recognize.go](recognize.go) calls the model, and [wire.go](wire.go) handles protobuf/gRPC. Tests use offline fixtures; end-to-end verification with the real App and online models is not yet complete.
+The entry point is [setup.go](setup.go); [http.go](http.go) classifies and forwards requests, [worker.go](worker.go) schedules tasks, [task.go](task.go) manages completion state, and [recognize.go](recognize.go) chains video info, subtitles and model calls. [grpc.go](grpc.go) unifies response validation and rewriting, [danmaku_message.go](danmaku_message.go) builds airborne actions, and [danmaku.go](danmaku.go) tracks returned segments and catch-up opportunities. Tests use offline fixtures; end-to-end verification with the real App and online models is not yet complete.
 
 See the [API review notes](docs/api-review.md) for this round's protocol review, fixed issues and follow-up improvements.

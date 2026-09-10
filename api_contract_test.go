@@ -133,7 +133,7 @@ func TestVerificationVoucherIsRejectionAndTriggersSharedCooldown(t *testing.T) {
 			}
 			err := p.fetchBiliJSON(context.Background(), client, stage, "https://api.bilibili.com/fixture", "", out)
 			var detail *failure
-			if !errors.As(err, &detail) || detail.kind != "request_rejected" || !detail.retryable || !strings.Contains(err.Error(), "verification (v_voucher)") || strings.Contains(err.Error(), "private-voucher") {
+			if !errors.As(err, &detail) || detail.kind != "verification_required" || !detail.retryable || !strings.Contains(err.Error(), "verification (v_voucher)") || strings.Contains(err.Error(), "private-voucher") {
 				t.Fatalf("wrong challenge diagnostic: %v", err)
 			}
 			if hint := taskRecoveryHint(taskStatus{Stage: stage, Reason: detail.kind, Error: err.Error()}); !strings.Contains(hint, "verification prompt") {
@@ -246,7 +246,7 @@ func TestFreshSubtitleURLRecoversDownloadFailure(t *testing.T) {
 			if tc.when == "after-failure" {
 				close(release)
 				await(t, state.done)
-				if state.State != stateFailed || !state.needsSubtitle || p.enqueue("client", "", v) != state {
+				if state.State != stateFailed || !state.needsSubtitle() || p.enqueue("client", "", v) != state {
 					t.Fatal("unchanged failed subtitle URL must not immediately retry")
 				}
 			}
@@ -287,7 +287,7 @@ func TestModelFailureIsNotRetriedByFreshSubtitle(t *testing.T) {
 	state := p.enqueue("client", "", v)
 	await(t, state.done)
 	v.SubtitleURL = "https://aisubtitle.hdslb.com/fixture.json?auth_key=fresh"
-	if p.enqueue("client", "", v) != state || calls.Load() != 1 || state.needsSubtitle || !time.Now().Before(state.expires) {
+	if p.enqueue("client", "", v) != state || calls.Load() != 1 || state.needsSubtitle() || !time.Now().Before(state.expires) {
 		t.Fatal("new subtitle retried an unrelated model failure")
 	}
 }

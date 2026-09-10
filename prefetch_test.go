@@ -120,7 +120,7 @@ func TestObservedSubtitleRescuesAnonymousPrefetch(t *testing.T) {
 			if when == "after-failure" {
 				close(release)
 				await(t, state.done)
-				if state.State == stateSuccess || !state.needsSubtitle {
+				if state.State == stateSuccess || !state.needsSubtitle() {
 					t.Fatal("anonymous lookup did not fail as expected")
 				}
 			}

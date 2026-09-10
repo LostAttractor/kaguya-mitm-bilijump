@@ -5,9 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +30,7 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 	if state := p.entries[key]; state != nil {
 		progress = state.danmaku
 		p.applyMetadataLocked(key, state)
-		newMetadata := state.needsMetadata && validDuration(state.duration)
+		newMetadata := state.failedAt("video_metadata") && validDuration(state.duration)
 		if newMetadata && v.SubtitleURL == "" {
 			v.SubtitleURL = state.subtitleURL
 		}
@@ -39,7 +38,7 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 		if newSubtitle && !state.finished() {
 			state.subtitleURL = v.SubtitleURL
 		}
-		if !state.finished() || now.Before(state.expires) && !(state.needsSubtitle && newSubtitle) && !newMetadata {
+		if !state.finished() || now.Before(state.expires) && !(state.needsSubtitle() && newSubtitle) && !newMetadata {
 			state.used = now
 			if state.BVID == "" {
 				state.BVID, state.AID, state.CID = v.BVID, v.Aid, v.CID
@@ -80,13 +79,7 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 }
 
 func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
-	p.mu.Lock()
-	if p.running || p.stopped || runtimeClient == nil {
-		p.mu.Unlock()
-		return errors.New("bilijump worker requires one activation and a runtime client")
-	}
-	p.running = true
-	p.mu.Unlock()
+	// The Host activates each plugin once with its runtime client.
 	client := *runtimeClient
 	client.Jar = nil
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -148,97 +141,14 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 		ads, err = p.recognize(budget, client, &task)
 		p.mu.Lock()
 	}
-	state := task.entry
-	state.ads, state.Ads = ads, len(ads)
-	state.needsSubtitle = subtitleFailure(err, state.Stage)
-	state.needsMetadata = err != nil && state.Stage == "video_metadata"
-	state.FinishedAt = time.Now()
-	ttl := p.conf.CacheTTL
-	level, message := log.InfoLevel, "recognition completed"
-	if err == nil {
-		state.State = stateSuccess
-		p.totals.Succeeded++
-	} else if ctx.Err() != nil {
-		state.State = stateCanceled
-		message = "recognition canceled"
-	} else {
-		state.State, state.Reason, state.Error = stateFailed, "recognition_error", err.Error()
-		var detail *failure
-		if errors.As(err, &detail) {
-			state.Reason = detail.kind
-			if detail.retryable {
-				state.State = stateRetryWait
-				ttl = p.conf.RetryAfter
-				state.RetryAt = state.FinishedAt.Add(ttl)
-				if !detail.retryAt.IsZero() {
-					state.RetryAt = detail.retryAt
-					ttl = max(0, state.RetryAt.Sub(state.FinishedAt))
-				}
-			}
-			switch detail.kind {
-			case stateNoSubtitle, stateMissingCookie, stateInvalidCookie:
-				state.State = detail.kind
-			}
-		}
-		level, message = log.WarnLevel, "recognition failed while "+stageAction(state.Stage)
-		switch state.State {
-		case stateNoSubtitle:
-			p.totals.NoSubtitle++
-			level, message = log.InfoLevel, "no subtitles available; recognition skipped"
-		case stateMissingCookie:
-			p.totals.MissingCookie++
-			message = "login Cookie missing; cannot determine subtitle availability; configure cookie_env or capture a logged-in Cookie"
-		case stateInvalidCookie:
-			p.totals.InvalidCookie++
-			message = "login Cookie not accepted; refresh the Cookie and try again"
-		default:
-			if state.Reason == "bilibili_cooldown" {
-				level, message = log.InfoLevel, "waiting for Bilibili API cooldown; no API request sent"
-			} else {
-				p.totals.Failed++
-			}
-		}
-	}
-	if state.State == stateSuccess && state.Source == "model" && p.conf.CloudCache && p.conf.CloudWriteback {
-		state.CloudWrite = "pending"
-		p.cloud.Pending++
-	}
-	state.expires = state.FinishedAt.Add(ttl)
-	snapshot = state.taskStatus
+	snapshot = p.finishTaskLocked(task.entry, ads, err, ctx.Err() != nil)
 	p.mu.Unlock()
-	fields := log.Fields{"elapsed": snapshot.FinishedAt.Sub(snapshot.StartedAt).Round(time.Millisecond).String()}
-	if !snapshot.StageStartedAt.IsZero() {
-		fields["step_elapsed"] = snapshot.FinishedAt.Sub(snapshot.StageStartedAt).Round(time.Millisecond).String()
-	}
-	if snapshot.State == stateSuccess {
-		fields["ads"] = snapshot.Ads
-		if snapshot.Source == "cloud" {
-			message = "shared cache hit"
-		}
-		if snapshot.Ads == 0 {
-			message += "; no ads found"
-		} else {
-			fields["ranges"] = strings.Join(adTimeRanges(ads), ",")
-		}
-	}
-	if snapshot.State == stateFailed || snapshot.State == stateRetryWait {
-		fields["error"] = taskErrorDetail(snapshot)
-		fields["service"] = stageService(snapshot.Stage)
-		if hint := taskRecoveryHint(snapshot); hint != "" {
-			fields["hint"] = hint
-		}
-	}
-	if !snapshot.RetryAt.IsZero() {
-		fields["retry_after"] = max(0, snapshot.RetryAt.Sub(snapshot.FinishedAt)).Round(time.Second).String()
-		fields["retry_at"] = snapshot.RetryAt.Format(time.RFC3339)
-		message += "; waiting for a new matching request after cooldown"
-	}
-	p.logTask(level, message, snapshot, fields)
+	p.logTaskCompletion(snapshot, ads)
 	p.mu.Lock()
-	p.warnLateDanmakuLocked(state)
+	p.warnLateDanmakuLocked(task.entry)
 	p.mu.Unlock()
 	// Publish completion after its diagnostic, so status/tests can observe both.
-	close(state.done)
+	close(task.entry.done)
 	if err == nil {
 		p.saveCache()
 		if snapshot.CloudWrite == "pending" {
@@ -250,17 +160,17 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 // A fresh signed subtitle URL may recover discovery or download failures,
 // but must never restart a model call that has already run.
 func subtitleFailure(err error, stage string) bool {
-	return err != nil && (errors.Is(err, errSubtitleMetadata) || stage == "subtitle_download")
+	return err != nil && (stage == "subtitle_metadata" || stage == "subtitle_download")
 }
 
 func (p *bilijump) taskKey(source, cookie string, v video) string {
 	// Include the prompt/provider/model and credential context. Negative
 	// results from anonymous viewing must not suppress a newly logged-in job.
-	identity := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%s\x00%d", recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, v.Aid, v.BVID, v.CID)
+	id := v.BVID
 	if v.Aid != 0 {
-		// A player response may carry both identifiers; mobile requests use aid.
-		identity = fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d", recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, v.Aid, v.CID)
+		id = strconv.FormatUint(v.Aid, 10)
 	}
+	identity := strings.Join([]string{recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, id, strconv.FormatUint(v.CID, 10)}, "\x00")
 	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + identity))
 	key := hex.EncodeToString(hash[:])
 	return key
