@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"errors"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 	"io"
 	"math"
 	"net/http"
@@ -210,14 +211,15 @@ func prepareDanmakuWhenReady(response *http.Response, cid, index uint64, readyAd
 	if response == nil || response.StatusCode != 200 || !isGRPC(response.Header) || index == 0 || index > maxVideoSeconds/360 || !grpcSuccess(response) {
 		return result
 	}
-	raw, err := plugin.SnapshotBody(&response.Body, maxBody)
+	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+	defer view.Close()
 	if err != nil {
 		return result
 	}
 	if !grpcSuccess(response) {
 		return result
 	}
-	payload, err := decodeGRPC(raw, response.Header)
+	payload, err := decodeGRPC(view.Bytes(), response.Header)
 	if err != nil {
 		return result
 	}
@@ -290,7 +292,12 @@ func prepareDanmakuWhenReady(response *http.Response, cid, index uint64, readyAd
 	binary.BigEndian.PutUint32(out[1:], uint32(len(payload)+len(addition)))
 	out = append(out, payload...)
 	out = append(out, addition...)
-	plugin.ReplaceResponseBody(response, out)
+	output, err := membuffer.Copy(out, plugin.BodyMemory)
+	if err != nil {
+		return result
+	}
+	defer output.Close()
+	plugin.SetResponseBody(response, output)
 	response.Header.Del("Grpc-Encoding")
 	response.Header.Set("Cache-Control", "private, no-store")
 	result.added = len(added)

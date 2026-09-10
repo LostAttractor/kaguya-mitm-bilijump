@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 	"net/http"
 	"slices"
 	"strings"
@@ -79,11 +80,12 @@ func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
 	if response == nil || response.StatusCode != http.StatusOK || !isGRPC(response.Header) || !grpcSuccess(response) {
 		return
 	}
-	raw, err := plugin.SnapshotBody(&response.Body, maxBody)
+	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+	defer view.Close()
 	if err != nil || !grpcSuccess(response) {
 		return
 	}
-	payload, err := decodeGRPC(raw, response.Header)
+	payload, err := decodeGRPC(view.Bytes(), response.Header)
 	if err != nil {
 		return
 	}
@@ -119,7 +121,12 @@ func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
 	out := make([]byte, 5, len(updated)+5)
 	binary.BigEndian.PutUint32(out[1:], uint32(len(updated)))
 	out = append(out, updated...)
-	plugin.ReplaceResponseBody(response, out)
+	output, err := membuffer.Copy(out, plugin.BodyMemory)
+	if err != nil {
+		return
+	}
+	defer output.Close()
+	plugin.SetResponseBody(response, output)
 	response.Header.Del("Grpc-Encoding")
 	response.Header.Set("Cache-Control", "private, no-store")
 	if p.log != nil {

@@ -93,7 +93,7 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 						client, server := net.Pipe()
 						go func() {
 							defer server.Close()
-							cfg := authority.TLSConfig()
+							cfg := authority.TLSConfig(hostname)
 							cfg.NextProtos = []string{"http/1.1"}
 							conn := tls.Server(server, cfg)
 							_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
@@ -125,7 +125,11 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 					transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: h2,
 						DialContext: func(context.Context, string, string) (net.Conn, error) {
 							client, server := net.Pipe()
-							go func() { _ = host.ServeConn(server, hostname, 443, upstream) }()
+							go func() {
+								_ = host.ServeConn(server, hostname, 443, func(*http.Request) (mitm.UpstreamPlan, error) {
+									return mitm.UpstreamPlan{Key: "fixture", Dial: upstream}, nil
+								})
+							}()
 							return client, nil
 						},
 					}

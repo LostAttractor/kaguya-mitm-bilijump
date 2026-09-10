@@ -4,6 +4,7 @@ package bilijump
 import (
 	"context"
 	"errors"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 	"math"
 	"net/http"
 	"net/url"
@@ -210,20 +211,26 @@ func metadataBytes(raw []byte, number protowire.Number) ([]byte, bool) {
 	return value, used >= 0
 }
 
-func metadataPayload(response *http.Response) ([]byte, bool) {
+func metadataPayload(response *http.Response) ([]byte, *membuffer.View, bool) {
 	if response == nil || response.StatusCode != 200 || !isGRPC(response.Header) || !grpcSuccess(response) {
-		return nil, false
+		return nil, nil, false
 	}
-	raw, err := plugin.SnapshotBody(&response.Body, maxBody)
+	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
 	if err != nil || !grpcSuccess(response) {
-		return nil, false
+		view.Close()
+		return nil, nil, false
 	}
-	payload, err := decodeGRPC(raw, response.Header)
-	return payload, err == nil
+	payload, err := decodeGRPC(view.Bytes(), response.Header)
+	if err != nil {
+		view.Close()
+		return nil, nil, false
+	}
+	return payload, view, true
 }
 
 func (p *bilijump) observePlayback(source, cookie string, v video, path string, response *http.Response) {
-	payload, ok := metadataPayload(response)
+	payload, view, ok := metadataPayload(response)
+	defer view.Close()
 	if !ok {
 		return
 	}
@@ -266,7 +273,8 @@ func (p *bilijump) observePlayback(source, cookie string, v video, path string, 
 }
 
 func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *http.Response) {
-	payload, ok := metadataPayload(response)
+	payload, view, ok := metadataPayload(response)
+	defer view.Close()
 	if !ok {
 		return
 	}

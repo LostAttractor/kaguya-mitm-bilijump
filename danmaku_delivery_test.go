@@ -52,8 +52,9 @@ func TestDanmakuSuppressesOnlyLaterCuesForSameAd(t *testing.T) {
 			for i, index := range tc.indices {
 				response := callMobile(t, p, dmRequest(context.Background(), 200, index), nil)
 				if len(tc.want[i]) == 0 {
-					body, err := plugin.SnapshotBody(&response.Body, maxBody)
-					if err != nil || !bytes.Equal(body, raw) || !reflect.DeepEqual(response.Header, original.Header) || !reflect.DeepEqual(response.Trailer, original.Trailer) {
+					view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+					defer view.Close()
+					if err != nil || !bytes.Equal(view.Bytes(), raw) || !reflect.DeepEqual(response.Header, original.Header) || !reflect.DeepEqual(response.Trailer, original.Trailer) {
 						t.Fatal("suppression changed the upstream response")
 					}
 				}

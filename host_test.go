@@ -46,7 +46,7 @@ func TestPublicHostComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer host.Close()
-	if len(host.Status()) != 1 || host.Status()[0].Type != "bilijump" || !host.Match("grpc.biliapi.net", 443) || host.Match("model.test", 443) {
+	if len(host.Status()) != 1 || host.Status()[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPInspect || host.Match("model.test", 443) != mitm.HTTPBypass {
 		t.Fatal("external plugin was not composed correctly")
 	}
 }

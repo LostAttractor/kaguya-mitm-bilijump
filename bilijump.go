@@ -88,7 +88,7 @@ func (p *bilijump) Plan() plugin.Plan {
 	for _, host := range []string{"grpc.biliapi.net", "app.bilibili.com", "api.bilibili.com", "www.bilibili.com"} {
 		scope = append(scope, plugin.HostRule{Host: host, Ports: []uint16{80, 443}})
 	}
-	plan := plugin.Plan{Scopes: []plugin.Scope{scope}}
+	plan := plugin.Plan{Scopes: []plugin.HTTPScope{{Scope: scope, PreserveRoute: true}}}
 	// Keep the upstream sgmodule's prerequisite rejects. These alternate API
 	// hosts are outside its MITM scope; allowing them bypasses the handlers.
 	// Use ordinary exact-domain routing, including its DNS mapping semantics.
@@ -139,11 +139,12 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			return next(e)
 		}
 		deadline := time.Now().Add(p.conf.WaitTimeout)
-		raw, err := plugin.SnapshotBody(&r.Body, 64<<10)
+		view, err := plugin.SnapshotBody(&r.Body, 64<<10, plugin.BodyMemory)
+		defer view.Close()
 		if err != nil {
 			return next(e)
 		}
-		payload, err := decodeGRPC(raw, r.Header)
+		payload, err := decodeGRPC(view.Bytes(), r.Header)
 		if err != nil {
 			return next(e)
 		}
@@ -175,8 +176,10 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		if r.URL.Path == dmViewPath {
 			response, err := next(e)
 			if err == nil && response != nil && response.StatusCode == 200 && isGRPC(response.Header) {
-				if raw, err := plugin.SnapshotBody(&response.Body, maxBody); err == nil && grpcSuccess(response) {
-					if payload, err := decodeGRPC(raw, response.Header); err == nil {
+				view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+				defer view.Close()
+				if err == nil && grpcSuccess(response) {
+					if payload, err := decodeGRPC(view.Bytes(), response.Header); err == nil {
 						if v.SubtitleURL = mobileSubtitleURL(payload); v.SubtitleURL != "" {
 							p.enqueue(source, cookie, v)
 						}
@@ -249,11 +252,12 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	if v.CID == 0 || v.Aid == 0 && (len(v.BVID) != 12 || !strings.HasPrefix(v.BVID, "BV")) {
 		return
 	}
-	raw, err := plugin.SnapshotBody(&response.Body, maxBody)
+	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+	defer view.Close()
 	if err != nil {
 		return
 	}
-	raw, err = decodeHTTP(raw, response.Header)
+	raw, err := decodeHTTP(view.Bytes(), response.Header)
 	if err != nil {
 		return
 	}
