@@ -64,7 +64,7 @@ func (p *bilijump) beginDanmaku(key string) (*entry, *danmakuProgress) {
 // continuation unnecessary. The original segment and repeats of the earliest
 // cue's segment remain eligible, including after seeking or reloading.
 func (progress *danmakuProgress) pendingAds(ads []segment, index uint64) []segment {
-	if progress == nil || progress.owner.danmaku != progress || index <= 1 {
+	if progress.owner.danmaku != progress || index <= 1 {
 		return ads
 	}
 	boundary := (index - 1) * 360000
@@ -80,7 +80,7 @@ func (progress *danmakuProgress) pendingAds(ads []segment, index uint64) []segme
 }
 
 func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, response danmakuResponse) {
-	if progress == nil || !response.valid {
+	if !response.valid {
 		return
 	}
 	p.mu.Lock()

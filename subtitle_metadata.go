@@ -3,7 +3,11 @@
 package bilijump
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"net/http"
+	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -172,4 +176,33 @@ func mobileSubtitleURL(payload []byte) string {
 		return ""
 	}
 	return selectSubtitle(tracks, string(language))
+}
+
+func (p *bilijump) observePlayer(source, cookie string, r *http.Request, response *http.Response) {
+	v := video{BVID: r.URL.Query().Get("bvid")}
+	v.Aid, _ = strconv.ParseUint(r.URL.Query().Get("aid"), 10, 63)
+	v.CID, _ = strconv.ParseUint(r.URL.Query().Get("cid"), 10, 63)
+	if v.CID == 0 || v.Aid == 0 && (len(v.BVID) != 12 || !strings.HasPrefix(v.BVID, "BV")) {
+		return
+	}
+	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+	defer view.Close()
+	if err != nil {
+		return
+	}
+	raw, err := decodeHTTP(view.Bytes(), response.Header)
+	if err != nil {
+		return
+	}
+	var player playerMetadata
+	if json.Unmarshal(raw, &player) != nil || !player.matchesVideo(v, true) {
+		return
+	}
+	if v.Aid == 0 {
+		v.Aid = player.Data.AID
+	}
+	v.SubtitleURL, err = player.subtitleURL(cookie)
+	if err == nil {
+		p.enqueue(source, cookie, v)
+	}
 }

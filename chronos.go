@@ -4,14 +4,11 @@ package bilijump
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
-	"github.com/daeuniverse/dae/pkg/membuffer"
 	"net/http"
 	"slices"
 	"strings"
 
-	"github.com/daeuniverse/dae/component/mitm/plugin"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -77,16 +74,9 @@ func (p *bilijump) firstChronosWarning(md5, edition string) bool {
 // at fields 1/2/3. Only these fields change; unrelated metadata stays intact.
 // The App downloads and executes the resource. dae does not run this JavaScript.
 func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
-	if response == nil || response.StatusCode != http.StatusOK || !isGRPC(response.Header) || !grpcSuccess(response) {
-		return
-	}
-	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+	payload, view, ok := readGRPCResponse(response)
 	defer view.Close()
-	if err != nil || !grpcSuccess(response) {
-		return
-	}
-	payload, err := decodeGRPC(view.Bytes(), response.Header)
-	if err != nil {
+	if !ok {
 		return
 	}
 	chronos, ok := bytesField(payload, 2)
@@ -118,17 +108,9 @@ func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
 	if !ok || bytes.Equal(updated, payload) || len(updated)+5 > maxBody {
 		return
 	}
-	out := make([]byte, 5, len(updated)+5)
-	binary.BigEndian.PutUint32(out[1:], uint32(len(updated)))
-	out = append(out, updated...)
-	output, err := membuffer.Copy(out, plugin.BodyMemory)
-	if err != nil {
+	if !writeGRPCResponse(response, updated) {
 		return
 	}
-	defer output.Close()
-	plugin.SetResponseBody(response, output)
-	response.Header.Del("Grpc-Encoding")
-	response.Header.Set("Cache-Control", "private, no-store")
 	if p.log != nil {
 		entry := p.log.WithFields(log.Fields{"chronos": target, "original_md5": string(md5)})
 		if fallback != "" {

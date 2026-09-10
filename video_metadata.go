@@ -4,7 +4,6 @@ package bilijump
 import (
 	"context"
 	"errors"
-	"github.com/daeuniverse/dae/pkg/membuffer"
 	"math"
 	"net/http"
 	"net/url"
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/daeuniverse/dae/component/mitm/plugin"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -173,63 +171,8 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 
 // A known singular field must not be duplicated or encoded with another wire
 // type. Unknown fields are retained by the response snapshot, not re-encoded.
-func metadataField(raw []byte, number protowire.Number, expected protowire.Type) ([]byte, bool, bool) {
-	var value []byte
-	found, valid := false, true
-	parsed := fields(raw, func(n protowire.Number, kind protowire.Type, b []byte) {
-		if n != number {
-			return
-		}
-		if found || kind != expected {
-			valid = false
-		}
-		found, value = true, b
-	})
-	return value, found, parsed && valid
-}
-
-func optionalMetadataNumber(raw []byte, number protowire.Number) (uint64, bool, bool) {
-	value, found, valid := metadataField(raw, number, protowire.VarintType)
-	if !valid || !found {
-		return 0, found, valid
-	}
-	n, used := protowire.ConsumeVarint(value)
-	return n, true, used >= 0
-}
-
-func metadataNumber(raw []byte, number protowire.Number) (uint64, bool) {
-	n, found, valid := optionalMetadataNumber(raw, number)
-	return n, found && valid
-}
-
-func metadataBytes(raw []byte, number protowire.Number) ([]byte, bool) {
-	value, found, valid := metadataField(raw, number, protowire.BytesType)
-	if !valid || !found {
-		return nil, false
-	}
-	value, used := protowire.ConsumeBytes(value)
-	return value, used >= 0
-}
-
-func metadataPayload(response *http.Response) ([]byte, *membuffer.View, bool) {
-	if response == nil || response.StatusCode != 200 || !isGRPC(response.Header) || !grpcSuccess(response) {
-		return nil, nil, false
-	}
-	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
-	if err != nil || !grpcSuccess(response) {
-		view.Close()
-		return nil, nil, false
-	}
-	payload, err := decodeGRPC(view.Bytes(), response.Header)
-	if err != nil {
-		view.Close()
-		return nil, nil, false
-	}
-	return payload, view, true
-}
-
 func (p *bilijump) observePlayback(source, cookie string, v video, path string, response *http.Response) {
-	payload, view, ok := metadataPayload(response)
+	payload, view, ok := readGRPCResponse(response)
 	defer view.Close()
 	if !ok {
 		return
@@ -273,7 +216,7 @@ func (p *bilijump) observePlayback(source, cookie string, v video, path string, 
 }
 
 func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *http.Response) {
-	payload, view, ok := metadataPayload(response)
+	payload, view, ok := readGRPCResponse(response)
 	defer view.Close()
 	if !ok {
 		return
