@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/clitable"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/spf13/cobra"
 )
 
-var Plugin = plugin.Definition{Setup: Setup, Commands: Commands}
+var Plugin = plugin.Definition{Setup: Setup, Commands: Commands, Validate: Validate}
 
 func Commands(services plugin.CommandServices) []*cobra.Command {
 	var asJSON bool
@@ -38,10 +38,10 @@ func Commands(services plugin.CommandServices) []*cobra.Command {
 			for i, instance := range instances {
 				var state report
 				if len(instance.Details) == 0 || string(instance.Details) == "null" {
-					return fmt.Errorf("mitm.%s: missing Bilijump status", instance.ID)
+					return fmt.Errorf("plugins.%s: missing Bilijump status", instance.ID)
 				}
 				if err := json.Unmarshal(instance.Details, &state); err != nil {
-					return fmt.Errorf("mitm.%s: invalid Bilijump status: %w", instance.ID, err)
+					return fmt.Errorf("plugins.%s: invalid Bilijump status: %w", instance.ID, err)
 				}
 				if i > 0 {
 					fmt.Fprintln(cmd.OutOrStdout())

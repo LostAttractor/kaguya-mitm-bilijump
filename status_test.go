@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"github.com/daeuniverse/dae/component/plugin"
 	daelog "github.com/daeuniverse/dae/pkg/logger"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
@@ -20,7 +20,7 @@ import (
 func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	logger, hook := test.NewNullLogger()
 	p := newTestPlugin(t, testConfig(t))
-	p.log = log.NewEntry(logger).WithField("mitm_instance", "personal")
+	p.log = log.NewEntry(logger).WithField("plugin_instance", "personal")
 	entered, release := make(chan struct{}), make(chan struct{})
 	startWorker(t, p, fixtureClient(t, func(r *http.Request) (*http.Response, error) {
 		close(entered)
@@ -80,7 +80,7 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	messages := make(map[string]bool)
 	for _, entry := range hook.AllEntries() {
 		messages[entry.Message] = true
-		if entry.Data["mitm_instance"] != "personal" || strings.HasPrefix(entry.Message, "Bilijump:") {
+		if entry.Data["plugin_instance"] != "personal" || strings.HasPrefix(entry.Message, "Bilijump:") {
 			t.Fatalf("instance context must identify the plugin without a message prefix: %+v", entry)
 		}
 		if entry.Message == "recognition completed" && (entry.Data["ads"] != 2 || entry.Data["ranges"] != "00:10.125–00:20,06:30–06:40.5") {
@@ -88,7 +88,7 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		}
 		if entry.Message == "recognition completed" {
 			rendered, err := daelog.NewTextFormatter(true).Format(entry)
-			if err != nil || !strings.HasPrefix(string(rendered), `mitm_instance=personal level=info msg="recognition completed" source=`) {
+			if err != nil || !strings.HasPrefix(string(rendered), `plugin_instance=personal level=info msg="recognition completed" source=`) {
 				t.Fatalf("completion log lacks leading instance context: %s (%v)", rendered, err)
 			}
 			t.Log(strings.TrimSpace(string(rendered)))

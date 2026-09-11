@@ -5,9 +5,14 @@ package bilijump
 import (
 	"sync"
 
-	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/config_parser"
 	log "github.com/sirupsen/logrus"
+)
+
+var (
+	_ plugin.HTTPPlugin = (*bilijump)(nil)
+	_ plugin.Worker     = (*bilijump)(nil)
 )
 
 const (

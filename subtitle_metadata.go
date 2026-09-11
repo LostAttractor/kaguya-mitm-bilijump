@@ -5,7 +5,7 @@ package bilijump
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"github.com/daeuniverse/dae/component/plugin"
 	"net/http"
 	"strconv"
 	"strings"

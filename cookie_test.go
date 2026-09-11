@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/daeuniverse/dae/component/mitm/plugin"
+	"github.com/daeuniverse/dae/component/plugin"
 )
 
 func selectTestCookie(p *bilijump, source string, headers ...string) string {

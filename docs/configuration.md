@@ -1,6 +1,6 @@
 # Bilijump Native Go Example Plugin
 
-`bilijump` passes Bilibili video subtitles to an LLM to recognize embedded ads, then appends `airborne` actions to mobile danmaku responses. It implements the public interface of `github.com/daeuniverse/dae/component/mitm/plugin` directly and demonstrates the combination of background tasks, per-video deduplication, client credential isolation, caching and protobuf middleware.
+`bilijump` passes Bilibili video subtitles to an LLM to recognize embedded ads, then appends `airborne` actions to mobile danmaku responses. It implements the public interface of `github.com/daeuniverse/dae/component/plugin` directly and demonstrates the combination of background tasks, per-video deduplication, client credential isolation, caching and protobuf middleware.
 
 The recognition flow follows the [Bilijump browser extension](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/BilibiliAiSkip/content.js), and the danmaku fields and actions follow the [Surge script](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/script/bilijump.protobuf.request.js) at the same revision. This plugin uses its own task queue, recognition prompt and local cache, and does not require loading the sgmodule.
 
@@ -10,13 +10,13 @@ The mobile metadata fields have also been checked against [bilireq's protobuf de
 
 First install and trust the certificate following `docs/zh/configuration/mitm-certificate.md` in the dae source, then merge the following into your configuration. API keys are provided through the dae **process environment**; when running as a system service, set them in the service environment, not only in an interactive terminal.
 
-See [examples/dae.conf](../examples/dae.conf) for the full configuration, including model parameters, task budgets, cache and Cookie settings.
+See [examples/dae.conf](../examples/dae.conf) for the full configuration, including model parameters, task budgets, cache and Cookie settings. The `bilijump` instance goes in the top-level `plugins {}`; `mitm {}` only manages the certificate and client switches. All `bilijump { ... }` snippets below go inside `plugins {}`.
 
 `api_url` is the full Chat Completions URL; the plugin does not append a path. HTTPS services and self-configured local HTTP models are supported. Requests use `model`, `messages` and `stream: false`; the response is read from `choices[0].message.content`. `api_key` can replace `api_key_env`, and `cookie` can replace `cookie_env`; the same secret cannot be configured from both sources. Local models without authentication can omit the API key.
 
 `task_timeout` covers the whole task, including video info, subtitles and model calls; the maximum is 10 minutes. `workers` is 1–16; `queue_size` is 1–1024; `cache_entries` is at least their sum and at most 8192. The cache TTL is at most 30 days; the failure retry interval is at least 1 second and no longer than the cache TTL. When the queue is full, the current danmaku is returned as usual, and later requests can try to enqueue again.
 
-`wait_timeout` and `task_timeout` are both business settings of `mitm.bilijump`. The host does not know about these two parameters; the Surge plugin's `script_timeout` and the sgmodule script `timeout` control the JS execution budget and are unrelated to the background recognition and response waiting here.
+`wait_timeout` and `task_timeout` are both business settings of `plugins.bilijump`. The host does not know about these two parameters; the Surge plugin's `script_timeout` and the sgmodule script `timeout` control the JS execution budget and are unrelated to the background recognition and response waiting here.
 
 A relative `cache_file` is resolved against `DAE_LOCATION_CACHE`. The file is replaced atomically, has permissions `0600`, and stores only hashed keys, ad intervals and expiry times; it does not store Cookies, API keys or subtitles. Different instances should use different files. After the model, endpoint, recognition prompt, client source or Cookie changes, results from the old context are not reused. Successful empty ad lists are cached too; failures, missing subtitles and credential problems are kept only in memory and must not be treated as "no ads". A reload cancels old tasks, and the new instance can read successful results already saved.
 
@@ -181,7 +181,7 @@ Offline tests cover asynchronous recognition, caching, cancellation, credential 
 ## Logs and status
 
 `global.log_level: info` is enough to see queueing, start, fetching video info, checking/downloading subtitles, calling the model, completion and airborne injection.
-Messages describe an action or result, and the host provides the `mitm_instance` field to identify the instance; progress uses verbs and does not print internal names such as `video_metadata` directly.
+Messages describe an action or result, and the host provides the `plugin_instance` field to identify the instance; progress uses verbs and does not print internal names such as `video_metadata` directly.
 Logs keep `bvid`, `cid` and the `title` once obtained; `aid` is used instead when the BV cannot be obtained. `attempt` is shown only on retries.
 The start message shows `task_timeout` (the time budget for the whole recognition); progress logs show `elapsed` accumulated since the task started (such as `853ms`, `12.5s`), and completion or failure also shows `step_elapsed` for the last step.
 Success shows the number of ad intervals and `ranges=01:23–01:45,05:10–05:30`; when there are no ads it shows `no ads found`.
@@ -189,7 +189,7 @@ Model call logs use `source=<configured model name>`; completion or failure pref
 Cloud hits still show `source=cloud model=<recorded model name>`. In JSON status, `source` still denotes the `model`/`cloud` source category and `model` holds the model name; cloud writeback also uses the name recorded for this recognition.
 When the name returned by the API differs from the requested configured name, result logs also show `requested_model`, making it easy to confirm what a model alias actually resolved to. When a cloud cache miss or query failure falls through to local recognition, the `configured_model` used next is logged explicitly.
 Cloud cache writeback logs its start and its completion/failure separately, with its own `write_elapsed` duration that is not mixed with recognition time.
-For example, `mitm_instance=bilijump msg="recognition completed; no ads found" source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
+For example, `plugin_instance=bilijump msg="recognition completed; no ads found" source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
 Intervals use the original video timeline; fractional values show at most milliseconds, and times over one hour use `H:MM:SS`.
 A normal no-subtitle skip has no `error` or `ads=0`; Cookie problems state directly that credentials need to be supplied or updated next.
 Error logs show the failing `service` and the original status code or error description, and provide a `hint` for authentication failures, rate limiting, rejected requests, connection failures and similar errors.
@@ -201,9 +201,9 @@ Internal `event`, `stage` and `state` are no longer printed one by one; detailed
 For example, progress and result for one video (log prefix and title omitted):
 
 ```text
-mitm_instance=bilijump msg="fetching video info" bvid=BV1ni8s6SEkv cid=41178828342
-mitm_instance=bilijump msg="checking subtitle availability" bvid=BV1ni8s6SEkv cid=41178828342
-mitm_instance=bilijump msg="no subtitles available; recognition skipped" bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
+plugin_instance=bilijump msg="fetching video info" bvid=BV1ni8s6SEkv cid=41178828342
+plugin_instance=bilijump msg="checking subtitle availability" bvid=BV1ni8s6SEkv cid=41178828342
+plugin_instance=bilijump msg="no subtitles available; recognition skipped" bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
 ```
 
 Even if the video info request fails, the BV can still be derived from a valid AID; logs do not output Cookies, API keys, subtitle text or URLs with parameters.
@@ -216,11 +216,11 @@ Even if the video info request fails, the BV can still be derived from a valid A
 - Other errors, such as model authentication failures and invalid responses, are `failed`. Logs do not output Cookies, API keys, subtitle text or URLs with parameters.
 
 ```sh
-dae mitm status                              # Summary of all plugins
-dae mitm status --json                       # Full report
-dae mitm bilijump status                     # BV/CID, state, elapsed time, ad intervals and title
-dae mitm bilijump status --instance personal  # Filter by configured instance ID
-dae mitm bilijump status --json               # Full task details; segments keep raw seconds
+dae plugins status                             # Summary of all plugins
+dae plugins status --json                       # Full report
+dae plugins bilijump status                     # BV/CID, state, elapsed time, ad intervals and title
+dae plugins bilijump status --instance personal  # Filter by configured instance ID
+dae plugins bilijump status --json               # Full task details; segments keep raw seconds
 ```
 
 The top of status shows the configured model and the time budget for the whole task. The table is aligned by display width, titles longer than 48 columns are truncated, and multiple ad intervals are shown on separate lines in the same cell.
