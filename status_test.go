@@ -88,7 +88,7 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		}
 		if entry.Message == "recognition completed" {
 			rendered, err := daelog.NewTextFormatter(true).Format(entry)
-			if err != nil || !strings.HasPrefix(string(rendered), "mitm_instance=personal level=info msg=recognition completed source=") {
+			if err != nil || !strings.HasPrefix(string(rendered), `mitm_instance=personal level=info msg="recognition completed" source=`) {
 				t.Fatalf("completion log lacks leading instance context: %s (%v)", rendered, err)
 			}
 			t.Log(strings.TrimSpace(string(rendered)))

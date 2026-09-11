@@ -189,7 +189,7 @@ Model call logs use `source=<configured model name>`; completion or failure pref
 Cloud hits still show `source=cloud model=<recorded model name>`. In JSON status, `source` still denotes the `model`/`cloud` source category and `model` holds the model name; cloud writeback also uses the name recorded for this recognition.
 When the name returned by the API differs from the requested configured name, result logs also show `requested_model`, making it easy to confirm what a model alias actually resolved to. When a cloud cache miss or query failure falls through to local recognition, the `configured_model` used next is logged explicitly.
 Cloud cache writeback logs its start and its completion/failure separately, with its own `write_elapsed` duration that is not mixed with recognition time.
-For example, `mitm_instance=bilijump msg=recognition completed; no ads found source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
+For example, `mitm_instance=bilijump msg="recognition completed; no ads found" source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
 Intervals use the original video timeline; fractional values show at most milliseconds, and times over one hour use `H:MM:SS`.
 A normal no-subtitle skip has no `error` or `ads=0`; Cookie problems state directly that credentials need to be supplied or updated next.
 Error logs show the failing `service` and the original status code or error description, and provide a `hint` for authentication failures, rate limiting, rejected requests, connection failures and similar errors.
@@ -201,9 +201,9 @@ Internal `event`, `stage` and `state` are no longer printed one by one; detailed
 For example, progress and result for one video (log prefix and title omitted):
 
 ```text
-mitm_instance=bilijump msg=fetching video info bvid=BV1ni8s6SEkv cid=41178828342
-mitm_instance=bilijump msg=checking subtitle availability bvid=BV1ni8s6SEkv cid=41178828342
-mitm_instance=bilijump msg=no subtitles available; recognition skipped bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
+mitm_instance=bilijump msg="fetching video info" bvid=BV1ni8s6SEkv cid=41178828342
+mitm_instance=bilijump msg="checking subtitle availability" bvid=BV1ni8s6SEkv cid=41178828342
+mitm_instance=bilijump msg="no subtitles available; recognition skipped" bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
 ```
 
 Even if the video info request fails, the BV can still be derived from a valid AID; logs do not output Cookies, API keys, subtitle text or URLs with parameters.

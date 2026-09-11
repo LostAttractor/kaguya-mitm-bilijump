@@ -76,7 +76,7 @@ func TestSubtitleOutcomesAndSeverity(t *testing.T) {
 						t.Fatalf("normal skip has misleading details: %s", line)
 					}
 				}
-				if !strings.Contains(line, "msg=no subtitles available; recognition skipped") || !strings.Contains(line, " elapsed=") {
+				if !strings.Contains(line, `msg="no subtitles available; recognition skipped"`) || !strings.Contains(line, " elapsed=") {
 					t.Fatalf("skip does not explain the outcome: %s", line)
 				}
 				t.Log(strings.TrimSpace(line))
