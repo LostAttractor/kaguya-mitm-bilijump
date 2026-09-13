@@ -142,7 +142,7 @@ func TestChronosRepeatedFallbackStillRewrites(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	p.log = log.NewEntry(logger)
 	var workers sync.WaitGroup
-	for i := 0; i < 32; i++ {
+	for range 32 {
 		workers.Go(func() {
 			response := progressResponse(nestedMessage(2, chronosFixture("e69d438bd71f425ec90b347b8ee720a5")))
 			p.rewriteChronos(response, "bili-universal")

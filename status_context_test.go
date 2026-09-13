@@ -19,14 +19,14 @@ func TestReportGroupsConflictingVideoContexts(t *testing.T) {
 	v := video{BVID: "BV13h8H64EGG", CID: 41073378100}
 	title := "用MC音效演奏《卫戍协议：盟约》小曲【MC音乐】"
 	p.entries[p.taskKey("192.0.2.1", "SESSDATA=private-session", v)] = &entry{
-		taskStatus: taskStatus{BVID: v.BVID, CID: v.CID, State: stateNoSubtitle, Title: title,
-			QueuedAt: now, StartedAt: now, FinishedAt: now.Add(1400 * time.Millisecond),
-			Stage: "subtitle_metadata", Error: "subtitle discovery"}, expires: time.Now().Add(time.Hour),
+		BVID: v.BVID, CID: v.CID, State: stateNoSubtitle, Title: title,
+		QueuedAt: now, StartedAt: now, FinishedAt: now.Add(1400 * time.Millisecond),
+		Stage: "subtitle_metadata", Error: "subtitle discovery", expires: time.Now().Add(time.Hour),
 	}
 	p.entries[p.taskKey("2001:db8::1", "", v)] = &entry{
-		taskStatus: taskStatus{BVID: v.BVID, CID: v.CID, State: stateRetryWait,
-			QueuedAt: now.Add(time.Second), StartedAt: now.Add(time.Second), FinishedAt: now.Add(3500 * time.Millisecond),
-			RetryAt: now.Add(10 * time.Second), Stage: "video_metadata", Error: "video_metadata: HTTP status 412"}, expires: now,
+		BVID: v.BVID, CID: v.CID, State: stateRetryWait,
+		QueuedAt: now.Add(time.Second), StartedAt: now.Add(time.Second), FinishedAt: now.Add(3500 * time.Millisecond),
+		RetryAt: now.Add(10 * time.Second), Stage: "video_metadata", Error: "video_metadata: HTTP status 412", expires: now,
 	}
 	snapshot := p.Report().(report)
 	if snapshot.NoSubtitle != 1 || snapshot.RetryWait != 1 || len(snapshot.Tasks) != 1 {
@@ -106,9 +106,9 @@ func TestReportContextSelectionPreservesActiveWorkAndErrors(t *testing.T) {
 			p := newTestPlugin(t, testConfig(t))
 			now := time.Now().Add(-time.Minute)
 			for i, state := range []string{tc.first, tc.second} {
-				e := &entry{taskStatus: taskStatus{AID: 100, CID: 200, State: state,
+				e := &entry{AID: 100, CID: 200, State: state,
 					QueuedAt: now.Add(time.Duration(i) * time.Second), StartedAt: now.Add(time.Duration(i) * time.Second),
-					Stage: "model", Model: fmt.Sprintf("model-%d", i), Source: "model"}, expires: time.Now().Add(time.Hour)}
+					Stage: "model", Model: fmt.Sprintf("model-%d", i), Source: "model", expires: time.Now().Add(time.Hour)}
 				if e.finished() {
 					// The older attempt finishes later; its result must not
 					// replace the more recently started completed attempt.
@@ -141,14 +141,14 @@ func TestReportGroupsBeforeRecentLimitAndKeepsDistinctPages(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	now := time.Now()
 	for cid := 1; cid <= 30; cid++ {
-		for context := 0; context < 3; context++ {
+		for context := range 3 {
 			p.entries[fmt.Sprintf("%d/%d", cid, context)] = &entry{
-				taskStatus: taskStatus{AID: 100, CID: uint64(cid), State: stateSuccess, FinishedAt: now.Add(time.Duration(cid) * time.Second)},
-				expires:    now.Add(time.Hour), ads: []segment{{10.125, 20.25}},
+				AID: 100, CID: uint64(cid), State: stateSuccess, FinishedAt: now.Add(time.Duration(cid) * time.Second),
+				expires: now.Add(time.Hour), ads: []segment{{10.125, 20.25}},
 			}
 		}
 	}
-	p.entries["active"] = &entry{taskStatus: taskStatus{BVID: bvidForAid(100), CID: 1, State: stateRunning, QueuedAt: now}}
+	p.entries["active"] = &entry{BVID: bvidForAid(100), CID: 1, State: stateRunning, QueuedAt: now}
 	snapshot := p.Report().(report)
 	if snapshot.Cached != 90 || snapshot.Running != 1 || len(snapshot.Tasks) != 21 || snapshot.Tasks[0].CID != 1 || len(snapshot.Tasks[0].Contexts) != 4 || snapshot.Tasks[1].CID != 30 {
 		t.Fatalf("limit applied before grouping or active video dropped: %+v", snapshot)
@@ -177,17 +177,17 @@ func TestReportContextTiesAndUnknownIdentity(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	now := time.Now()
 	for key, model := range map[string]string{"a": "first", "b": "second"} {
-		p.entries[key] = &entry{taskStatus: taskStatus{AID: 100, CID: 200, Model: model, State: stateSuccess, FinishedAt: now}, expires: now.Add(time.Hour)}
+		p.entries[key] = &entry{AID: 100, CID: 200, Model: model, State: stateSuccess, FinishedAt: now, expires: now.Add(time.Hour)}
 	}
 	first, _ := json.Marshal(p.Report())
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		next, _ := json.Marshal(p.Report())
 		if !bytes.Equal(first, next) {
 			t.Fatal("map iteration changed the representative or context ordering")
 		}
 	}
 	for _, key := range []string{"unknown-a", "unknown-b"} {
-		p.entries[key] = &entry{taskStatus: taskStatus{CID: 200, State: stateSuccess, FinishedAt: now}, expires: now.Add(time.Hour)}
+		p.entries[key] = &entry{CID: 200, State: stateSuccess, FinishedAt: now, expires: now.Add(time.Hour)}
 	}
 	if got := p.Report().(report); len(got.Tasks) != 3 {
 		t.Fatalf("unknown videos merged solely by CID: %+v", got)

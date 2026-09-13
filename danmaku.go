@@ -41,8 +41,8 @@ type danmakuStatus struct {
 type skipAdvice struct {
 	Ad      segment `json:"ad"`
 	State   string  `json:"state"`
-	Segment uint64  `json:"segment,omitempty"`
-	CueAt   float64 `json:"cue_at,omitempty"`
+	Segment uint64  `json:"segment,omitzero"`
+	CueAt   float64 `json:"cue_at,omitzero"`
 }
 
 func (p *bilijump) beginDanmaku(key string) (*entry, *danmakuProgress) {

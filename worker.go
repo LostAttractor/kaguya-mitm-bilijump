@@ -61,7 +61,7 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 		}
 		delete(p.entries, oldest)
 	}
-	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, taskStatus: taskStatus{State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}}
+	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}
 	p.applyMetadataLocked(key, state)
 	select {
 	case p.queue <- job{video: v, cookie: cookie, entry: state}:
@@ -84,7 +84,7 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 	client.Jar = nil
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var workers sync.WaitGroup
-	for i := 0; i < p.conf.Workers; i++ {
+	for range p.conf.Workers {
 		workers.Go(func() {
 			for {
 				select {

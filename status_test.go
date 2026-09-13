@@ -113,11 +113,11 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 func TestReportBoundsRecentTasksAndKeepsActiveWork(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	now := time.Now()
-	for i := 0; i < 30; i++ {
-		p.entries[string(rune(i))] = &entry{taskStatus: taskStatus{State: stateNoSubtitle, CID: uint64(i), FinishedAt: now.Add(time.Duration(i) * time.Second)}, expires: now.Add(time.Hour)}
+	for i := range 30 {
+		p.entries[string(rune(i))] = &entry{State: stateNoSubtitle, CID: uint64(i), FinishedAt: now.Add(time.Duration(i) * time.Second), expires: now.Add(time.Hour)}
 	}
-	p.entries["active"] = &entry{taskStatus: taskStatus{State: stateRunning, CID: 99, QueuedAt: now}}
-	p.entries["retry"] = &entry{taskStatus: taskStatus{State: stateRetryWait, CID: 100, RetryAt: now.Add(-time.Second)}, expires: now.Add(-time.Second)}
+	p.entries["active"] = &entry{State: stateRunning, CID: 99, QueuedAt: now}
+	p.entries["retry"] = &entry{State: stateRetryWait, CID: 100, RetryAt: now.Add(-time.Second), expires: now.Add(-time.Second)}
 	got := p.Report().(report)
 	if got.NoSubtitle != 30 || got.Running != 1 || got.RetryWait != 1 || len(got.Tasks) != 21 || got.Tasks[0].CID != 99 || got.Tasks[1].CID != 29 {
 		t.Fatalf("bad task selection: %+v", got)

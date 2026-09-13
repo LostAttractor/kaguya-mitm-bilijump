@@ -55,8 +55,7 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []segment, err error, canc
 		state.State = stateCanceled
 	default:
 		state.State, state.Reason, state.Error = stateFailed, "recognition_error", err.Error()
-		var detail *failure
-		if errors.As(err, &detail) {
+		if detail, ok := errors.AsType[*failure](err); ok {
 			state.Reason = detail.kind
 			if detail.retryable {
 				state.State = stateRetryWait

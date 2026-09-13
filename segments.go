@@ -3,10 +3,11 @@
 package bilijump
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -37,8 +38,8 @@ func (s *segment) UnmarshalJSON(data []byte) error {
 
 func parseSegments(content string, duration float64) ([]segment, error) {
 	content = strings.TrimSpace(content)
-	if strings.HasPrefix(content, "```json\n") && strings.HasSuffix(content, "```") {
-		content = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(content, "```json\n"), "```"))
+	if after, ok := strings.CutPrefix(content, "```json\n"); ok && strings.HasSuffix(after, "```") {
+		content = strings.TrimSpace(strings.TrimSuffix(after, "```"))
 	}
 	var result struct {
 		Ads []segment `json:"ads"`
@@ -59,11 +60,11 @@ func normalizeSegments(ads []segment, duration float64) ([]segment, error) {
 			return nil, errors.New("invalid advertisement interval")
 		}
 	}
-	sort.Slice(ads, func(i, j int) bool { return ads[i].Start < ads[j].Start })
+	slices.SortFunc(ads, func(a, b segment) int { return cmp.Compare(a.Start, b.Start) })
 	merged := ads[:0]
 	for _, ad := range ads {
 		if n := len(merged); n > 0 && ad.Start <= merged[n-1].End {
-			merged[n-1].End = math.Max(merged[n-1].End, ad.End)
+			merged[n-1].End = max(merged[n-1].End, ad.End)
 		} else {
 			merged = append(merged, ad)
 		}

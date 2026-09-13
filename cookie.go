@@ -4,8 +4,9 @@ package bilijump
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -41,12 +42,8 @@ func usableCookie(raw string) string {
 			values[c.Name] = c.Value
 		}
 	}
-	var keys, out []string
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(values)) {
 		out = append(out, (&http.Cookie{Name: k, Value: values[k]}).String())
 	}
 	return strings.Join(out, "; ")

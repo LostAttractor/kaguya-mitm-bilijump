@@ -291,16 +291,14 @@ func TestDanmakuCompletionResponseRace(t *testing.T) {
 	e := p.enqueue("client", "", video{Aid: 100, CID: 200})
 	progress := beginDanmakuForTest(t, p, e)
 	var work sync.WaitGroup
-	work.Add(2)
-	go func() { defer work.Done(); p.recordDanmaku(progress, 1, danmakuResponse{valid: true}) }()
-	go func() {
-		defer work.Done()
+	work.Go(func() { p.recordDanmaku(progress, 1, danmakuResponse{valid: true}) })
+	work.Go(func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		e.State = stateSuccess
 		e.ads = []segment{{300, 420}}
 		p.warnLateDanmakuLocked(e)
-	}()
+	})
 	work.Wait()
 	if len(progress.warned) != 1 {
 		t.Fatal("completion/release race lost late notice")

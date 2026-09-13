@@ -3,9 +3,9 @@
 package bilijump
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -33,7 +33,7 @@ type taskStatus struct {
 	FinishedAt     time.Time `json:"finished_at,omitzero"`
 	RetryAt        time.Time `json:"retry_at,omitzero"`
 	ElapsedMS      int64     `json:"elapsed_ms"`
-	StageElapsedMS int64     `json:"stage_elapsed_ms,omitempty"`
+	StageElapsedMS int64     `json:"stage_elapsed_ms,omitzero"`
 }
 
 // Segment seconds remain exact in JSON; only the text display is rounded.
@@ -65,7 +65,7 @@ type totals struct {
 
 type report struct {
 	ConfiguredModel string        `json:"configured_model,omitempty"`
-	TaskTimeoutMS   int64         `json:"task_timeout_ms,omitempty"`
+	TaskTimeoutMS   int64         `json:"task_timeout_ms,omitzero"`
 	BilibiliAPI     biliAPIStatus `json:"bilibili_api"`
 	Cookies         cookieStatus  `json:"cookies"`
 	CloudCache      cloudStatus   `json:"cloud_cache"`
@@ -142,15 +142,14 @@ func (p *bilijump) Report() any {
 	// Prefer a running task, then a queued task, otherwise the latest attempt.
 	// The private cache key breaks timestamp ties without exposing credentials
 	// or addresses, and prevents map iteration from changing the chosen row.
-	sort.Slice(tasks, func(i, j int) bool {
-		a, b := tasks[i], tasks[j]
+	slices.SortFunc(tasks, func(a, b keyedTask) int {
 		if x, y := taskPriority(a.State), taskPriority(b.State); x != y {
-			return x < y
+			return cmp.Compare(x, y)
 		}
 		if x, y := taskReportTime(a.taskReport), taskReportTime(b.taskReport); !x.Equal(y) {
-			return x.After(y)
+			return y.Compare(x)
 		}
-		return a.key < b.key
+		return strings.Compare(a.key, b.key)
 	})
 	groups := make([]taskReport, 0, len(tasks))
 	indices := make(map[string]int)
@@ -180,9 +179,9 @@ func (p *bilijump) Report() any {
 			recent = append(recent, group)
 		}
 	}
-	sort.SliceStable(status.Tasks, func(i, j int) bool { return status.Tasks[i].QueuedAt.Before(status.Tasks[j].QueuedAt) })
-	sort.SliceStable(recent, func(i, j int) bool {
-		return taskReportTime(recent[i]).After(taskReportTime(recent[j]))
+	slices.SortStableFunc(status.Tasks, func(a, b taskReport) int { return a.QueuedAt.Compare(b.QueuedAt) })
+	slices.SortStableFunc(recent, func(a, b taskReport) int {
+		return taskReportTime(b).Compare(taskReportTime(a))
 	})
 	if len(recent) > 20 {
 		recent = recent[:20]

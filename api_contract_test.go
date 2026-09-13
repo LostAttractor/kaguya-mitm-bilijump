@@ -131,16 +131,16 @@ func TestVerificationVoucherIsRejectionAndTriggersSharedCooldown(t *testing.T) {
 			if stage == "subtitle_metadata" {
 				out = &playerMetadata{}
 			}
-			err := p.fetchBiliJSON(context.Background(), client, stage, "https://api.bilibili.com/fixture", "", out)
-			var detail *failure
-			if !errors.As(err, &detail) || detail.kind != "verification_required" || !detail.retryable || !strings.Contains(err.Error(), "verification (v_voucher)") || strings.Contains(err.Error(), "private-voucher") {
+			err := p.fetchBiliJSON(t.Context(), client, stage, "https://api.bilibili.com/fixture", "", out)
+			detail, ok := errors.AsType[*failure](err)
+			if !ok || detail.kind != "verification_required" || !detail.retryable || !strings.Contains(err.Error(), "verification (v_voucher)") || strings.Contains(err.Error(), "private-voucher") {
 				t.Fatalf("wrong challenge diagnostic: %v", err)
 			}
 			if hint := taskRecoveryHint(taskStatus{Stage: stage, Reason: detail.kind, Error: err.Error()}); !strings.Contains(hint, "verification prompt") {
 				t.Fatalf("challenge lacks a useful recovery hint: %s", hint)
 			}
-			err = p.fetchBiliJSON(context.Background(), client, stage, "https://api.bilibili.com/fixture", "", out)
-			if !errors.As(err, &detail) || detail.kind != "bilibili_cooldown" || calls.Load() != 1 {
+			err = p.fetchBiliJSON(t.Context(), client, stage, "https://api.bilibili.com/fixture", "", out)
+			if detail, ok := errors.AsType[*failure](err); !ok || detail.kind != "bilibili_cooldown" || calls.Load() != 1 {
 				t.Fatalf("challenge did not suppress further API requests: %v", err)
 			}
 			s := p.Report().(report)

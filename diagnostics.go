@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -56,8 +57,7 @@ func requestFailure(stage string, err error, cookie string) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &failure{kind: "timeout", retryable: true, message: stage + ": task deadline exceeded"}
 	}
-	var status httpStatusError
-	if errors.As(err, &status) {
+	if status, ok := errors.AsType[httpStatusError](err); ok {
 		if (stage == "video_metadata" || stage == "subtitle_metadata") && status == 401 {
 			return loginFailure(cookie)
 		}
@@ -79,8 +79,7 @@ func requestFailure(stage string, err error, cookie string) error {
 		return &failure{kind: kind, retryable: status == 408 || status == 412 || status == 429 || status >= 500,
 			message: stage + ": " + err.Error()}
 	}
-	var known *failure
-	if errors.As(err, &known) {
+	if _, ok := errors.AsType[*failure](err); ok {
 		return err
 	}
 	return &failure{kind: "request_error", retryable: true, message: stage + ": " + err.Error()}
@@ -146,9 +145,7 @@ func (p *bilijump) logTask(level log.Level, message string, status taskStatus, f
 			values["model"] = status.Model
 		}
 	}
-	for key, value := range fields {
-		values[key] = value
-	}
+	maps.Copy(values, fields)
 	p.log.WithFields(values).Log(level, message)
 }
 

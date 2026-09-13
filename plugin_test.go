@@ -52,23 +52,20 @@ func newTestPlugin(t *testing.T, conf config) *bilijump {
 
 func startWorker(t *testing.T, p *bilijump, client *http.Client) func() {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- p.Run(ctx, client) }()
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			cancel()
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Error(err)
-				}
-			case <-time.After(3 * time.Second):
-				t.Error("worker did not stop")
+	stop := sync.OnceFunc(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
 			}
-		})
-	}
+		case <-time.After(3 * time.Second):
+			t.Error("worker did not stop")
+		}
+	})
 	t.Cleanup(stop)
 	return stop
 }

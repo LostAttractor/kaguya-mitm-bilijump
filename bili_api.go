@@ -53,8 +53,7 @@ func (p *bilijump) fetchBiliJSON(ctx context.Context, client *http.Client, stage
 	p.mu.Unlock()
 	err := fetchJSON(ctx, client, "GET", endpoint, cookie, "", nil, out)
 	rejected := false
-	var status httpStatusError
-	if errors.As(err, &status) && (status == 412 || status == 429) {
+	if status, ok := errors.AsType[httpStatusError](err); ok && (status == 412 || status == 429) {
 		rejected = true
 	}
 	if err == nil && out.apiCode() != nil && *out.apiCode() != 0 {
@@ -80,8 +79,7 @@ func (p *bilijump) fetchBiliJSON(ctx context.Context, client *http.Client, stage
 		p.api.CooldownUntil = time.Now().Add(p.conf.RetryAfter)
 		until := p.api.CooldownUntil
 		p.mu.Unlock()
-		var detail *failure
-		if errors.As(result, &detail) {
+		if detail, ok := errors.AsType[*failure](result); ok {
 			detail.retryAt = until
 		}
 		if p.log != nil {

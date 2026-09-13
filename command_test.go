@@ -60,7 +60,7 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 		}
 	}
 	var titleColumn, adsColumn int
-	for _, line := range strings.Split(got, "\n") {
+	for line := range strings.SplitSeq(got, "\n") {
 		if strings.TrimSpace(line) == "model" || strings.HasPrefix(line, "BV1SEt269EZC") && !strings.Contains(line, "cid=") && !strings.Contains(line, "calling model") {
 			t.Errorf("model stage detached from its video: %s", line)
 		}
@@ -79,7 +79,7 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 				}
 			}
 		}
-		if at := strings.Index(line, "05:10.125"); at >= 0 && text.RuneWidthWithoutEscSequences(line[:at]) != adsColumn {
+		if before, _, found := strings.Cut(line, "05:10.125"); found && text.RuneWidthWithoutEscSequences(before) != adsColumn {
 			t.Errorf("second interval misaligned: %s", line)
 		}
 	}

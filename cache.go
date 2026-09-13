@@ -46,7 +46,7 @@ func (p *bilijump) loadCache() {
 		if err != nil {
 			continue
 		}
-		state := &entry{done: make(chan struct{}), taskStatus: taskStatus{State: stateSuccess, Ads: len(ads)}, ads: ads, expires: result.Expires, used: now}
+		state := &entry{done: make(chan struct{}), State: stateSuccess, Ads: len(ads), ads: ads, expires: result.Expires, used: now}
 		close(state.done)
 		p.entries[key] = state
 		if len(p.entries) >= p.conf.CacheEntries {

@@ -104,12 +104,12 @@ func TestBiliAPICooldownOnlyOnRelevantFailures(t *testing.T) {
 				return r, nil
 			})}
 			var response videoMetadataResponse
-			err := p.fetchBiliJSON(context.Background(), client, "video_metadata", "https://api.bilibili.com/x/web-interface/view?aid=100", "", &response)
+			err := p.fetchBiliJSON(t.Context(), client, "video_metadata", "https://api.bilibili.com/x/web-interface/view?aid=100", "", &response)
 			if err == nil {
 				t.Fatal("lost failure")
 			}
-			var detail *failure
-			if !errors.As(err, &detail) {
+			detail, ok := errors.AsType[*failure](err)
+			if !ok {
 				t.Fatalf("unclassified error %v", err)
 			}
 			active := time.Now().Before(p.Report().(report).BilibiliAPI.CooldownUntil)
@@ -123,7 +123,7 @@ func TestBiliAPICooldownOnlyOnRelevantFailures(t *testing.T) {
 func TestBiliAPIGateHonorsCancellation(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	p.apiGate <- struct{}{}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -150,7 +150,7 @@ func TestBiliCooldownDiagnostics(t *testing.T) {
 			t.Fatalf("missing %q: %s", want, output)
 		}
 	}
-	task := taskReport{taskStatus: taskStatus{State: stateRetryWait, Reason: "bilibili_cooldown", Stage: "video_metadata", Error: "video_metadata: additional Bilibili API requests paused after HTTP status 412", RetryAt: until}}
+	task := taskReport{State: stateRetryWait, Reason: "bilibili_cooldown", Stage: "video_metadata", Error: "video_metadata: additional Bilibili API requests paused after HTTP status 412", RetryAt: until}
 	output = renderTaskErrors([]taskReport{task})
 	if strings.Contains(output, "Failed while") || !strings.Contains(output, "Waiting before fetching video info") || !strings.Contains(output, "No automatic retry is scheduled") {
 		t.Fatalf("misleading suppressed-request diagnostic: %s", output)

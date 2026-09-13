@@ -41,7 +41,8 @@ func decodeHTTP(raw []byte, h http.Header) ([]byte, error) {
 }
 
 func isGRPC(h http.Header) bool {
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(h.Get("Content-Type"), ";")[0]))
+	contentType, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	contentType = strings.ToLower(strings.TrimSpace(contentType))
 	return contentType == "application/grpc" || contentType == "application/grpc+proto"
 }
 
