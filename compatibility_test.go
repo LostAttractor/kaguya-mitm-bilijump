@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,15 +92,23 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 					original, _ := io.ReadAll(request.Body)
 					_ = request.Body.Close()
 					request.Body = io.NopCloser(bytes.NewReader(original))
+					var upstreamConnections sync.WaitGroup
+					var certificateProbes atomic.Int32
+					t.Cleanup(upstreamConnections.Wait)
 					upstream := func(context.Context, string, string) (net.Conn, error) {
 						client, server := net.Pipe()
-						go func() {
+						upstreamConnections.Go(func() {
 							defer server.Close()
 							cfg := authority.TLSConfig(hostname)
 							cfg.NextProtos = []string{"http/1.1"}
 							conn := tls.Server(server, cfg)
 							_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 							r, err := http.ReadRequest(bufio.NewReader(conn))
+							if errors.Is(err, io.EOF) && conn.ConnectionState().HandshakeComplete {
+								// Certificate selection must never dial the upstream.
+								certificateProbes.Add(1)
+								return
+							}
 							if err != nil {
 								t.Error(err)
 								return
@@ -119,7 +130,7 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 								t.Error(err)
 							}
 							_ = response.Body.Close()
-						}()
+						})
 						return client, nil
 					}
 					transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: h2,
@@ -153,6 +164,10 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 					}
 					if !hasCue(t, response) {
 						t.Fatal("host did not deliver an airborne cue")
+					}
+					upstreamConnections.Wait()
+					if certificateProbes.Load() != 0 {
+						t.Fatalf("unexpected TLS-only probes: %d", certificateProbes.Load())
 					}
 					if status := p.Report().(report); status.Totals.Started != 1 || status.Totals.Injected != 1 {
 						t.Fatalf("request did not create and inject exactly one task: %+v", status.Totals)
