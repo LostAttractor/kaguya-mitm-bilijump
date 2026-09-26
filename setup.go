@@ -30,6 +30,9 @@ func Configure(spec plugin.Spec) (plugin.Factory, error) {
 			local.CacheFile = filepath.Join(services.BaseDir, local.CacheFile)
 		}
 		p := newPlugin(local, services.Logger, services.BodyMemory)
+		if p.conf.CaptureCookie && p.conf.PersistCookie {
+			p.cookies.storage = services.Storage
+		}
 		return p, nil
 	}, nil
 }

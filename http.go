@@ -77,7 +77,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		} else if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 			source = h
 		}
-		cookie := p.cookieFor(source, r)
+		cookie := p.cookies.selectFor(source, r)
 		deadline := time.Now().Add(p.conf.WaitTimeout)
 		info, view := readInterceptedRequest(r, p.budget)
 		defer view.Close()

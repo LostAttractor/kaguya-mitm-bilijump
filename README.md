@@ -6,6 +6,8 @@ Add `bilijump:example.com/dae-mitm-bilijump` to dae's `plugins.cfg`, then run `m
 
 Plugin configuration lives in the top-level `plugins {}`; `mitm {}` only configures certificates and client switches. The public interface uses `github.com/daeuniverse/dae/component/plugin`, and HTTP handling implements the optional `plugin.HTTPPlugin`.
 
+Captured login Cookies are saved by default through the host's per-instance persistent storage and restored after reload or restart with their original validity period; `persist_cookie: false` switches to memory only. For paths, permissions, account isolation and status fields, see the [Cookie notes](docs/configuration.md#cookies-and-recognition-limits).
+
 Merge the [example configuration](examples/dae.conf) into the dae configuration, set the model, keys and client scope, and install the CA. Run the tests from the dae directory of a configured workspace:
 
 ```sh
@@ -13,8 +15,10 @@ GOWORK="$PWD/go.work" make -C ../dae-mitm-bilijump test
 # Race detection: append TEST_ARGS=-race
 ```
 
-The compile-time entry point is `Plugin = plugin.Definition{Configure: Configure, Commands: Commands}`. Configuration is parsed and validated only once in `Configure`; the returned factory receives host services such as the body budget and prepares instances. `dae plugins bilijump status` shows task BV IDs, stages and results; `dae plugins status` summarizes all plugins.
+The compile-time entry point is `Plugin = plugin.Definition{Configure: Configure, Commands: Commands}`. Configuration is parsed and validated only once in `Configure`; the returned factory receives host services such as storage and the body budget and prepares instances. `dae plugins bilijump status` shows task BV IDs, stages and results; `dae plugins status` summarizes all plugins.
 
 The entry point is [setup.go](setup.go); [http.go](http.go) classifies and forwards requests, [worker.go](worker.go) schedules tasks, [task.go](task.go) manages completion state, and [recognize.go](recognize.go) chains video info, subtitles and model calls. [grpc.go](grpc.go) unifies response validation and rewriting, [danmaku_message.go](danmaku_message.go) builds airborne actions, and [danmaku.go](danmaku.go) tracks returned segments and catch-up opportunities. Tests use offline fixtures; end-to-end verification with the real App and online models is not yet complete.
+
+`cookieCache` in [cookie.go](cookie.go) independently manages login selection, expiry and status reporting; [cookie_storage.go](cookie_storage.go) manages restoration and snapshot writes. The Cookie cache uses its own lock, so new credentials can still be captured during disk writes; a snapshot only acknowledges the modification sequence number it corresponds to. The persistence timer loop reuses the instance worker, and after the host drains requests, `Close` performs the final save.
 
 See the [API review notes](docs/api-review.md) for this round's protocol review, fixed issues and follow-up improvements.

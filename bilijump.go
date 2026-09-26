@@ -3,6 +3,7 @@
 package bilijump
 
 import (
+	"io"
 	"sync"
 
 	"github.com/daeuniverse/dae/component/plugin"
@@ -14,6 +15,7 @@ import (
 var (
 	_ plugin.HTTPPlugin = (*bilijump)(nil)
 	_ plugin.Worker     = (*bilijump)(nil)
+	_ io.Closer         = (*bilijump)(nil)
 )
 
 const (
@@ -24,33 +26,40 @@ const (
 )
 
 type bilijump struct {
-	conf        config
-	log         *log.Entry
-	cloud       cloudStatus
-	api         biliAPIStatus
-	apiGate     chan struct{}
-	metadata    map[string]observedMetadata
-	totals      totals
-	mu          sync.Mutex
-	entries     map[string]*entry
-	cookies     map[string]credential
-	cookieStats cookieStatus
-	budget      *membuffer.Budget
-	queue       chan job
-	stopped     bool
-	persistMu   sync.Mutex
+	conf      config
+	log       *log.Entry
+	cloud     cloudStatus
+	api       biliAPIStatus
+	apiGate   chan struct{}
+	metadata  map[string]observedMetadata
+	totals    totals
+	mu        sync.Mutex
+	entries   map[string]*entry
+	cookies   cookieCache
+	budget    *membuffer.Budget
+	queue     chan job
+	stopped   bool
+	persistMu sync.Mutex
 	// Protected by mu; only recent version/edition fallback warnings are kept.
 	chronosWarnings []chronosWarning
 }
 
 func newPlugin(conf config, logger *log.Entry, budget *membuffer.Budget) *bilijump {
-	p := &bilijump{conf: conf, log: logger, entries: make(map[string]*entry), cookies: make(map[string]credential), queue: make(chan job, conf.QueueSize)}
-	p.budget = budget
+	p := &bilijump{
+		conf: conf, log: logger, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
+		cookies: cookieCache{capture: conf.CaptureCookie, configured: conf.Cookie, log: logger, sessions: make(map[string]credential)},
+		budget:  budget,
+	}
 	p.apiGate = make(chan struct{}, 1)
 	p.metadata = make(map[string]observedMetadata)
 	p.cloud = cloudStatus{Enabled: conf.CloudCache, Writeback: conf.CloudCache && conf.CloudWriteback}
 	p.loadCache()
 	return p
+}
+
+func (p *bilijump) Close() error {
+	p.cookies.close()
+	return nil
 }
 
 func (p *bilijump) Plan() plugin.Plan {

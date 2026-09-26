@@ -99,10 +99,9 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 			}
 		})
 	}
-	<-ctx.Done()
+	p.cookies.run(ctx)
 	p.mu.Lock()
 	p.stopped = true
-	p.cookies = make(map[string]credential)
 	p.metadata = make(map[string]observedMetadata)
 	p.mu.Unlock()
 	workers.Wait()

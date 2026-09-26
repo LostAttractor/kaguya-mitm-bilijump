@@ -355,15 +355,15 @@ func TestCookieIsolationAndPersistentResults(t *testing.T) {
 		if client != "anonymous" {
 			r.Header.Set("Cookie", "SESSDATA="+client+"; unrelated=drop")
 		}
-		p.cookieFor(client, r)
+		p.cookies.selectFor(client, r)
 		if client != "anonymous" {
 			r.Header.Set("Cookie", "buvid3=fixture-device")
-			if !hasSession(p.cookieFor(client, r)) {
+			if !hasSession(p.cookies.selectFor(client, r)) {
 				t.Fatal("device-only request discarded the client login")
 			}
 		}
 		r.Header.Del("Cookie")
-		cookie := p.cookieFor(client, r)
+		cookie := p.cookies.selectFor(client, r)
 		state := p.enqueue(client, cookie, video{Aid: 100, CID: 200})
 		await(t, state.done)
 	}

@@ -88,6 +88,7 @@ type report struct {
 // Video context is intentional. Credentials, client addresses and subtitle URLs
 // never leave the plugin through this report.
 func (p *bilijump) Report() any {
+	cookies := p.cookies.report(time.Now())
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, BilibiliAPI: p.api, Totals: p.totals, Tasks: make([]taskReport, 0)}
@@ -97,7 +98,7 @@ func (p *bilijump) Report() any {
 	}
 	tasks := make([]keyedTask, 0, len(p.entries))
 	now := time.Now()
-	status.Cookies = p.cookieReportLocked(now)
+	status.Cookies = cookies
 	for key, e := range p.entries {
 		if e.finished() && e.State != stateRetryWait && !now.Before(e.expires) {
 			continue

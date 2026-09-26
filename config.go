@@ -23,6 +23,7 @@ type config struct {
 	Cookie         string
 	CookieEnv      string
 	CaptureCookie  bool
+	PersistCookie  bool
 	CloudCache     bool
 	CloudWriteback bool
 	CloudAPIURL    string
@@ -40,11 +41,12 @@ type config struct {
 }
 
 func parseConfig(section *config_parser.Section) (config, error) {
-	c := config{CloudCache: true, CloudWriteback: false, CloudAPIURL: defaultCloudAPIURL, CloudTimeout: 3 * time.Second, CaptureCookie: true, TaskTimeout: 120 * time.Second, CacheTTL: 24 * time.Hour, RetryAfter: time.Minute, Workers: 2, QueueSize: 32, CacheEntries: 512}
+	c := config{CloudCache: true, CloudWriteback: false, CloudAPIURL: defaultCloudAPIURL, CloudTimeout: 3 * time.Second, CaptureCookie: true, PersistCookie: true, TaskTimeout: 120 * time.Second, CacheTTL: 24 * time.Hour, RetryAfter: time.Minute, Workers: 2, QueueSize: 32, CacheEntries: 512}
 	err := plugin.DecodeSettings(section, map[string]any{
 		"api_url": &c.APIURL, "api_key": &c.APIKey, "api_key_env": &c.APIKeyEnv, "model": &c.Model,
 		"cookie": &c.Cookie, "cookie_env": &c.CookieEnv, "capture_cookie": &c.CaptureCookie,
-		"cloud_cache": &c.CloudCache, "cloud_writeback": &c.CloudWriteback,
+		"persist_cookie": &c.PersistCookie,
+		"cloud_cache":    &c.CloudCache, "cloud_writeback": &c.CloudWriteback,
 		"cloud_api_url": &c.CloudAPIURL, "cloud_api_key": &c.CloudAPIKey, "cloud_api_key_env": &c.CloudAPIKeyEnv,
 		"cloud_timeout": &c.CloudTimeout,
 		"cache_file":    &c.CacheFile, "wait_timeout": &c.WaitTimeout, "task_timeout": &c.TaskTimeout,
