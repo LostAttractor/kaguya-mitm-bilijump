@@ -10,7 +10,7 @@ func prepareDanmaku(response *http.Response, cid, index uint64, ads []segment) d
 	if index == 0 || index > maxVideoSeconds/360 {
 		return danmakuResponse{}
 	}
-	payload, view, ok := readGRPCResponse(response)
+	payload, view, ok := readGRPCResponse(response, testBodyMemory)
 	defer view.Close()
 	if !ok {
 		return danmakuResponse{}
@@ -19,7 +19,7 @@ func prepareDanmaku(response *http.Response, cid, index uint64, ads []segment) d
 	if message == nil {
 		return danmakuResponse{}
 	}
-	return message.inject(response, cid, index, ads)
+	return message.inject(response, cid, index, ads, testBodyMemory)
 }
 
 func injectResponse(response *http.Response, cid, index uint64, ads []segment) int {

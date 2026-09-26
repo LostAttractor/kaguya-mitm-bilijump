@@ -172,7 +172,7 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 // A known singular field must not be duplicated or encoded with another wire
 // type. Unknown fields are retained by the response snapshot, not re-encoded.
 func (p *bilijump) observePlayback(source, cookie string, v video, path string, response *http.Response) {
-	payload, view, ok := readGRPCResponse(response)
+	payload, view, ok := readGRPCResponse(response, p.budget)
 	defer view.Close()
 	if !ok {
 		return
@@ -216,7 +216,7 @@ func (p *bilijump) observePlayback(source, cookie string, v video, path string, 
 }
 
 func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *http.Response) {
-	payload, view, ok := readGRPCResponse(response)
+	payload, view, ok := readGRPCResponse(response, p.budget)
 	defer view.Close()
 	if !ok {
 		return

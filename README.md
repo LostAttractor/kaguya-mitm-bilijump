@@ -13,7 +13,7 @@ GOWORK="$PWD/go.work" make -C ../dae-mitm-bilijump test
 # Race detection: append TEST_ARGS=-race
 ```
 
-The compile-time entry point is `Plugin = plugin.Definition{Setup: Setup, Commands: Commands}`. `dae plugins bilijump status` shows task BV IDs, stages and results; `dae plugins status` summarizes all plugins.
+The compile-time entry point is `Plugin = plugin.Definition{Configure: Configure, Commands: Commands}`. Configuration is parsed and validated only once in `Configure`; the returned factory receives host services such as the body budget and prepares instances. `dae plugins bilijump status` shows task BV IDs, stages and results; `dae plugins status` summarizes all plugins.
 
 The entry point is [setup.go](setup.go); [http.go](http.go) classifies and forwards requests, [worker.go](worker.go) schedules tasks, [task.go](task.go) manages completion state, and [recognize.go](recognize.go) chains video info, subtitles and model calls. [grpc.go](grpc.go) unifies response validation and rewriting, [danmaku_message.go](danmaku_message.go) builds airborne actions, and [danmaku.go](danmaku.go) tracks returned segments and catch-up opportunities. Tests use offline fixtures; end-to-end verification with the real App and online models is not yet complete.
 

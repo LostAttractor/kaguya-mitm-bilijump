@@ -41,7 +41,7 @@ hostname = grpc.biliapi.net, app.bilibili.com, api.bilibili.com, www.bilibili.co
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine, err := surge.NewEngine(surge.EngineOptions{Modules: []*surge.Module{module}, MaxBodySize: maxBody, MaxConcurrentScripts: 1, ScriptTimeout: time.Second})
+	engine, err := surge.NewEngine(surge.EngineOptions{BodyMemory: testBodyMemory, Modules: []*surge.Module{module}, MaxBodySize: maxBody, MaxConcurrentScripts: 1, ScriptTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

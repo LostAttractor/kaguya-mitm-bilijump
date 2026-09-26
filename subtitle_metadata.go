@@ -185,7 +185,7 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	if v.CID == 0 || v.Aid == 0 && (len(v.BVID) != 12 || !strings.HasPrefix(v.BVID, "BV")) {
 		return
 	}
-	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+	view, err := plugin.SnapshotBody(&response.Body, maxBody, p.budget)
 	defer view.Close()
 	if err != nil {
 		return

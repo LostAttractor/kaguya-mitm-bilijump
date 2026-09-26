@@ -7,6 +7,7 @@ import (
 
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/config_parser"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -34,6 +35,7 @@ type bilijump struct {
 	entries     map[string]*entry
 	cookies     map[string]credential
 	cookieStats cookieStatus
+	budget      *membuffer.Budget
 	queue       chan job
 	stopped     bool
 	persistMu   sync.Mutex
@@ -41,16 +43,14 @@ type bilijump struct {
 	chronosWarnings []chronosWarning
 }
 
-func newPlugin(conf config, logger *log.Entry) (*bilijump, error) {
-	if err := conf.validate(); err != nil {
-		return nil, err
-	}
+func newPlugin(conf config, logger *log.Entry, budget *membuffer.Budget) *bilijump {
 	p := &bilijump{conf: conf, log: logger, entries: make(map[string]*entry), cookies: make(map[string]credential), queue: make(chan job, conf.QueueSize)}
+	p.budget = budget
 	p.apiGate = make(chan struct{}, 1)
 	p.metadata = make(map[string]observedMetadata)
 	p.cloud = cloudStatus{Enabled: conf.CloudCache, Writeback: conf.CloudCache && conf.CloudWriteback}
 	p.loadCache()
-	return p, nil
+	return p
 }
 
 func (p *bilijump) Plan() plugin.Plan {

@@ -21,10 +21,13 @@ import (
 
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/config_parser"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
+
+var testBodyMemory = membuffer.NewBudget(256 << 20)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
@@ -43,11 +46,10 @@ func testConfig(t *testing.T) config {
 
 func newTestPlugin(t *testing.T, conf config) *bilijump {
 	t.Helper()
-	p, err := newPlugin(conf, nil)
-	if err != nil {
+	if err := conf.validate(); err != nil {
 		t.Fatal(err)
 	}
-	return p
+	return newPlugin(conf, nil, testBodyMemory)
 }
 
 func startWorker(t *testing.T, p *bilijump, client *http.Client) func() {

@@ -2,7 +2,6 @@
 package bilijump_test
 
 import (
-	"context"
 	bilijump "example.com/dae-mitm-bilijump"
 	"fmt"
 	"github.com/daeuniverse/dae/component/mitm"
@@ -22,7 +21,7 @@ func (p preparationTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("unexpected request")
 }
 
-// Exercise the external Setup through dae's public host, without cmd, control,
+// Exercise the external factory through dae's public host, without cmd, control,
 // a registry, or package-private constructors.
 func TestPublicHostComposition(t *testing.T) {
 	dir := t.TempDir()
@@ -39,9 +38,11 @@ func TestPublicHostComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: preparationTransport{t}}
-	host, err := mitm.Load(context.Background(), map[string]plugin.Definition{"bilijump": bilijump.Plugin},
-		[]plugin.Spec{{ID: "example", Type: "bilijump", Config: sections[0]}},
-		mitm.Options{Authority: authority}, plugin.Services{BaseDir: dir, PrepareClient: client})
+	configured, err := mitm.Configure(map[string]plugin.Definition{"bilijump": bilijump.Plugin}, []plugin.Spec{{ID: "example", Type: "bilijump", Config: sections[0]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := configured.Load(t.Context(), mitm.Options{Authority: authority}, plugin.Services{BaseDir: dir, PrepareClient: client})
 	if err != nil {
 		t.Fatal(err)
 	}

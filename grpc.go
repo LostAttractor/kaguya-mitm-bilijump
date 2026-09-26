@@ -10,11 +10,11 @@ import (
 	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
-func readGRPCResponse(response *http.Response) ([]byte, *membuffer.View, bool) {
+func readGRPCResponse(response *http.Response, budget *membuffer.Budget) ([]byte, *membuffer.View, bool) {
 	if response == nil || response.StatusCode != 200 || !isGRPC(response.Header) || !grpcSuccess(response) {
 		return nil, nil, false
 	}
-	view, err := plugin.SnapshotBody(&response.Body, maxBody, plugin.BodyMemory)
+	view, err := plugin.SnapshotBody(&response.Body, maxBody, budget)
 	if err != nil || !grpcSuccess(response) {
 		view.Close()
 		return nil, nil, false
@@ -28,7 +28,7 @@ func readGRPCResponse(response *http.Response) ([]byte, *membuffer.View, bool) {
 }
 
 // Validated payload fragments are framed and charged to the shared body budget.
-func writeGRPCResponse(response *http.Response, payload ...[]byte) bool {
+func writeGRPCResponse(response *http.Response, budget *membuffer.Budget, payload ...[]byte) bool {
 	size := 5
 	for _, part := range payload {
 		size += len(part)
@@ -42,7 +42,7 @@ func writeGRPCResponse(response *http.Response, payload ...[]byte) bool {
 	for _, part := range payload {
 		out = append(out, part...)
 	}
-	output, err := membuffer.Copy(out, plugin.BodyMemory)
+	output, err := membuffer.Copy(out, budget)
 	if err != nil {
 		return false
 	}

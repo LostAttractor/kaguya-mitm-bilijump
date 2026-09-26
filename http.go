@@ -22,7 +22,7 @@ type interceptedRequest struct {
 
 // Classify and decode before forwarding, keeping the snapshot alive through
 // response observation. Unrecognized requests only contribute Cookie capture.
-func readInterceptedRequest(r *http.Request) (interceptedRequest, *membuffer.View) {
+func readInterceptedRequest(r *http.Request, budget *membuffer.Budget) (interceptedRequest, *membuffer.View) {
 	host, path := strings.ToLower(r.URL.Hostname()), r.URL.Path
 	if r.Method == "GET" && host == "api.bilibili.com" && (path == "/x/player/wbi/v2" || path == "/x/player/v2") {
 		return interceptedRequest{path: path}, nil
@@ -37,7 +37,7 @@ func readInterceptedRequest(r *http.Request) (interceptedRequest, *membuffer.Vie
 	default:
 		return interceptedRequest{}, nil
 	}
-	view, err := plugin.SnapshotBody(&r.Body, 64<<10, plugin.BodyMemory)
+	view, err := plugin.SnapshotBody(&r.Body, 64<<10, budget)
 	if err != nil {
 		return interceptedRequest{}, view
 	}
@@ -79,7 +79,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		}
 		cookie := p.cookieFor(source, r)
 		deadline := time.Now().Add(p.conf.WaitTimeout)
-		info, view := readInterceptedRequest(r)
+		info, view := readInterceptedRequest(r, p.budget)
 		defer view.Close()
 		var state *entry
 		var progress *danmakuProgress
@@ -109,7 +109,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		case mobileViewPath:
 			p.observeMobileView(source, cookie, info.payload, response)
 		case dmViewPath:
-			payload, snapshot, ok := readGRPCResponse(response)
+			payload, snapshot, ok := readGRPCResponse(response, p.budget)
 			defer snapshot.Close()
 			if ok {
 				if info.video.SubtitleURL = mobileSubtitleURL(payload); info.video.SubtitleURL != "" {
@@ -129,7 +129,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid,
 	if r.Context().Err() != nil {
 		return
 	}
-	payload, view, ok := readGRPCResponse(response)
+	payload, view, ok := readGRPCResponse(response, p.budget)
 	defer view.Close()
 	if !ok {
 		return
@@ -157,7 +157,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid,
 		ads = progress.pendingAds(active.ads, index)
 	}
 	p.mu.Unlock()
-	result := message.inject(response, cid, index, ads)
+	result := message.inject(response, cid, index, ads, p.budget)
 	if result.added > 0 {
 		p.mu.Lock()
 		p.totals.Injected += uint64(result.added)

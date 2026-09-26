@@ -74,7 +74,7 @@ func (p *bilijump) firstChronosWarning(md5, edition string) bool {
 // at fields 1/2/3. Only these fields change; unrelated metadata stays intact.
 // The App downloads and executes the resource. dae does not run this JavaScript.
 func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
-	payload, view, ok := readGRPCResponse(response)
+	payload, view, ok := readGRPCResponse(response, p.budget)
 	defer view.Close()
 	if !ok {
 		return
@@ -108,7 +108,7 @@ func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
 	if !ok || bytes.Equal(updated, payload) || len(updated)+5 > maxBody {
 		return
 	}
-	if !writeGRPCResponse(response, updated) {
+	if !writeGRPCResponse(response, p.budget, updated) {
 		return
 	}
 	if p.log != nil {

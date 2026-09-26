@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/daeuniverse/dae/pkg/membuffer"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -96,7 +97,7 @@ func parseDanmaku(payload []byte, index uint64) *danmakuMessage {
 	return &danmakuMessage{payload: payload, existing: existing, result: result}
 }
 
-func (m *danmakuMessage) inject(response *http.Response, cid, index uint64, ads []segment) danmakuResponse {
+func (m *danmakuMessage) inject(response *http.Response, cid, index uint64, ads []segment, budget *membuffer.Budget) danmakuResponse {
 	result := m.result
 	if result.closed {
 		return result
@@ -121,7 +122,7 @@ func (m *danmakuMessage) inject(response *http.Response, cid, index uint64, ads 
 	if len(addition) == 0 {
 		return result
 	}
-	if !writeGRPCResponse(response, m.payload, addition) {
+	if !writeGRPCResponse(response, budget, m.payload, addition) {
 		return result
 	}
 	result.added = len(added)

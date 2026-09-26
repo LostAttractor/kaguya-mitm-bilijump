@@ -188,7 +188,7 @@ func TestConfigValidationKeepsSecretsOutOfErrors(t *testing.T) {
 		t.Fatal("environment credentials were not resolved")
 	}
 	conf.APIKey = "inline-key"
-	if _, err := newPlugin(conf, nil); err == nil {
+	if err := conf.validate(); err == nil {
 		t.Fatal("conflicting secret sources accepted")
 	}
 }

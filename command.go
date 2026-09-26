@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var Plugin = plugin.Definition{Setup: Setup, Commands: Commands, Validate: Validate}
+var Plugin = plugin.Definition{Configure: Configure, Commands: Commands}
 
 func Commands(services plugin.CommandServices) []*cobra.Command {
 	var asJSON bool
