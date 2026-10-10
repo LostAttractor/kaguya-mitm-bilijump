@@ -17,6 +17,7 @@ import (
 
 	"github.com/daeuniverse/dae/component/mitm"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/component/pluginhost"
 	"github.com/daeuniverse/dae/pkg/config_parser"
 	log "github.com/sirupsen/logrus"
 )
@@ -47,11 +48,11 @@ func loadCookieHost(t *testing.T, base string) (*mitm.Host, *bilijump) {
 			return p, err
 		}, nil
 	}}}
-	configured, err := mitm.Configure(definitions, []plugin.Spec{{Type: "bilijump", ID: "personal", Config: sections[0]}})
+	configured, err := pluginhost.Configure(definitions, []plugin.Spec{{Type: "bilijump", ID: "personal", Config: sections[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := configured.Load(t.Context(), mitm.Options{DisableHTTP: true, HTTPClient: http.DefaultClient}, plugin.Services{BaseDir: base})
+	h, err := mitm.Load(t.Context(), configured, mitm.Options{DisableHTTP: true, HTTPClient: http.DefaultClient}, plugin.Services{BaseDir: base}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

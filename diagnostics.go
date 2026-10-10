@@ -58,7 +58,7 @@ func requestFailure(stage string, err error, cookie string) error {
 		return &failure{kind: "timeout", retryable: true, message: stage + ": task deadline exceeded"}
 	}
 	if status, ok := errors.AsType[httpStatusError](err); ok {
-		if (stage == "video_metadata" || stage == "subtitle_metadata") && status == 401 {
+		if (stage == "video_metadata" || stage == "subtitle_metadata" || stage == "audio_metadata") && status == 401 {
 			return loginFailure(cookie)
 		}
 		kind := "http_error"
@@ -74,6 +74,8 @@ func requestFailure(stage string, err error, cookie string) error {
 				kind = "model_auth"
 			case "subtitle_download":
 				kind = "subtitle_auth"
+			case "transcription":
+				kind = "asr_auth"
 			}
 		}
 		return &failure{kind: kind, retryable: status == 408 || status == 412 || status == 429 || status >= 500,
@@ -128,6 +130,15 @@ func (p *bilijump) logTask(level log.Level, message string, status taskStatus, f
 	if status.MetadataSource != "" {
 		values["metadata_source"] = status.MetadataSource
 	}
+	if status.TranscriptSource != "" {
+		values["transcript_source"] = status.TranscriptSource
+	}
+	if status.TranscriptionModel != "" {
+		values["transcription_model"] = status.TranscriptionModel
+	}
+	if status.TranscriptCached {
+		values["transcript_cached"] = true
+	}
 	if status.Title != "" {
 		values["title"] = status.Title
 	}
@@ -160,10 +171,14 @@ func (p *bilijump) stage(task *job, stage string) {
 
 func stageService(stage string) string {
 	switch stage {
-	case "video_metadata", "subtitle_metadata":
+	case "video_metadata", "subtitle_metadata", "audio_metadata":
 		return "Bilibili API"
 	case "subtitle_download":
 		return "subtitle CDN"
+	case "audio_download":
+		return "audio CDN"
+	case "transcription":
+		return "transcription API"
 	case "model":
 		return "model API"
 	case "cloud_cache":
@@ -188,6 +203,12 @@ func taskRecoveryHint(task taskStatus) string {
 		return "Refresh the login Cookie."
 	case task.Reason == "model_auth":
 		return "Check api_key/api_key_env and permission to use the configured model."
+	case task.Reason == "asr_auth":
+		return "Check asr_api_key/asr_api_key_env and permission to use the transcription model."
+	case task.Stage == "transcription" && task.Reason == "invalid_response":
+		return "The transcription API must return segment or word timestamps in seconds. Plain text is insufficient."
+	case task.Reason == "audio_too_large":
+		return "Audio exceeds asr_max_audio_bytes; automatic audio splitting is not supported."
 	case task.Reason == "bilibili_cooldown":
 		return "Extra Bilibili API requests are paused for this instance. Playback metadata and shared-cache results remain usable."
 	case task.Reason == "rate_limited":
@@ -214,6 +235,8 @@ func taskRecoveryHint(task taskStatus) string {
 // Use the same action wording in progress and failure messages.
 func stageAction(stage string) string {
 	switch stage {
+	case "transcript_cache":
+		return "using cached transcript"
 	case "cloud_cache":
 		return "checking shared cache"
 	case "playback_metadata":
@@ -224,6 +247,12 @@ func stageAction(stage string) string {
 		return "checking subtitle availability"
 	case "subtitle_download":
 		return "downloading subtitles"
+	case "audio_metadata":
+		return "fetching audio info"
+	case "audio_download":
+		return "downloading audio"
+	case "transcription":
+		return "transcribing audio"
 	case "model":
 		return "calling the model to identify ads"
 	default:

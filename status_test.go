@@ -40,6 +40,9 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	if snapshot.ConfiguredModel != p.conf.Model || snapshot.TaskTimeoutMS != p.conf.TaskTimeout.Milliseconds() || snapshot.Tasks[0].StageStartedAt.Before(snapshot.Tasks[0].StartedAt) || snapshot.Tasks[0].StageStartedAt.IsZero() || snapshot.Tasks[0].RequestedModel != p.conf.Model {
 		t.Fatalf("missing active model/timing context: %+v", snapshot)
 	}
+	if snapshot.Transcription.Enabled || snapshot.Tasks[0].TranscriptSource != "bilibili" || snapshot.Tasks[0].TranscriptionModel != "" {
+		t.Fatalf("native subtitle status was lost or marked as ASR: %+v", snapshot)
+	}
 	detail, _ := json.Marshal(snapshot)
 	command := Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
 		return []plugin.InstanceStatus{{ID: "personal", Type: "bilijump", State: "active", Details: detail}}, nil
@@ -48,6 +51,9 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	command.SetOut(&output)
 	if err := command.Execute(); err != nil || !strings.Contains(output.String(), bvidForAid(100)) || !strings.Contains(output.String(), "model") {
 		t.Fatalf("status command: %v\n%s", err, output.String())
+	}
+	if !strings.Contains(output.String(), "ASR: disabled") || !strings.Contains(output.String(), "Subtitles: bilibili") {
+		t.Fatalf("native subtitle status is missing from the CLI: %s", output.String())
 	}
 	close(release)
 	await(t, state.done)

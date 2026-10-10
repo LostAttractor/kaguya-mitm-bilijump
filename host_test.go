@@ -7,6 +7,7 @@ import (
 	"github.com/daeuniverse/dae/component/mitm"
 	"github.com/daeuniverse/dae/component/mitm/ca"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/component/pluginhost"
 	"github.com/daeuniverse/dae/pkg/config_parser"
 	"net/http"
 	"path/filepath"
@@ -38,11 +39,11 @@ func TestPublicHostComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: preparationTransport{t}}
-	configured, err := mitm.Configure(map[string]plugin.Definition{"bilijump": bilijump.Plugin}, []plugin.Spec{{ID: "example", Type: "bilijump", Config: sections[0]}})
+	configured, err := pluginhost.Configure(map[string]plugin.Definition{"bilijump": bilijump.Plugin}, []plugin.Spec{{ID: "example", Type: "bilijump", Config: sections[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := configured.Load(t.Context(), mitm.Options{Authority: authority}, plugin.Services{BaseDir: dir, PrepareClient: client})
+	host, err := mitm.Load(t.Context(), configured, mitm.Options{Authority: authority}, plugin.Services{BaseDir: dir, PrepareClient: client}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -65,7 +65,8 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 			t.Errorf("model stage detached from its video: %s", line)
 		}
 		if strings.HasPrefix(line, "BV ") {
-			titleColumn = text.RuneWidthWithoutEscSequences(line[:strings.Index(line, "TITLE")])
+			beforeTitle, _, _ := strings.CutLast(line, "TITLE")
+			titleColumn = text.RuneWidthWithoutEscSequences(beforeTitle)
 			adsColumn = text.RuneWidthWithoutEscSequences(line[:strings.Index(line, "ADS")])
 			continue
 		}

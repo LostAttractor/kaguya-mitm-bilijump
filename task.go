@@ -21,6 +21,7 @@ type entry struct {
 func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
 
 type job struct {
+	key      string // Same video, configuration and credential isolation as entries.
 	video    video
 	cookie   string
 	entry    *entry

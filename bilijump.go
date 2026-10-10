@@ -26,20 +26,21 @@ const (
 )
 
 type bilijump struct {
-	conf      config
-	log       *log.Entry
-	cloud     cloudStatus
-	api       biliAPIStatus
-	apiGate   chan struct{}
-	metadata  map[string]observedMetadata
-	totals    totals
-	mu        sync.Mutex
-	entries   map[string]*entry
-	cookies   cookieCache
-	budget    *membuffer.Budget
-	queue     chan job
-	stopped   bool
-	persistMu sync.Mutex
+	conf        config
+	log         *log.Entry
+	cloud       cloudStatus
+	api         biliAPIStatus
+	apiGate     chan struct{}
+	metadata    map[string]observedMetadata
+	transcripts transcriptCache
+	totals      totals
+	mu          sync.Mutex
+	entries     map[string]*entry
+	cookies     cookieCache
+	budget      *membuffer.Budget
+	queue       chan job
+	stopped     bool
+	persistMu   sync.Mutex
 	// Protected by mu; only recent version/edition fallback warnings are kept.
 	chronosWarnings []chronosWarning
 }
@@ -58,6 +59,10 @@ func newPlugin(conf config, logger *log.Entry, budget *membuffer.Budget) *biliju
 }
 
 func (p *bilijump) Close() error {
+	p.mu.Lock()
+	p.stopped = true
+	p.transcripts = transcriptCache{}
+	p.mu.Unlock()
 	p.cookies.close()
 	return nil
 }

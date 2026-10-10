@@ -58,6 +58,11 @@ func Commands(services plugin.CommandServices) []*cobra.Command {
 					}
 					fmt.Fprintln(cmd.OutOrStdout())
 				}
+				if state.Transcription.Enabled {
+					fmt.Fprintf(cmd.OutOrStdout(), "ASR: provider=%s; model=%s (fallback when subtitles are unavailable)\n", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model))
+				} else {
+					fmt.Fprintln(cmd.OutOrStdout(), "ASR: disabled")
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Current: queued=%d running=%d cached=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d\n",
 					state.Queued, state.Running, state.Cached, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie)
 				fmt.Fprintf(cmd.OutOrStdout(), "Since activation: started=%d succeeded=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d\n",
@@ -115,7 +120,7 @@ func renderTasks(tasks []taskReport) string {
 	if multiple {
 		header = append(header, "CONTEXTS")
 	}
-	writer.AppendHeader(append(header, "STATE", "ELAPSED", "MODEL", "ADS", "TITLE"))
+	writer.AppendHeader(append(header, "STATE", "ELAPSED", "SUBTITLES", "MODEL", "ADS", "TITLE"))
 	now := time.Now()
 	for _, task := range tasks {
 		state := taskStateLabel(task.taskStatus, now)
@@ -136,7 +141,7 @@ func renderTasks(tasks []taskReport) string {
 		if multiple {
 			row = append(row, max(1, len(task.Contexts)))
 		}
-		writer.AppendRow(append(row, state, elapsed, model, ads, text.Snip(safeTitle(task.Title), 48, "…")))
+		writer.AppendRow(append(row, state, elapsed, transcriptCell(task.taskStatus), model, ads, text.Snip(safeTitle(task.Title), 48, "…")))
 	}
 	if multiple {
 		return "Rows: one per BV/CID; running/queued first, otherwise latest attempt.\n" +
@@ -162,6 +167,14 @@ func taskStateLabel(task taskStatus, now time.Time) string {
 			state = "checking subtitles"
 		case "subtitle_download":
 			state = "downloading subtitles"
+		case "audio_metadata":
+			state = "fetching audio info"
+		case "audio_download":
+			state = "downloading audio"
+		case "transcription":
+			state = "transcribing audio"
+		case "transcript_cache":
+			state = "using cached transcript"
 		case "model":
 			state = "calling model"
 		}
@@ -196,7 +209,11 @@ func renderRequestContexts(tasks []taskReport) string {
 		}
 		var contexts []string
 		for i, context := range task.Contexts {
-			contexts = append(contexts, fmt.Sprintf("#%d %s (%s)", i+1, taskStateLabel(context.taskStatus, now), taskElapsed(context.taskStatus)))
+			detail := fmt.Sprintf("#%d %s (%s)", i+1, taskStateLabel(context.taskStatus, now), taskElapsed(context.taskStatus))
+			if transcript := transcriptDescription(context.taskStatus); transcript != "" {
+				detail += " [subtitles: " + transcript + "]"
+			}
+			contexts = append(contexts, detail)
 		}
 		lines = append(lines, taskIdentity(task)+": "+strings.Join(contexts, "; "))
 	}
@@ -249,6 +266,37 @@ func modelDescription(task taskReport) string {
 	return model
 }
 
+func transcriptDescription(task taskStatus) string {
+	if task.TranscriptSource == "" {
+		return ""
+	}
+	description := safeTitle(task.TranscriptSource)
+	if task.TranscriptionModel != "" {
+		description += " / " + safeTitle(task.TranscriptionModel)
+	}
+	if task.TranscriptCached {
+		description += " (memory cache)"
+	}
+	return description
+}
+
+func transcriptCell(task taskStatus) string {
+	if task.TranscriptSource == "" {
+		if task.Source == "cloud" {
+			return "not needed"
+		}
+		return "-"
+	}
+	cell := safeTitle(task.TranscriptSource)
+	if task.TranscriptionModel != "" {
+		cell += "\n" + text.Snip(safeTitle(task.TranscriptionModel), 32, "…")
+	}
+	if task.TranscriptCached {
+		cell += "\nmemory cache"
+	}
+	return cell
+}
+
 func renderActiveTasks(tasks []taskReport) string {
 	var details strings.Builder
 	for _, task := range taskViews(tasks) {
@@ -267,6 +315,9 @@ func renderActiveTasks(tasks []taskReport) string {
 		}
 		if model := modelDescription(task.taskReport); model != "" {
 			fmt.Fprintf(&details, "\nModel: %s", model)
+		}
+		if transcript := transcriptDescription(task.taskStatus); transcript != "" {
+			fmt.Fprintf(&details, "\nSubtitles: %s", transcript)
 		}
 	}
 	return details.String()
@@ -288,6 +339,9 @@ func renderTaskErrors(tasks []taskReport) string {
 			fmt.Fprintf(&details, "\nModel: %s", model)
 		} else if hasError && task.Source == "" && task.Stage != "" && task.Stage != "model" {
 			details.WriteString("\nModel: not called")
+		}
+		if transcript := transcriptDescription(task.taskStatus); transcript != "" {
+			fmt.Fprintf(&details, "\nSubtitles: %s", transcript)
 		}
 		if hasError {
 			if task.Reason == "bilibili_cooldown" {

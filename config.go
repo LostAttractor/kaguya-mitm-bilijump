@@ -16,34 +16,44 @@ import (
 )
 
 type config struct {
-	APIURL         string
-	APIKey         string
-	APIKeyEnv      string
-	Model          string
-	Cookie         string
-	CookieEnv      string
-	CaptureCookie  bool
-	PersistCookie  bool
-	CloudCache     bool
-	CloudWriteback bool
-	CloudAPIURL    string
-	CloudAPIKey    string
-	CloudAPIKeyEnv string
-	CloudTimeout   time.Duration
-	CacheFile      string
-	WaitTimeout    time.Duration
-	TaskTimeout    time.Duration
-	CacheTTL       time.Duration
-	RetryAfter     time.Duration
-	Workers        int
-	QueueSize      int
-	CacheEntries   int
+	APIURL           string
+	APIKey           string
+	APIKeyEnv        string
+	Model            string
+	ASRProvider      string
+	ASRAPIURL        string
+	ASRAPIKey        string
+	ASRAPIKeyEnv     string
+	ASRModel         string
+	ASRMaxAudioBytes int
+	Cookie           string
+	CookieEnv        string
+	CaptureCookie    bool
+	PersistCookie    bool
+	CloudCache       bool
+	CloudWriteback   bool
+	CloudAPIURL      string
+	CloudAPIKey      string
+	CloudAPIKeyEnv   string
+	CloudTimeout     time.Duration
+	CacheFile        string
+	WaitTimeout      time.Duration
+	TaskTimeout      time.Duration
+	CacheTTL         time.Duration
+	RetryAfter       time.Duration
+	Workers          int
+	QueueSize        int
+	CacheEntries     int
 }
 
 func parseConfig(section *config_parser.Section) (config, error) {
 	c := config{CloudCache: true, CloudWriteback: false, CloudAPIURL: defaultCloudAPIURL, CloudTimeout: 3 * time.Second, CaptureCookie: true, PersistCookie: true, TaskTimeout: 120 * time.Second, CacheTTL: 24 * time.Hour, RetryAfter: time.Minute, Workers: 2, QueueSize: 32, CacheEntries: 512}
+	c.ASRMaxAudioBytes = 24 << 20
 	err := plugin.DecodeSettings(section, map[string]any{
 		"api_url": &c.APIURL, "api_key": &c.APIKey, "api_key_env": &c.APIKeyEnv, "model": &c.Model,
+		"asr_provider": &c.ASRProvider, "asr_api_url": &c.ASRAPIURL,
+		"asr_api_key": &c.ASRAPIKey, "asr_api_key_env": &c.ASRAPIKeyEnv,
+		"asr_model": &c.ASRModel, "asr_max_audio_bytes": &c.ASRMaxAudioBytes,
 		"cookie": &c.Cookie, "cookie_env": &c.CookieEnv, "capture_cookie": &c.CaptureCookie,
 		"persist_cookie": &c.PersistCookie,
 		"cloud_cache":    &c.CloudCache, "cloud_writeback": &c.CloudWriteback,
@@ -60,7 +70,7 @@ func (c *config) validate() error {
 	for _, secret := range []struct {
 		value *string
 		env   string
-	}{{&c.APIKey, c.APIKeyEnv}, {&c.Cookie, c.CookieEnv}, {&c.CloudAPIKey, c.CloudAPIKeyEnv}} {
+	}{{&c.APIKey, c.APIKeyEnv}, {&c.Cookie, c.CookieEnv}, {&c.CloudAPIKey, c.CloudAPIKeyEnv}, {&c.ASRAPIKey, c.ASRAPIKeyEnv}} {
 		if secret.env != "" {
 			if *secret.value != "" {
 				return errors.New("configure a secret value or its environment variable, not both")
@@ -92,6 +102,9 @@ func (c *config) validate() error {
 	}
 	if c.CloudWriteback && !c.CloudCache {
 		return errors.New("cloud_writeback requires cloud_cache")
+	}
+	if err := c.validateASR(); err != nil {
+		return err
 	}
 	if c.CloudTimeout <= 0 || c.CloudTimeout > 30*time.Second {
 		return errors.New("cloud_timeout must be positive and at most 30s")

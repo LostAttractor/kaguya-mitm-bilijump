@@ -164,9 +164,13 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 	data, _ := json.Marshal(result) // All intervals were already validated.
 	writeStarted := time.Now()
 	p.logTask(log.InfoLevel, "saving recognition result to shared cache", snapshot, nil)
+	recognitionType := "字幕"
+	if snapshot.TranscriptSource == "openai" || snapshot.TranscriptSource == "cloudflare" {
+		recognitionType = "音频"
+	}
 	_, err := p.queryCloud(ctx, client, cloudUpsertSQL, []any{
 		strconv.FormatUint(snapshot.AID, 10), snapshot.BVID, strconv.FormatUint(snapshot.CID, 10),
-		string(data), "", snapshot.Title, "字幕", snapshot.Model, task.tokens,
+		string(data), "", snapshot.Title, recognitionType, snapshot.Model, task.tokens,
 	})
 	p.mu.Lock()
 	p.cloud.Pending--

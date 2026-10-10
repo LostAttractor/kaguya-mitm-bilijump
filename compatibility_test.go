@@ -24,6 +24,7 @@ import (
 	"github.com/daeuniverse/dae/component/mitm"
 	mitmca "github.com/daeuniverse/dae/component/mitm/ca"
 	"github.com/daeuniverse/dae/component/mitm/surge"
+	"github.com/daeuniverse/dae/component/plugin"
 )
 
 func TestRoutingPrerequisitesMatchSurgeModule(t *testing.T) {
@@ -45,7 +46,13 @@ hostname = grpc.biliapi.net, app.bilibili.com, api.bilibili.com, www.bilibili.co
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := newTestPlugin(t, testConfig(t)).Plan(), engine.Plan(); !reflect.DeepEqual(got, want) {
+	got, want := newTestPlugin(t, testConfig(t)).Plan(), engine.Plan()
+	// The host annotates Surge rules with source locations for diagnostics;
+	// these do not affect routing or capture semantics.
+	for _, rule := range want.EarlyRoutes {
+		rule.Sources = nil
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("native routing/capture plan differs from Surge prerequisites: got=%+v want=%+v", got, want)
 	}
 }
@@ -137,7 +144,7 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 						DialContext: func(context.Context, string, string) (net.Conn, error) {
 							client, server := net.Pipe()
 							go func() {
-								_ = host.ServeConn(server, hostname, 443, func(*http.Request) (mitm.UpstreamPlan, error) {
+								_ = host.ServeConn(server, plugin.Flow{Host: hostname, Port: 443}, func(*http.Request) (mitm.UpstreamPlan, error) {
 									return mitm.UpstreamPlan{Key: "fixture", Dial: upstream}, nil
 								})
 							}()

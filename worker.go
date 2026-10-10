@@ -64,7 +64,7 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}
 	p.applyMetadataLocked(key, state)
 	select {
-	case p.queue <- job{video: v, cookie: cookie, entry: state}:
+	case p.queue <- job{key: key, video: v, cookie: cookie, entry: state}:
 		state.danmaku = progress
 		if progress != nil {
 			progress.owner = state
@@ -107,6 +107,7 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 	workers.Wait()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.transcripts = transcriptCache{}
 	for _, state := range p.entries {
 		if !state.finished() {
 			state.State, state.FinishedAt = stateCanceled, time.Now()
@@ -170,7 +171,7 @@ func (p *bilijump) taskKey(source, cookie string, v video) string {
 		id = strconv.FormatUint(v.Aid, 10)
 	}
 	identity := strings.Join([]string{recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, id, strconv.FormatUint(v.CID, 10)}, "\x00")
-	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + identity))
+	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + p.conf.asrNamespace() + identity))
 	key := hex.EncodeToString(hash[:])
 	return key
 }

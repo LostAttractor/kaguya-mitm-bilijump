@@ -39,6 +39,8 @@ func (p *bilijump) readSubtitles(ctx context.Context, client *http.Client, task 
 	p.mu.Lock()
 	v.Aid = task.entry.AID
 	v.SubtitleURL = task.entry.subtitleURL
+	task.entry.TranscriptSource = "bilibili"
+	task.entry.TranscriptionModel = ""
 	p.mu.Unlock()
 	if v.SubtitleURL == "" {
 		p.stage(task, "subtitle_metadata")

@@ -14,11 +14,65 @@ See [examples/dae.conf](../examples/dae.conf) for the full configuration, includ
 
 `api_url` is the full Chat Completions URL; the plugin does not append a path. HTTPS services and self-configured local HTTP models are supported. Requests use `model`, `messages` and `stream: false`; the response is read from `choices[0].message.content`. `api_key` can replace `api_key_env`, and `cookie` can replace `cookie_env`; the same secret cannot be configured from both sources. Local models without authentication can omit the API key.
 
-`task_timeout` covers the whole task, including video info, subtitles and model calls; the maximum is 10 minutes. `workers` is 1–16; `queue_size` is 1–1024; `cache_entries` is at least their sum and at most 8192. The cache TTL is at most 30 days; the failure retry interval is at least 1 second and no longer than the cache TTL. When the queue is full, the current danmaku is returned as usual, and later requests can try to enqueue again.
+`task_timeout` covers the whole task, including video info, subtitles, optional audio download/transcription and model calls; the maximum is 10 minutes. `workers` is 1–16; `queue_size` is 1–1024; `cache_entries` is at least their sum and at most 8192. The cache TTL is at most 30 days; the failure retry interval is at least 1 second and no longer than the cache TTL. When the queue is full, the current danmaku is returned as usual, and later requests can try to enqueue again.
 
 `wait_timeout` and `task_timeout` are both business settings of `plugins.bilijump`. The host does not know about these two parameters; the Surge plugin's `script_timeout` and the sgmodule script `timeout` control the JS execution budget and are unrelated to the background recognition and response waiting here.
 
 A relative `cache_file` is resolved against `DAE_LOCATION_CACHE`. The file is replaced atomically, has permissions `0600`, and stores only hashed keys, ad intervals and expiry times; it does not store Cookies, API keys or subtitles. Different instances should use different files. After the model, endpoint, recognition prompt, client source or Cookie changes, results from the old context are not reused. Successful empty ad lists are cached too; failures, missing subtitles and credential problems are kept only in memory and must not be treated as "no ads". A reload cancels old tasks, and the new instance can read successful results already saved.
+
+After existing subtitles are obtained or ASR transcription succeeds, the timestamped text, video title, duration and source information enter a separate **in-memory input cache** before the LLM call. After the LLM returns 429, 5xx or times out, the plugin still waits for a new request according to `retry_after`; if the input cache is valid at retry time, it is reused directly, without querying Bilibili video/subtitle/audio information again, downloading audio or calling ASR. The shared cloud cache is still queried before local recognition, and a hit needs no LLM call either.
+
+The input cache follows `cache_ttl` (default 24 hours) and `cache_entries` (default 512), with an additional 16 MiB total limit on encoded data and a 256 KiB per-entry limit; when capacity runs out, the least recently used entries are evicted. Access does not extend the original TTL, and expired entries are cleaned up on access or write. The cache is isolated by video, client, Cookie and recognition/transcription configuration; failed or incomplete transcriptions are not cached. Old input is also discarded when new playback information shows a significantly changed duration.
+
+This text is kept only in the current plugin instance's memory and is not written to `cache_file`, Cookie storage or the cloud; it is cleared when the worker stops or the instance closes, and is not restored by a new instance or after a process restart. There is no new configuration switch. On a cache hit, logs show `using cached transcript`, and JSON status provides `transcript_cached: true` and `metadata_source: transcript_cache`, without subtitle text. The disk cache for final ad intervals is still configured independently as described above.
+
+## Audio transcription (ASR)
+
+Disabled by default. With `asr_provider` configured, existing Bilibili subtitles are preferred; only when it is confirmed that there are no subtitles, the subtitles are empty, or subtitles cannot be obtained because of login conditions does the plugin download the current CID's audio and transcribe it, then pass the result to the existing Chat Completions model for ad recognition. The transcription service detects the language automatically; no configuration is needed. `api_url` and `model` are still required; the transcription service does not perform ad recognition. Neither cloud cache hits nor existing subtitles call ASR.
+
+OpenAI-compatible audio transcription API; the example uses `whisper-1`, which can return segment timestamps. Add the following to the existing `bilijump {}`:
+
+```dae
+asr_provider: openai
+asr_api_url: 'https://api.openai.com/v1/audio/transcriptions'
+asr_api_key_env: 'BILIJUMP_ASR_API_KEY'
+# Or provide the key directly; when using the line below, comment out asr_api_key_env above.
+# asr_api_key: 'YOUR_OPENAI_API_KEY'
+asr_model: 'whisper-1'
+```
+
+`asr_api_url` is the complete transcription URL; no path is appended automatically. When omitted, the OpenAI address above is used. It can be replaced with a third-party compatible service or a local HTTP service; an unauthenticated local service can omit the key. `asr_model` defaults to `whisper-1` and can be set to the provider's model name. Audio is uploaded as M4A via multipart, with `response_format=verbose_json` and `timestamp_granularities[]=segment`, so compatible services must support a timestamped response format. For the protocol, see the [OpenAI transcription API documentation](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create).
+
+Locating ads requires start and end times for the text. The official example call for [GPT Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe) returns the full text and the detected language, and the current documentation does not provide the segment timestamps this plugin needs; the [official timestamp guide](https://developers.openai.com/api/docs/guides/speech-to-text#timestamps) uses `whisper-1`. Therefore, the model name above cannot simply be replaced with `gpt-transcribe`; supporting it would require additionally implementing time alignment between audio and text.
+
+Cloudflare Workers AI; add the following to the existing `bilijump {}`:
+
+```dae
+asr_provider: cloudflare
+asr_api_url: 'https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/run'
+asr_api_key_env: 'BILIJUMP_CF_AI_TOKEN'
+# Or provide the token directly; when using the line below, comment out asr_api_key_env above.
+# asr_api_key: 'YOUR_CLOUDFLARE_API_TOKEN'
+asr_model: '@cf/openai/whisper-large-v3-turbo'
+```
+
+For Cloudflare, `asr_api_url` ends at `/ai/run`, and the plugin appends `asr_model`. Use your own account ID and an API Token with permission to call Workers AI for that account; it is independent of the `cloud_api_key` D1 shared-cache credentials. The default model is [`@cf/openai/whisper-large-v3-turbo`](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/), uploaded as Base64 JSON, reading `result.segments`. [`@cf/openai/whisper`](https://developers.cloudflare.com/workers-ai/models/whisper/) is also supported, using binary audio and reading `result.words`. Adjacent words are merged into short subtitles, preserving the original video timeline.
+
+Common options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `asr_provider` | unset | `openai` or `cloudflare`; transcription is disabled when unset |
+| `asr_api_key` / `asr_api_key_env` | unset | Separate transcription key or process environment variable; the two cannot be set together |
+| `asr_max_audio_bytes` | `25165824` (24 MiB) | Download limit per audio file, 1–26214400 bytes allowed; the service may impose a lower limit |
+
+Audio is obtained through Bilibili `/x/player/wbi/playurl`, selecting a lower-bitrate DASH AAC/M4A stream, compatible with `base_url` / `baseUrl` and backup URL fields; it is downloaded over HTTPS only from `bilivideo.com` / `bilivideo.cn` subdomains, without Cookies or API keys. Backup URLs are used for selection only when their format is supported, and downloads are not retried in a loop after failure. Audio and upload bodies share the host's memory budget, are released when the task ends and are not written to disk; the audio is sent to the configured transcription service.
+
+Currently the whole audio is uploaded at once, without depending on ffmpeg and without transcoding, slicing or silent truncation. When the byte limit, memory budget or task time limit is exceeded, the original danmaku is kept and a failure is reported. The existing `task_timeout` can be raised to `5m` as needed; the total budget is still at most `10m`, covering metadata, download, transcription and ad recognition. The service's audio duration limits also apply.
+
+HTTP 412/429, verification responses, invalid subtitle metadata and subtitle download errors do not trigger ASR. Audio information queries respect the instance's Bilibili API cooldown and cannot bypass login, payment or risk-control restrictions. Full-text-only responses, missing/invalid timestamps, Cloudflare `success:false` and empty speech results never enter ad recognition or get cached as "no ads". The transcription API, credentials, model and size limit take part in local cache isolation.
+
+Tasks add the `audio_metadata`, `audio_download` and `transcription` stages; text status, JSON status and logs all show the subtitle source and transcription model. The selected service and model are visible as soon as the audio fallback begins, without waiting for the audio download to finish. `asr_auth` means transcription authentication failed, `audio_too_large` means the download exceeded the limit, and `asr_no_speech` means no speech was detected. Authentication failures and response bodies do not leak keys, audio or signed URLs.
 
 ## Domain and protocol matching
 
@@ -77,7 +131,7 @@ Once a reliable duration is available, `/x/web-interface/view` is no longer requ
 
 Playback metadata is isolated by client source, Cookie context and AID/CID and kept only in bounded memory, for at most 10 minutes or the shorter `cache_ttl`. Observing `View` does not queue every part for recognition. Valid playback metadata that arrives later can resume a task previously interrupted by a video info failure, without retrying the rejected video info API.
 
-Extra video/subtitle info API requests from the same Bilijump instance run serially. After HTTP 412, 429 or Bilibili API `code=-412/-352/-509`, the instance pauses further extra API requests for `retry_after`. A response with HTTP 200 and `code=0` but containing `data.v_voucher` is also treated as requiring verification and enters the same cooldown; logs only state that verification is required and do not output the voucher value. Other videos do not keep sending their own requests, nor do they extend this cooldown; there is no timed background retry. The cloud cache, subtitle CDN, model, and the client's own requests are not affected by this gate. Tasks that already have playback metadata and subtitles can still be recognized.
+Extra video/subtitle/audio info API requests from the same Bilijump instance run serially. After HTTP 412, 429 or Bilibili API `code=-412/-352/-509`, the instance pauses further extra API requests for `retry_after`. A response with HTTP 200 and `code=0` but containing `data.v_voucher` is also treated as requiring verification and enters the same cooldown; logs only state that verification is required and do not output the voucher value. Other videos do not keep sending their own requests, nor do they extend this cooldown; there is no timed background retry. The cloud cache, subtitle/audio CDN, transcription service, model, and the client's own requests are not affected by this gate. Tasks that already have playback metadata and subtitles can still be recognized.
 
 `Bilibili API:` in `status` shows the number of actual requests, playback metadata reuses, rejections, requests skipped during cooldown, and the cooldown end time. Tasks whose request was skipped show `Waiting before ...` and do not count as new `failed_attempts`; see `bilibili_api` in JSON. `metadata_source=playback/web_api` in tasks and logs indicates which video info source this recognition used.
 
@@ -105,14 +159,14 @@ You can also specify your own compatible endpoint; the built-in token is used on
 Tokens required by a self-hosted endpoint must be configured explicitly; endpoints without authentication can omit the token. Cloud cache tokens are never mixed with model keys or Bilibili Cookies.
 `cloud_writeback: false` only queries, and `cloud_cache: false` disables all cloud operations; enabling writeback requires querying to be enabled as well.
 
-The processing order is **local cache → cloud query by CID → local subtitle/model recognition → writeback on success**:
+The processing order is **local cache → cloud query by CID → subtitles or optional audio transcription → model recognition → writeback on success**:
 
 - A cloud hit needs no Bilibili video info, Cookie, subtitles or model configuration, and keeps the cloud model source and title. An empty `ads: []` is also a successful hit.
 - The query uses `SELECT data,model,title FROM bilijump WHERE cid = ? LIMIT 1`. The JSON in `result[0].results[0].data` is read, and timestamps may be numbers or numeric strings.
 - Only validated local recognition results are written back, including "no ads"; missing subtitles, Cookie problems and recognition failures are never written back. Cloud hits are not written back again either.
 - Writes use the upstream's nine columns: `aid,bid,cid,data,subtitle,title,type,model,tokens`. On a CID conflict, only `data,subtitle` are updated; the other columns keep their existing upstream values.
 - `data` contains `ads` and a nonempty `msg`; ad intervals use original-video seconds. The current model only extracts intervals, and the compatibility fields `product_name` and `ad_content` are written as empty strings.
-  `subtitle` is empty, `type` is `字幕`, and token usage takes the value actually returned by the model, or `null` when missing. Subtitle text, Cookies, model keys and client addresses are never uploaded.
+  `subtitle` is empty, `type` is `字幕` or `音频` depending on the input source, and token usage takes the value actually returned by the model, or `null` when missing. Subtitle text, Cookies, model keys and client addresses are never uploaded.
 - Writeback runs after a successful recognition has been published, so requests waiting for danmaku need not wait for writeback; a failure keeps the local result and records the cloud write failure separately. Counts never report "injected" as "skipped".
 
 Queries and writeback use the daemon's runtime HTTP client, follow dae outbound routing and do not follow redirects.
@@ -166,13 +220,13 @@ Changes are merged and saved in the background every second; a normal shutdown p
 
 Setting `persist_cookie: false` captures in memory only, while `capture_cookie: false` disables both capture and its persistent restoration; neither reads or writes an existing Cookie file, and re-enabling still judges validity by the original time. Calling the factory returned by `Configure` directly without providing `Services.Storage` also uses memory. To clear existing disk state, delete the file above after disabling the instance.
 
-Only `SESSDATA`, `bili_jct`, `DedeUserID`, `DedeUserID__ckMd5`, `buvid3` and `buvid4` are kept. Cookies are sent only to fixed Bilibili APIs; the subtitle CDN receives no Cookies, and the model receives only the title, duration, subtitles and its own API key. The runtime client uses no `Cookie jar` and does not follow redirects automatically. Set `capture_cookie: false` to use only explicit credentials.
+Only `SESSDATA`, `bili_jct`, `DedeUserID`, `DedeUserID__ckMd5`, `buvid3` and `buvid4` are kept. Cookies are sent only to fixed Bilibili APIs; the subtitle and audio CDNs receive no Cookies, the ad recognition model receives only the title, duration, subtitles and its own API key, and with ASR enabled the transcription service receives the audio and its separate transcription key. The runtime client uses no `Cookie jar` and does not follow redirects automatically. Set `capture_cookie: false` to use only explicit credentials.
 
 Login credentials are selected in this order: a nonempty `SESSDATA` in the current request → the login cache for the same source IP → login credentials in `cookie` / `cookie_env`. Requests carrying only device fields such as `buvid3` neither overwrite the login cache nor shadow fallback credentials; each source's Cookies are selected as a whole set, without splicing account fields together. An explicitly empty `SESSDATA`, an empty `DedeUserID` or a `DedeUserID` inconsistent with the cache clears the old login cache; when the cache has no account identifier and a new request carries one, the plugin also waits for login credentials again. A new request carrying a nonempty `SESSDATA` replaces the cache entirely. Without a source IP, captured values are used only for the current request and are not shared through the cache. A recognition task uses the credentials selected when it was queued and does not switch accounts while running.
 
 The `Cookies` line in `status` shows whether automatic capture is on, whether login credentials are configured, the number of unexpired login cache entries, and cumulative counts of credentials selected from the request, the cache and the configuration, and of missing credentials; it also shows the number of invalidations caused by expiry removal, account changes or explicit clearing. `persistence` indicates that persistence is attached, `restored` is the number of logins restored by this instance, `pending` indicates unsaved changes, and `errors` is the number of restore/save failures. Statistics reset when the instance is rebuilt; selection counts measure requests passing through the plugin, not recognition tasks; the presence of `SESSDATA` does not mean the server has verified it as valid. The statistics contain no Cookie values or client addresses.
 
-**MITM can only obtain Cookies that requests actually carry.** The App's gRPC login metadata/access token cannot be used directly as a web `SESSDATA`. If a usable subtitle URL returned to the App has already been observed, the subtitles can be downloaded directly; otherwise `cookie_env` may be needed, or Bilibili can be visited in a logged-in browser on the same source device. When there are no subtitles, the login has expired, the API requires a new WBI signature, or requests are rate-limited, the original danmaku is kept; the log records the skip reason, credential problem or API error separately.
+**MITM can only obtain Cookies that requests actually carry.** The App's gRPC login metadata/access token cannot be used directly as a web `SESSDATA`. If a usable subtitle URL returned to the App has already been observed, the subtitles can be downloaded directly; otherwise `cookie_env` may be needed, or Bilibili can be visited in a logged-in browser on the same source device. Without ASR, missing subtitles or an expired login keep the original danmaku; with ASR enabled, audio transcription can be attempted. When the API requires a new WBI signature or requests are rate-limited, the original danmaku is still kept, and the log records the specific reason.
 
 Intervals returned by the model must be valid numbers within the current part's duration; overlapping intervals are merged. Airborne actions are added only to the 6-minute danmaku segments overlapping the ad, use the real CID, and avoid duplicating an existing action with the same target in the same response; while no valid instruction for the same ad has been returned in an earlier segment, the catch-up opportunity in later segments is kept. The model may misjudge; automatic skipping is performed on the client by the Chronos resources described above.
 
@@ -180,7 +234,7 @@ Intervals returned by the model must be valid numbers within the current part's 
 
 Currently supported are regular video requests (`type=1`) to `bilibili.community.service.dm.v1.DM/DmSegMobile` on `grpc.biliapi.net` / `app.bilibili.com`, including single-message gRPC, HTTP/gRPC gzip, and preservation of unknown fields and trailers. Responses with a nonzero `DmSegMobileReply.state` or ambiguous field encoding are not injected, respecting the server's state of disabled danmaku. Unrecognized encodings and corrupt or over-limit messages pass through unchanged. The request snapshot limit is 64 KiB, the response and decompressed message limit is 4 MiB, and the model subtitle input limit is 256 KiB; exceeding a limit never truncates the input and then claims recognition is complete.
 
-Local recognition uses existing Bilibili subtitles; cloud hits can directly use upstream cached recognition results from subtitles or audio. There is no audio download/ASR, web player skipping or HTTP/3 decryption, and enhancements of the original sgmodule such as home-page cleanup are not included. When stacked with other rewriting plugins on the same request, the host's configuration order applies; enabling only one set of airborne injection logic is recommended.
+Local recognition prefers existing Bilibili subtitles, with OpenAI Whisper-compatible or Cloudflare Workers AI transcription configurable as a fallback; cloud hits can directly use upstream cached recognition results from subtitles or audio. There is no web player skipping or HTTP/3 decryption, and enhancements of the original sgmodule such as home-page cleanup are not included. When stacked with other rewriting plugins on the same request, the host's configuration order applies; enabling only one set of airborne injection logic is recommended.
 
 Offline tests cover asynchronous recognition, caching, cancellation, credential isolation, D1 cache reads/writes and error fallback, Chronos version mapping, automatic-skip markers and gRPC rewriting without using real accounts or paid models; end-to-end verification with real iOS/Android Apps is not yet complete.
 
@@ -214,6 +268,8 @@ plugin_instance=bilijump msg="no subtitles available; recognition skipped" bvid=
 
 Even if the video info request fails, the BV can still be derived from a valid AID; logs do not output Cookies, API keys, subtitle text or URLs with parameters.
 
+With ASR enabled, missing or unavailable subtitles first try the audio fallback above; the no-subtitle and Cookie states below mean the task ultimately did not complete recognition.
+
 - `no_subtitle`: when login/subtitle access conditions are clear and the subtitle list is empty, or a valid subtitle track has no text, a normal skip is logged at **info**. The model is not called, and nothing counts as a failure or retry.
 - `missing_cookie`: no usable `SESSDATA`, so it cannot be determined whether subtitles are hidden by login conditions; a **warn** suggests configuring `cookie_env` or capturing a login Cookie. Device Cookies such as buvid alone do not count as a provided login Cookie.
 - `invalid_cookie`: `SESSDATA` was provided but the API still explicitly requires login; a **warn** suggests updating credentials.
@@ -224,26 +280,27 @@ Even if the video info request fails, the BV can still be derived from a valid A
 ```sh
 dae plugins status                             # Summary of all plugins
 dae plugins status --json                       # Full report
-dae plugins bilijump status                     # BV/CID, state, elapsed time, ad intervals and title
+dae plugins bilijump status                     # BV/CID, subtitle source, transcription model, state and ad intervals
 dae plugins bilijump status --instance personal  # Filter by configured instance ID
 dae plugins bilijump status --json               # Full task details; segments keep raw seconds
 ```
 
-The top of status shows the configured model and the time budget for the whole task. The table is aligned by display width, titles longer than 48 columns are truncated, and multiple ad intervals are shown on separate lines in the same cell.
+The top of status shows the ad recognition model and the time budget for the whole task, and `ASR:` shows the transcription service, model and its use as a fallback when no subtitles are available; it shows `disabled` when transcription is not configured. The table is aligned by display width, titles longer than 48 columns are truncated, and multiple ad intervals are shown on separate lines in the same cell.
 The same BV/CID appears as one row in the table, and different CIDs (parts) are shown separately. When client addresses (including IPv4/IPv6) or Cookies differ,
 recognition and caching still use separate request contexts, so a logged-out result does not suppress recognition after login. When multiple contexts exist, a `CONTEXTS` column is added,
-and `Request contexts:` lists the state and elapsed time of each of the video's contexts on one line.
+and `Request contexts:` lists the state, elapsed time, subtitle source, transcription model and input cache hits of each of the video's contexts on one line.
 The table prefers a running task, then a queued task, otherwise the most recent attempt; among tasks of the same kind, the most recently queued one is chosen.
-The row's state, model, ad intervals and elapsed time all belong to the same selected task; a missing title can be filled in from other contexts of the same video.
+The row's state, subtitle source, model, cache hit, ad intervals and elapsed time all belong to the same selected task; a missing title can be filled in from other contexts of the same video.
 `Active:` and `Errors:` keep the running and error details of each context; numbers such as `[context 1/2]` follow the order in the current report and may change after a refresh.
 For example, when the same video gets `no_subtitle` and `awaiting request` in different contexts, both results are kept; this does not mean that all clients have no subtitles or all encountered failures.
 `Current` at the top still counts actual task entries, so it may differ from the number of merged table rows.
 `MODEL` shows the model name being requested or actually returned; a `success/cloud` row shows the model name from the cloud cache record, which does not mean this machine called it.
 `MODEL` as `-` means there is no model information for this attempt, for example because the model has not been called yet or a disk cache that stores only intervals was used. Model names longer than 32 columns are truncated; active/error details and JSON keep the full name.
+`SUBTITLES` shows the subtitle source currently being fetched or already used: `bilibili` is existing Bilibili subtitles, `openai` / `cloudflare` is audio transcription, with the transcription model on the next line. `memory cache` means this attempt reused cached subtitle input without downloading or transcribing again. It shows `not needed` when the cloud cache returns ad intervals directly, and `-` when subtitle processing has not started or the source is unknown; disk results do not infer the subtitle source from the current configuration. Transcription model names longer than 32 columns are elided; active/error details, multi-context details and JSON keep the full name.
 `ADS` as `none` means success with no ads, and `-` means there is no successful result yet. The running stage is shown directly in the `STATE` column of the same row:
-`fetching video info`, `checking subtitles`, `downloading subtitles`,
-`calling model` or `checking cloud cache`; retries show the attempt number such as `(#2)`.
-`ELAPSED` is the elapsed time of the whole task; the `Active:` section additionally shows the current step, that step's elapsed time, the total elapsed time and the full model name.
+`fetching video info`, `checking subtitles`, `downloading subtitles`, `fetching audio info`, `downloading audio`, `transcribing audio`,
+`using cached transcript`, `calling model` or `checking cloud cache`; retries show the attempt number such as `(#2)`.
+`ELAPSED` is the elapsed time of the whole task; the `Active:` section additionally shows the current step, that step's elapsed time, the total elapsed time, the subtitle source and the full transcription and ad recognition model names.
 
 `Danmaku:` shows, per video/request context, the returned segment numbers and the boundary up to which segments have returned contiguously from the first one; when there are gaps, it also lists the furthest observed boundary. For example, when only segments 1 and 3 have been observed, the contiguous boundary is `06:00` and the furthest boundary is `18:00`; the second segment is not assumed to have returned. This section explicitly marks client playback and caching as unknown, and shows for each ad the next catch-up opportunity or a notice that it cannot be updated. `cue returned` only means a response already contains the action; `best-effort cue returned` means the action starts only from a later segment and no corresponding action was observed for the earlier part of the ad. The same ad with the same catch-up state is not warned about again on every request; a new catch-up boundary or a cannot-update state updates the notice and does not count as a model recognition failure. Videos that hit the disk cache also show segment details after a new danmaku request, while the unsaved model and recognition time remain `-`.
 
@@ -252,8 +309,10 @@ JSON `tasks[].danmaku` (also in `contexts[]` with multiple contexts) provides `r
 `retry cooldown` means the cooldown is still running, and `awaiting request` means the cooldown has ended and a new matching request is awaited.
 Error details are separated from the table by a blank line and shown in a separate `Errors:` section: the video BV/CID on its own line, and the next line describing the failed action and reason;
 videos are separated by blank lines, without leading indentation. No-subtitle results show the state only once without an extra error description; failures and Cookie problems keep detailed reasons.
-Error details show the relevant model, or explicitly show `Model: not called` when the failure happened before the model call, followed by checks to perform and retry conditions. Cloud cache writeback failures are described separately, and successful local recognition results remain usable.
+Error details show the relevant model, or explicitly show `Model: not called` when the failure happened before the ad recognition model call. `Subtitles:` shows the task's subtitle source, transcription model and input cache hit status, followed by checks to perform and retry conditions. Cloud cache writeback failures are described separately, and successful local recognition results remain usable.
 `--json` keeps the full title, AID, stage, attempt count, reason and `segments: [{"start_time": 83, "end_time": 105}]` (in seconds), and provides `requested_model`, `stage_started_at`, `stage_elapsed_ms`, `configured_model` and `task_timeout_ms`.
+
+The top-level JSON `transcription` provides `enabled`, `provider` and `model`; `tasks[]` and multi-context `contexts[]` provide `transcript_source` (`bilibili` / `openai` / `cloudflare`), `transcription_model` and, on a hit, `transcript_cached: true`. The configuration summary indicates whether transcription is available, and task fields indicate the processing path actually chosen for that attempt; whether a transcription request has already been sent must be judged together with `stage`, not inferred from the configuration summary or from the model name during the download stage.
 
 The command queries the running daemon through the local `/var/run/dae.sock`; it does not need `api_port` and does not start recognition tasks.
 Status includes all videos with queued/running tasks and up to 20 recently completed videos, merging the same BV/CID before applying the display limit;

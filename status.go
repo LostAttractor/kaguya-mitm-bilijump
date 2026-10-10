@@ -11,29 +11,32 @@ import (
 )
 
 type taskStatus struct {
-	BVID           string    `json:"bvid,omitempty"`
-	AID            uint64    `json:"aid"`
-	CID            uint64    `json:"cid"`
-	Title          string    `json:"title,omitempty"`
-	State          string    `json:"state"`
-	Stage          string    `json:"stage,omitempty"`
-	Reason         string    `json:"reason,omitempty"`
-	Error          string    `json:"error,omitempty"`
-	Attempt        int       `json:"attempt"`
-	Source         string    `json:"source,omitempty"`
-	Model          string    `json:"model,omitempty"`
-	MetadataSource string    `json:"metadata_source,omitempty"`
-	RequestedModel string    `json:"requested_model,omitempty"`
-	CloudWrite     string    `json:"cloud_write,omitempty"`
-	CloudError     string    `json:"cloud_error,omitempty"`
-	Ads            int       `json:"ads"`
-	QueuedAt       time.Time `json:"queued_at,omitzero"`
-	StartedAt      time.Time `json:"started_at,omitzero"`
-	StageStartedAt time.Time `json:"stage_started_at,omitzero"`
-	FinishedAt     time.Time `json:"finished_at,omitzero"`
-	RetryAt        time.Time `json:"retry_at,omitzero"`
-	ElapsedMS      int64     `json:"elapsed_ms"`
-	StageElapsedMS int64     `json:"stage_elapsed_ms,omitzero"`
+	BVID               string    `json:"bvid,omitempty"`
+	AID                uint64    `json:"aid"`
+	CID                uint64    `json:"cid"`
+	Title              string    `json:"title,omitempty"`
+	State              string    `json:"state"`
+	Stage              string    `json:"stage,omitempty"`
+	Reason             string    `json:"reason,omitempty"`
+	Error              string    `json:"error,omitempty"`
+	Attempt            int       `json:"attempt"`
+	Source             string    `json:"source,omitempty"`
+	Model              string    `json:"model,omitempty"`
+	MetadataSource     string    `json:"metadata_source,omitempty"`
+	RequestedModel     string    `json:"requested_model,omitempty"`
+	TranscriptSource   string    `json:"transcript_source,omitempty"`
+	TranscriptionModel string    `json:"transcription_model,omitempty"`
+	TranscriptCached   bool      `json:"transcript_cached,omitzero"`
+	CloudWrite         string    `json:"cloud_write,omitempty"`
+	CloudError         string    `json:"cloud_error,omitempty"`
+	Ads                int       `json:"ads"`
+	QueuedAt           time.Time `json:"queued_at,omitzero"`
+	StartedAt          time.Time `json:"started_at,omitzero"`
+	StageStartedAt     time.Time `json:"stage_started_at,omitzero"`
+	FinishedAt         time.Time `json:"finished_at,omitzero"`
+	RetryAt            time.Time `json:"retry_at,omitzero"`
+	ElapsedMS          int64     `json:"elapsed_ms"`
+	StageElapsedMS     int64     `json:"stage_elapsed_ms,omitzero"`
 }
 
 // Segment seconds remain exact in JSON; only the text display is rounded.
@@ -63,22 +66,29 @@ type totals struct {
 	Injected      uint64 `json:"injected"`
 }
 
+type transcriptionStatus struct {
+	Enabled  bool   `json:"enabled"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
 type report struct {
-	ConfiguredModel string        `json:"configured_model,omitempty"`
-	TaskTimeoutMS   int64         `json:"task_timeout_ms,omitzero"`
-	BilibiliAPI     biliAPIStatus `json:"bilibili_api"`
-	Cookies         cookieStatus  `json:"cookies"`
-	CloudCache      cloudStatus   `json:"cloud_cache"`
-	Queued          int           `json:"queued"`
-	Running         int           `json:"running"`
-	Cached          int           `json:"cached"`
-	RetryWait       int           `json:"retry_wait"`
-	Failed          int           `json:"failed"`
-	NoSubtitle      int           `json:"no_subtitle"`
-	MissingCookie   int           `json:"missing_cookie"`
-	InvalidCookie   int           `json:"invalid_cookie"`
-	Totals          totals        `json:"totals"`
-	Tasks           []taskReport  `json:"tasks"`
+	ConfiguredModel string              `json:"configured_model,omitempty"`
+	TaskTimeoutMS   int64               `json:"task_timeout_ms,omitzero"`
+	Transcription   transcriptionStatus `json:"transcription"`
+	BilibiliAPI     biliAPIStatus       `json:"bilibili_api"`
+	Cookies         cookieStatus        `json:"cookies"`
+	CloudCache      cloudStatus         `json:"cloud_cache"`
+	Queued          int                 `json:"queued"`
+	Running         int                 `json:"running"`
+	Cached          int                 `json:"cached"`
+	RetryWait       int                 `json:"retry_wait"`
+	Failed          int                 `json:"failed"`
+	NoSubtitle      int                 `json:"no_subtitle"`
+	MissingCookie   int                 `json:"missing_cookie"`
+	InvalidCookie   int                 `json:"invalid_cookie"`
+	Totals          totals              `json:"totals"`
+	Tasks           []taskReport        `json:"tasks"`
 }
 
 // Report groups tasks by video, retaining all request contexts within a group.
@@ -92,6 +102,9 @@ func (p *bilijump) Report() any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, BilibiliAPI: p.api, Totals: p.totals, Tasks: make([]taskReport, 0)}
+	status.Transcription = transcriptionStatus{
+		Enabled: p.conf.ASRProvider != "", Provider: p.conf.ASRProvider, Model: safeTitle(p.conf.ASRModel),
+	}
 	type keyedTask struct {
 		key string
 		taskReport
