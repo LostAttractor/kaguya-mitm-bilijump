@@ -253,25 +253,3 @@ func taskVideoKey(task taskStatus, fallback string) string {
 	}
 	return "entry:" + fallback
 }
-
-// adTimeRanges uses the original video timeline, before airborne cue offsets.
-func adTimeRanges(ads []segment) []string {
-	ranges := make([]string, 0, len(ads))
-	for _, ad := range ads {
-		ranges = append(ranges, videoTimestamp(ad.Start)+"–"+videoTimestamp(ad.End))
-	}
-	return ranges
-}
-
-func videoTimestamp(seconds float64) string {
-	ms := time.Duration(seconds * float64(time.Second)).Round(time.Millisecond).Milliseconds()
-	s := ms / 1000
-	stamp := fmt.Sprintf("%02d:%02d", s/60, s%60)
-	if s >= 3600 {
-		stamp = fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
-	}
-	if ms%1000 != 0 {
-		stamp += strings.TrimRight(fmt.Sprintf(".%03d", ms%1000), "0")
-	}
-	return stamp
-}

@@ -3,7 +3,6 @@
 package bilijump
 
 import (
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,22 +20,21 @@ type danmakuResponse struct {
 	cues          []skipCue
 }
 
+// ad is normalized and index was validated at the request boundary.
 // A continuation cue belongs at the boundary of each overlapping segment.
 // Keep the usual short delay for the original cue, bounded by this segment.
 func segmentCue(ad segment, index uint64) (skipCue, bool) {
-	if index == 0 || index > maxVideoSeconds/360 || !validDuration(ad.End) || math.IsNaN(ad.Start) || ad.Start < 0 || ad.End <= ad.Start {
-		return skipCue{}, false
-	}
 	boundary, limit := float64((index-1)*360), float64(index*360)
 	if ad.End <= boundary || ad.Start >= limit {
 		return skipCue{}, false
 	}
 	start := boundary
 	if ad.Start >= boundary {
-		start = ad.Start + math.Min(2, (math.Min(ad.End, limit)-ad.Start)/2)
+		start = ad.Start + min(2, (min(ad.End, limit)-ad.Start)/2)
 	}
-	cue := skipCue{uint64(math.Floor(start * 1000)), uint64(math.Floor(ad.End * 1000))}
-	return cue, cue.end > cue.at && cue.at >= (index-1)*360000 && cue.at < index*360000
+	cue := skipCue{uint64(start * 1000), uint64(ad.End * 1000)}
+	// Rounding can collapse an interval or move its cue into the next segment.
+	return cue, cue.end > cue.at && cue.at < index*360000
 }
 
 // A decoded response is immutable until cue selection. Network reads finish

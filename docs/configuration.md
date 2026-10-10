@@ -22,7 +22,7 @@ A relative `cache_file` is resolved against `DAE_LOCATION_CACHE`. The file is re
 
 After existing subtitles are obtained or ASR transcription succeeds, the timestamped text, video title, duration and source information enter a separate **in-memory input cache** before the LLM call. After the LLM returns 429, 5xx or times out, the plugin still waits for a new request according to `retry_after`; if the input cache is valid at retry time, it is reused directly, without querying Bilibili video/subtitle/audio information again, downloading audio or calling ASR. The shared cloud cache is still queried before local recognition, and a hit needs no LLM call either.
 
-The input cache follows `cache_ttl` (default 24 hours) and `cache_entries` (default 512), with an additional 16 MiB total limit on encoded data and a 256 KiB per-entry limit; when capacity runs out, the least recently used entries are evicted. Access does not extend the original TTL, and expired entries are cleaned up on access or write. The cache is isolated by video, client, Cookie and recognition/transcription configuration; failed or incomplete transcriptions are not cached. Old input is also discarded when new playback information shows a significantly changed duration.
+The input cache follows `cache_ttl` (default 24 hours) and `cache_entries` (default 512), with an additional 16 MiB total limit on input storage and a 256 KiB per-entry limit; when capacity runs out, the least recently used entries are evicted. Access does not extend the original TTL, and expired entries are cleaned up on access or write. The cache is isolated by video, client, Cookie and recognition/transcription configuration; failed or incomplete transcriptions are not cached. Old input is also discarded when new playback information shows a significantly changed duration.
 
 This text is kept only in the current plugin instance's memory and is not written to `cache_file`, Cookie storage or the cloud; it is cleared when the worker stops or the instance closes, and is not restored by a new instance or after a process restart. There is no new configuration switch. On a cache hit, logs show `using cached transcript`, and JSON status provides `transcript_cached: true` and `metadata_source: transcript_cache`, without subtitle text. The disk cache for final ad intervals is still configured independently as described above.
 
@@ -181,8 +181,6 @@ With `wait_timeout: 0s`, the first danmaku does not wait for the cloud query eit
 In `status`, `success/cloud` indicates a cloud result, and ad intervals are shown as usual; `--json` also includes `source`, `model`,
 `cloud_write` (`pending/saved/failed/canceled`) and `cloud_error`. `Cloud:` separately shows counts of hits, misses, query failures, pending writebacks, saved writebacks and writeback failures.
 When disabled, it explicitly shows `Cloud: disabled (local recognition only)` and no cloud queries are made.
-Older versions disable queries by default, and their CLI omits the `Cloud:` line entirely when disabled. After updating the binary and restarting the daemon, queries are enabled by default;
-if an existing configuration explicitly sets `cloud_cache: false`, remove that line or change it to `true` to use the default behavior.
 The first enablement switches the local cache context; replaying a video starts a query, without deleting the whole cache.
 Cloud read/write failures are not mixed into the failure/retry counts of successful recognition tasks. All these counts reset when the instance reloads.
 
@@ -199,7 +197,6 @@ Known MD5 values match exactly; unknown versions follow the upstream approach an
 An unknown MD5 does not mean model recognition failed; it means there is no exact version mapping and the fallback resource has been written into the response, but its compatibility with the current client has not been verified.
 Logs use `selection=edition_fallback compatibility=unverified` and also show `original_md5`, the target `chronos` and `edition`.
 Each instance keeps the most recent 64 MD5/edition-branch combinations; the first occurrence of a combination is logged at **warn**, repeated rewrites only at **debug**, and counting restarts after a reload.
-For example, `e69d438bd71f425ec90b347b8ee720a5` has no verified exact mapping yet; it still falls back by client edition branch and is not marked as known compatible.
 Already replaced versions are no longer misidentified as unknown versions. Missing or corrupt resource descriptions, duplicate fields, unsupported encodings and error responses are left unchanged.
 
 The client must be able to reach `raw.githubusercontent.com` to download resources; that connection follows existing dae routing.
@@ -240,100 +237,57 @@ Offline tests cover asynchronous recognition, caching, cancellation, credential 
 
 ## Logs and status
 
-`global.log_level: info` is enough to see queueing, start, fetching video info, checking/downloading subtitles, calling the model, completion and airborne injection.
-Messages describe an action or result, and the host provides the `plugin_instance` field to identify the instance; progress uses verbs and does not print internal names such as `video_metadata` directly.
-Logs keep `bvid`, `cid` and the `title` once obtained; `aid` is used instead when the BV cannot be obtained. `attempt` is shown only on retries.
-The start message shows `task_timeout` (the time budget for the whole recognition); progress logs show `elapsed` accumulated since the task started (such as `853ms`, `12.5s`), and completion or failure also shows `step_elapsed` for the last step.
-Success shows the number of ad intervals and `ranges=01:23–01:45,05:10–05:30`; when there are no ads it shows `no ads found`.
-Model call logs use `source=<configured model name>`; completion or failure prefers the model name returned by the API and falls back to the configured value when the API provides no valid name.
-Cloud hits still show `source=cloud model=<recorded model name>`. In JSON status, `source` still denotes the `model`/`cloud` source category and `model` holds the model name; cloud writeback also uses the name recorded for this recognition.
-When the name returned by the API differs from the requested configured name, result logs also show `requested_model`, making it easy to confirm what a model alias actually resolved to. When a cloud cache miss or query failure falls through to local recognition, the `configured_model` used next is logged explicitly.
-Cloud cache writeback logs its start and its completion/failure separately, with its own `write_elapsed` duration that is not mixed with recognition time.
-For example, `plugin_instance=bilijump msg="recognition completed; no ads found" source=provider/model-2026-09 ads=0 elapsed=21.37s` means the model returned an empty ad list; it cannot be taken as proof that the video contains no ads.
-Intervals use the original video timeline; fractional values show at most milliseconds, and times over one hour use `H:MM:SS`.
-A normal no-subtitle skip has no `error` or `ads=0`; Cookie problems state directly that credentials need to be supplied or updated next.
-Error logs show the failing `service` and the original status code or error description, and provide a `hint` for authentication failures, rate limiting, rejected requests, connection failures and similar errors.
-The JSON `reason` directly distinguishes `verification_required` (the API requires verification), `request_rejected` (the request was rejected), `subtitle_auth` (subtitle URL authentication failed) and `model_auth` (model authentication failed); diagnostics do not rely on matching error message text.
-For example, HTTP 412 while fetching video info means the failure occurred in the Bilibili API request stage; the rejection reason is not guessed from it, nor is it recorded as a model call failure.
-Retryable errors show both `retry_after` and `retry_at`; after expiry the plugin still waits for a new matching request and does not retry automatically.
-Internal `event`, `stage` and `state` are no longer printed one by one; detailed task status is still available through `status --json`.
-
-For example, progress and result for one video (log prefix and title omitted):
-
-```text
-plugin_instance=bilijump msg="fetching video info" bvid=BV1ni8s6SEkv cid=41178828342
-plugin_instance=bilijump msg="checking subtitle availability" bvid=BV1ni8s6SEkv cid=41178828342
-plugin_instance=bilijump msg="no subtitles available; recognition skipped" bvid=BV1ni8s6SEkv cid=41178828342 elapsed=853ms
-```
-
-Even if the video info request fails, the BV can still be derived from a valid AID; logs do not output Cookies, API keys, subtitle text or URLs with parameters.
-
-With ASR enabled, missing or unavailable subtitles first try the audio fallback above; the no-subtitle and Cookie states below mean the task ultimately did not complete recognition.
-
-- `no_subtitle`: when login/subtitle access conditions are clear and the subtitle list is empty, or a valid subtitle track has no text, a normal skip is logged at **info**. The model is not called, and nothing counts as a failure or retry.
-- `missing_cookie`: no usable `SESSDATA`, so it cannot be determined whether subtitles are hidden by login conditions; a **warn** suggests configuring `cookie_env` or capturing a login Cookie. Device Cookies such as buvid alone do not count as a provided login Cookie.
-- `invalid_cookie`: `SESSDATA` was provided but the API still explicitly requires login; a **warn** suggests updating credentials.
-- An empty response without login/access evidence is not inferred as no subtitles; specific errors such as `subtitle_unavailable` are kept. When the full video identity (AID/CID) and access evidence are present, the API may omit the entire `subtitle` object as documented, which is recorded as `no_subtitle`; an incomplete `subtitle: {}` is still treated as an invalid response.
-- HTTP 412, 429, 5xx, connection errors and timeouts count as failures and enter `retry_wait`; logs give the actual error, `retry_after` and a note that a new request can retry after the backoff ends. 412 does not mean no subtitles or a missing Cookie.
-- Other errors, such as model authentication failures and invalid responses, are `failed`. Logs do not output Cookies, API keys, subtitle text or URLs with parameters.
-
 ```sh
 dae plugins status                             # Summary of all plugins
-dae plugins status --json                       # Full report
-dae plugins bilijump status                     # BV/CID, subtitle source, transcription model, state and ad intervals
-dae plugins bilijump status --instance personal  # Filter by configured instance ID
-dae plugins bilijump status --json               # Full task details; segments keep raw seconds
+dae plugins bilijump status                     # Tasks, subtitle sources and ad intervals
+dae plugins bilijump status --instance personal  # Filter by instance ID
+dae plugins bilijump status --json               # Full task details
 ```
 
-The top of status shows the ad recognition model and the time budget for the whole task, and `ASR:` shows the transcription service, model and its use as a fallback when no subtitles are available; it shows `disabled` when transcription is not configured. The table is aligned by display width, titles longer than 48 columns are truncated, and multiple ad intervals are shown on separate lines in the same cell.
-The same BV/CID appears as one row in the table, and different CIDs (parts) are shown separately. When client addresses (including IPv4/IPv6) or Cookies differ,
-recognition and caching still use separate request contexts, so a logged-out result does not suppress recognition after login. When multiple contexts exist, a `CONTEXTS` column is added,
-and `Request contexts:` lists the state, elapsed time, subtitle source, transcription model and input cache hits of each of the video's contexts on one line.
-The table prefers a running task, then a queued task, otherwise the most recent attempt; among tasks of the same kind, the most recently queued one is chosen.
-The row's state, subtitle source, model, cache hit, ad intervals and elapsed time all belong to the same selected task; a missing title can be filled in from other contexts of the same video.
-`Active:` and `Errors:` keep the running and error details of each context; numbers such as `[context 1/2]` follow the order in the current report and may change after a refresh.
-For example, when the same video gets `no_subtitle` and `awaiting request` in different contexts, both results are kept; this does not mean that all clients have no subtitles or all encountered failures.
-`Current` at the top still counts actual task entries, so it may differ from the number of merged table rows.
-`MODEL` shows the model name being requested or actually returned; a `success/cloud` row shows the model name from the cloud cache record, which does not mean this machine called it.
-`MODEL` as `-` means there is no model information for this attempt, for example because the model has not been called yet or a disk cache that stores only intervals was used. Model names longer than 32 columns are truncated; active/error details and JSON keep the full name.
-`SUBTITLES` shows the subtitle source currently being fetched or already used: `bilibili` is existing Bilibili subtitles, `openai` / `cloudflare` is audio transcription, with the transcription model on the next line. `memory cache` means this attempt reused cached subtitle input without downloading or transcribing again. It shows `not needed` when the cloud cache returns ad intervals directly, and `-` when subtitle processing has not started or the source is unknown; disk results do not infer the subtitle source from the current configuration. Transcription model names longer than 32 columns are elided; active/error details, multi-context details and JSON keep the full name.
-`ADS` as `none` means success with no ads, and `-` means there is no successful result yet. The running stage is shown directly in the `STATE` column of the same row:
-`fetching video info`, `checking subtitles`, `downloading subtitles`, `fetching audio info`, `downloading audio`, `transcribing audio`,
-`using cached transcript`, `calling model` or `checking cloud cache`; retries show the attempt number such as `(#2)`.
-`ELAPSED` is the elapsed time of the whole task; the `Active:` section additionally shows the current step, that step's elapsed time, the total elapsed time, the subtitle source and the full transcription and ad recognition model names.
+The command queries the daemon through the local `/var/run/dae.sock`; it does not need `api_port` and does not start recognition tasks. `global.log_level: info` shows queueing, each processing stage, recognition results and danmaku injection. Logs and status include BV/CID, title, model and ad intervals, but not client IPs, Cookies, API keys, subtitle text or signed URLs.
 
-`Danmaku:` shows, per video/request context, the returned segment numbers and the boundary up to which segments have returned contiguously from the first one; when there are gaps, it also lists the furthest observed boundary. For example, when only segments 1 and 3 have been observed, the contiguous boundary is `06:00` and the furthest boundary is `18:00`; the second segment is not assumed to have returned. This section explicitly marks client playback and caching as unknown, and shows for each ad the next catch-up opportunity or a notice that it cannot be updated. `cue returned` only means a response already contains the action; `best-effort cue returned` means the action starts only from a later segment and no corresponding action was observed for the earlier part of the ad. The same ad with the same catch-up state is not warned about again on every request; a new catch-up boundary or a cannot-update state updates the notice and does not count as a model recognition failure. Videos that hit the disk cache also show segment details after a new danmaku request, while the unsaved model and recognition time remain `-`.
+The top of the status shows the configured ad recognition model, the total task time limit and the `ASR:` transcription service/model; it shows `disabled` when transcription is not enabled. The configuration summary only indicates available capabilities; task stages and sources describe the processing path actually taken.
 
-JSON `tasks[].danmaku` (also in `contexts[]` with multiple contexts) provides `returned_segments`, `closed_segments`, `contiguous_through`, `furthest_through`, `last_response_at` and per-ad suggestions in `ads`; boundaries and `cue_at` are in seconds. Suggestion states are `awaiting_segment`, `late_partial`, `late_unrecoverable`, `cue_returned` or `continuation_returned`. Injection logs add `continuation_cues`, counting the actions added at segment starts in this response, which still does not represent the actual number of skips.
+| Column | Meaning |
+| --- | --- |
+| `STATE` | Current stage or result; `success/cloud` means a shared cache hit, `(#2)` means the second attempt |
+| `SUBTITLES` | `bilibili` is existing subtitles; `openai` / `cloudflare` is audio transcription, with the transcription model on the next line; `memory cache` means reused input; a direct cloud cache hit shows `not needed`, an unknown source shows `-` |
+| `MODEL` | Ad recognition model being requested or actually returned; a cloud hit shows the model in the record; `-` when unknown |
+| `ADS` | Ad intervals on the original video timeline; `none` means success with no ads, `-` means no successful result yet |
+| `ELAPSED` | Elapsed time of the whole task; `Active:` also lists the current step and its elapsed time |
+| `CONTEXTS` | Number of client/Cookie contexts when the same video has several |
 
-`retry cooldown` means the cooldown is still running, and `awaiting request` means the cooldown has ended and a new matching request is awaited.
-Error details are separated from the table by a blank line and shown in a separate `Errors:` section: the video BV/CID on its own line, and the next line describing the failed action and reason;
-videos are separated by blank lines, without leading indentation. No-subtitle results show the state only once without an extra error description; failures and Cookie problems keep detailed reasons.
-Error details show the relevant model, or explicitly show `Model: not called` when the failure happened before the ad recognition model call. `Subtitles:` shows the task's subtitle source, transcription model and input cache hit status, followed by checks to perform and retry conditions. Cloud cache writeback failures are described separately, and successful local recognition results remain usable.
-`--json` keeps the full title, AID, stage, attempt count, reason and `segments: [{"start_time": 83, "end_time": 105}]` (in seconds), and provides `requested_model`, `stage_started_at`, `stage_elapsed_ms`, `configured_model` and `task_timeout_ms`.
+Subtitle source, model, intervals and elapsed time all belong to the same attempt. The table is merged by BV/CID, showing running tasks first, then queued tasks, and otherwise the most recent attempt; a missing title can be filled in from other contexts. `Request contexts:`, `Active:` and `Errors:` keep the state and diagnostics of other contexts. Context numbers are valid only within the current report. Titles and models are truncated to 48 and 32 columns respectively in the table; details and JSON keep the full values.
 
-The top-level JSON `transcription` provides `enabled`, `provider` and `model`; `tasks[]` and multi-context `contexts[]` provide `transcript_source` (`bilibili` / `openai` / `cloudflare`), `transcription_model` and, on a hit, `transcript_cached: true`. The configuration summary indicates whether transcription is available, and task fields indicate the processing path actually chosen for that attempt; whether a transcription request has already been sent must be judged together with `stage`, not inferred from the configuration summary or from the model name during the download stage.
+`Danmaku:` shows returned segments, the boundary returned contiguously from the first segment, the furthest observed boundary and each ad's delivery/catch-up status. `cue returned` and `best-effort cue returned` only prove that the action was written into a response; they cannot confirm client caching, playback position or skipping. For details, see [danmaku loading](#how-danmaku-loads-when-the-model-is-slow).
 
-The command queries the running daemon through the local `/var/run/dae.sock`; it does not need `api_port` and does not start recognition tasks.
-Status includes all videos with queued/running tasks and up to 20 recently completed videos, merging the same BV/CID before applying the display limit;
-full task snapshots of multiple contexts are kept in JSON `tasks[].contexts[]`, where the first entry corresponds to the task selected for the table and only the title may be filled in for the table.
-A single context does not repeat `contexts`. BV/CID/title appear in local logs and status,
-while client IPs, Cookies, keys and subtitle URLs never enter the report. The recognition result `cache_file` stores only hashed keys, ad intervals and expiry times; login state is stored separately in the instance-specific `cookies.json` described above.
+| Final state | Meaning and handling |
+| --- | --- |
+| `no_subtitle` | Access conditions are clear but no usable subtitles exist; a normal skip that does not count as a failure |
+| `missing_cookie` / `invalid_cookie` | Login credentials are missing or the server requires logging in again; provide or update the Cookie as prompted |
+| `retry_wait` | Retryable failures such as HTTP 412/429, 5xx and connection errors; after the cooldown, a new matching request is still required, with no automatic retry |
+| `failed` | Other failures such as authentication failures and invalid model results; `Errors:` shows the failed stage, reason and advice |
 
-`queued`, `running`, `cached`, `retry_wait`, `failed`, `no_subtitle`, `missing_cookie`,
-and `invalid_cookie` are counts of current in-memory entries. `cached` includes empty ad lists successfully returned by the model.
-`totals` accumulate from instance start and reset after a reload: `started` is the number of actual starts, `succeeded` the number of successes,
-`failed` the number of failed attempts, `retries` increases only when a subsequent retry after a failure actually starts, and `injected` is the number of airborne actions written into responses;
-no-subtitle results and the two kinds of Cookie problems are counted separately and not mixed into `failed`/`retries`.
-The text summary shows cumulative failures as `failed_attempts` and written actions as `cues_added`, to distinguish them from the current number of `failed` entries and from the number of actual client skips. Attempts that enter `retry_wait` after a failure still count as cumulative failures, so a current `failed=0` and cumulative failures above 0 can hold at the same time.
+When ASR is enabled, unavailable subtitles first trigger an audio fallback attempt; the table above shows the final result. An empty response without access evidence is not inferred as no subtitles. `retry cooldown` means cooling down, and `awaiting request` means waiting for a new request. Cloud writeback failures are reported separately, and successful local results remain usable.
 
-The plugin has no timed retry loop: after `retry_wait` expires, it still waits for the next matching request before retrying, so "waiting to retry" does not mean
-"retrying". Other finished results suppress duplicate tasks within `cache_ttl`; new credentials create a separate context, and a newly observed
-usable subtitle URL can immediately resume a task whose subtitle discovery failed. After cache capacity limits or eviction, in-memory entries and task history disappear.
+JSON keeps raw seconds, not truncated to the text display precision. Main fields:
 
-Check `started`/the current stage first, then `succeeded` and `injected`: only when recognition succeeds with ads found and the client subsequently
-requests the corresponding segment can airborne actions appear. With `wait_timeout: 0s`, danmaku already returned still cannot be updated.
+| Scope | Fields |
+| --- | --- |
+| Instance | `configured_model`, `task_timeout_ms`, `transcription: {enabled, provider, model}`, plus `cloud_cache`, `bilibili_api` and `cookies` statistics |
+| `tasks[]` | Video identifiers, title, `state`, `stage`, `reason`, `attempt`, time fields, `source` (`model/cloud`), `model`, `requested_model`, `segments` |
+| Subtitle input | `transcript_source`, `transcription_model`, `transcript_cached: true` on a hit; `metadata_source` is `playback/web_api/transcript_cache` |
+| Danmaku delivery | `danmaku.returned_segments`, `closed_segments`, `contiguous_through`, `furthest_through`, `last_response_at`, `ads`; suggestion states are `awaiting_segment/late_partial/late_unrecoverable/cue_returned/continuation_returned` |
+| Multiple contexts | `tasks[].contexts[]` keeps full snapshots of each task; the first entry corresponds to the task selected for the table, and a single context does not repeat it |
 
-The implementation entry point is [`setup.go`](../setup.go), commands are in [`command.go`](../command.go), and build steps are in the [README](../README.md).
+The report includes all queued/running videos and up to 20 recently completed videos. `Current` counts actual task entries and can exceed the number of merged table rows; `cached` includes tasks that successfully returned an empty ad list. Disk results store only the hash key, intervals and expiry time, so the source, model and recognition time cannot be restored; delivery status can still be shown after a new danmaku request arrives.
 
-See the [API review notes](api-review.md) for interface fields, version limits and pending improvements.
+`totals` accumulate from instance start and reset after a reload. `started/succeeded/failed/retries` count attempts actually started, succeeded and failed, and failure retries already started, respectively; missing subtitles and the two kinds of Cookie problems are counted separately. Text output uses `failed_attempts` to distinguish them from the number of current failed entries, and `cues_added` for JSON `injected`, which is not a skip count. Requests omitted during the API cooldown do not count as new failed attempts.
+
+In logs, `elapsed` is the task's elapsed time and `step_elapsed` is the last step's elapsed time; cloud writeback uses `write_elapsed` separately. Local model logs use `source=<model name>`, and cloud hits use `source=cloud model=<model name in the record>`; `requested_model` is added when the name returned by the API differs from the requested name. Diagnostics provide the service, status code, `hint` and retry time, and do not guess the rejection reason from HTTP 412.
+
+## Protocol references
+
+Fields follow a pinned version of the [Bilibili API archive](https://github.com/pskdje/bilibili-API-collect/tree/271b123a083698bf576101c21f534b3418768a43): [danmaku](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/community/service/dm/v1/dm.proto), [web player](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/docs/video/player.md), [playback info](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/app/playurl/v1/playurl.proto), [new playback info](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/app/playerunite/v1/playerunite.proto), [View](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/app/view/v1/view.proto).
+
+The archive is not guaranteed to cover the current client: video IDs are still read as 64-bit, and the airborne action extension fields follow the Surge script above. Title/part observation currently covers the old `View`, while the new `PlayViewUnite` provides the duration. The Chronos unknown-version fallback still needs client verification; for resource addresses and version mapping, see [automatic skipping](#automatic-skipping).

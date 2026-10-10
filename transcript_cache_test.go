@@ -152,16 +152,16 @@ func TestLLMRetryReusesTranscriptWithoutPrerequisiteRequests(t *testing.T) {
 func TestTranscriptCacheExpiryAndLRUEviction(t *testing.T) {
 	var cache transcriptCache
 	now := time.Now()
-	cache.put("a", []byte("a"), now, time.Hour, 2)
-	cache.put("b", []byte("b"), now.Add(time.Second), time.Hour, 2)
-	if string(cache.get("a", now.Add(2*time.Second))) != "a" {
+	cache.put("a", transcriptInput{Title: "a"}, now, time.Hour, 2)
+	cache.put("b", transcriptInput{Title: "b"}, now.Add(time.Second), time.Hour, 2)
+	if input, ok := cache.get("a", now.Add(2*time.Second)); !ok || input.Title != "a" {
 		t.Fatal("missing cached transcript")
 	}
-	cache.put("c", []byte("c"), now.Add(3*time.Second), time.Hour, 2)
-	if cache.get("b", now.Add(4*time.Second)) != nil || len(cache.entries) != 2 {
+	cache.put("c", transcriptInput{Title: "c"}, now.Add(3*time.Second), time.Hour, 2)
+	if _, ok := cache.get("b", now.Add(4*time.Second)); ok || len(cache.entries) != 2 {
 		t.Fatal("cache did not evict the least recently used transcript")
 	}
-	if cache.get("a", now.Add(time.Hour)) != nil || len(cache.entries) != 1 {
+	if _, ok := cache.get("a", now.Add(time.Hour)); ok || len(cache.entries) != 1 {
 		t.Fatal("cache hits extended TTL or expired entries were retained")
 	}
 	cache.get("missing", now.Add(2*time.Hour))
@@ -174,17 +174,18 @@ func TestTranscriptCacheBoundsRetainedBytes(t *testing.T) {
 	var cache transcriptCache
 	now := time.Now()
 	for i := range maxTranscriptCacheBytes/maxTranscript + 1 {
-		data := make([]byte, maxTranscript)
+		data := transcriptInput{Subtitles: []subtitle{{0, 1, ""}}}
+		data.Subtitles[0].Content = strings.Repeat("a", maxTranscript-data.size())
 		cache.put(strconv.Itoa(i), data, now.Add(time.Duration(i)*time.Second), time.Hour, 512)
 		if cache.bytes > maxTranscriptCacheBytes {
 			t.Fatal("transcript cache exceeded its byte budget")
 		}
 	}
-	if cache.entries["0"].data != nil || cache.bytes != maxTranscriptCacheBytes {
+	if _, ok := cache.entries["0"]; ok || cache.bytes != maxTranscriptCacheBytes {
 		t.Fatal("byte pressure did not evict the oldest entry")
 	}
-	cache.put("oversize", make([]byte, maxTranscript+1), now, time.Hour, 512)
-	if cache.entries["oversize"].data != nil {
+	cache.put("oversize", transcriptInput{Title: strings.Repeat("a", maxTranscript)}, now, time.Hour, 512)
+	if _, ok := cache.entries["oversize"]; ok {
 		t.Fatal("oversized transcript was cached")
 	}
 }
@@ -215,11 +216,6 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 		if _, hit := p.cachedTranscript(&job{key: other, entry: &entry{}}); hit {
 			t.Fatal("transcript cache crossed credential or video boundaries")
 		}
-	}
-	other := bilijump{conf: p.conf}
-	other.conf.ASRModel = "other-model"
-	if _, hit := p.cachedTranscript(&job{key: other.taskKey("client", "SESSDATA=fixture", v), entry: &entry{}}); hit {
-		t.Fatal("transcript cache crossed ASR configuration boundaries")
 	}
 	p.saveCache()
 	raw, err := os.ReadFile(c.CacheFile)

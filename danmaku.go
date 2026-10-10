@@ -2,11 +2,8 @@
 package bilijump
 
 import (
-	"fmt"
 	"math"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -199,59 +196,4 @@ func cloneDanmaku(status *danmakuStatus) *danmakuStatus {
 	copy.ClosedSegments = slices.Clone(status.ClosedSegments)
 	copy.Ads = slices.Clone(status.Ads)
 	return &copy
-}
-
-func segmentNumbers(indices []uint64) string {
-	var parts []string
-	for i := 0; i < len(indices); i++ {
-		first, last := indices[i], indices[i]
-		for i+1 < len(indices) && indices[i+1] == last+1 {
-			i++
-			last = indices[i]
-		}
-		part := strconv.FormatUint(first, 10)
-		if last != first {
-			part += "–" + strconv.FormatUint(last, 10)
-		}
-		parts = append(parts, part)
-	}
-	return strings.Join(parts, ",")
-}
-
-func renderDanmaku(tasks []taskReport) string {
-	var lines []string
-	for _, task := range taskViews(tasks) {
-		dm := task.Danmaku
-		if dm == nil {
-			continue
-		}
-		line := fmt.Sprintf("%s: returned segments=%s; contiguous through %s", task.identity, segmentNumbers(dm.ReturnedSegments), videoTimestamp(dm.ContiguousThrough))
-		if dm.FurthestThrough > dm.ContiguousThrough {
-			line += "; furthest boundary " + videoTimestamp(dm.FurthestThrough)
-		}
-		if len(dm.ClosedSegments) > 0 {
-			line += "; closed=" + segmentNumbers(dm.ClosedSegments)
-		}
-		lines = append(lines, line)
-		for _, advice := range dm.Ads {
-			var message string
-			switch advice.State {
-			case "cue_returned":
-				message = "cue returned at " + videoTimestamp(advice.CueAt) + "; client execution unconfirmed"
-			case "continuation_returned":
-				message = "best-effort cue returned at " + videoTimestamp(advice.CueAt) + "; earlier ad portion has no observed cue; client execution unconfirmed"
-			case "awaiting_segment":
-				message = fmt.Sprintf("waiting for segment %d; cue planned at %s", advice.Segment, videoTimestamp(advice.CueAt))
-			case "late_partial":
-				message = fmt.Sprintf("start segment already returned without a cue; best effort at %s if segment %d is requested", videoTimestamp(advice.CueAt), advice.Segment)
-			case "late_unrecoverable":
-				message = "all overlapping segments already returned without a cue; seek manually or request fresh danmaku"
-			}
-			lines = append(lines, fmt.Sprintf("%s: ad %s–%s: %s", task.identity, videoTimestamp(advice.Ad.Start), videoTimestamp(advice.Ad.End), message))
-		}
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return "Observed responses only; client playback/cache and jump execution are unknown.\n" + strings.Join(lines, "\n")
 }

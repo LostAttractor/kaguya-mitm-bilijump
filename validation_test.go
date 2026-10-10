@@ -83,7 +83,12 @@ func TestUnsupportedResponsesRemainByteIdentical(t *testing.T) {
 
 func TestMalformedRequestsDoNotCreateWork(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
-	for _, raw := range [][]byte{{0, 0, 0}, frame([]byte{0xff}, false), frame(appendNumber(nil, 2, 200), false), bytes.Repeat([]byte{1}, (64<<10)+100)} {
+	malformed := [][]byte{{0, 0, 0}, frame([]byte{0xff}, false), frame(appendNumber(nil, 2, 200), false), bytes.Repeat([]byte{1}, (64<<10)+100)}
+	for _, index := range []uint64{0, 241} {
+		payload := appendNumber(appendNumber(appendNumber(appendNumber(nil, 1, 100), 2, 200), 3, 1), 4, index)
+		malformed = append(malformed, frame(payload, false))
+	}
+	for _, raw := range malformed {
 		r := dmRequest(context.Background(), 200, 1)
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		r.Header.Del("Grpc-Encoding")

@@ -8,11 +8,6 @@ import (
 	"net/http"
 )
 
-const maxBody = 4 << 20
-const maxTranscript = 256 << 10
-const maxSegments = 128
-const maxVideoSeconds = 24 * 60 * 60
-
 func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job) ([]segment, error) {
 	if input, ok := p.cachedTranscript(task); ok {
 		p.stage(task, "transcript_cache")

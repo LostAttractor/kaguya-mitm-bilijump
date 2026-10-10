@@ -88,11 +88,3 @@ func (p *bilijump) fetchBiliJSON(ctx context.Context, client *http.Client, stage
 	}
 	return result
 }
-
-func renderBiliAPI(s biliAPIStatus) string {
-	line := fmt.Sprintf("Bilibili API: requests=%d playback_metadata_reused=%d rejected=%d suppressed=%d", s.Requests, s.MetadataReused, s.Rejected, s.Suppressed)
-	if time.Now().Before(s.CooldownUntil) {
-		line += fmt.Sprintf("; cooldown until %s (%s)", s.CooldownUntil.Format(time.RFC3339), safeTitle(s.LastRejection))
-	}
-	return line
-}

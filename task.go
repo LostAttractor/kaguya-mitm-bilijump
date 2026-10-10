@@ -3,7 +3,11 @@
 package bilijump
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -91,4 +95,17 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []segment, err error, canc
 		}
 	}
 	return state.taskStatus
+}
+
+func (p *bilijump) taskKey(source, cookie string, v video) string {
+	// Include the prompt/provider/model and credential context. Negative
+	// results from anonymous viewing must not suppress a newly logged-in job.
+	id := v.BVID
+	if v.Aid != 0 {
+		id = strconv.FormatUint(v.Aid, 10)
+	}
+	identity := strings.Join([]string{recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, id, strconv.FormatUint(v.CID, 10)}, "\x00")
+	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + p.conf.asrNamespace() + identity))
+	key := hex.EncodeToString(hash[:])
+	return key
 }

@@ -16,6 +16,8 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
+const maxBody = 4 << 20
+
 func ungzip(raw []byte) ([]byte, error) {
 	r, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
@@ -168,4 +170,71 @@ func grpcSuccess(response *http.Response) bool {
 		}
 	}
 	return true
+}
+
+func metadataField(raw []byte, number protowire.Number, expected protowire.Type) ([]byte, bool, bool) {
+	var value []byte
+	found, valid := false, true
+	parsed := fields(raw, func(n protowire.Number, kind protowire.Type, b []byte) {
+		if n != number {
+			return
+		}
+		if found || kind != expected {
+			valid = false
+		}
+		found, value = true, b
+	})
+	return value, found, parsed && valid
+}
+
+func optionalMetadataNumber(raw []byte, number protowire.Number) (uint64, bool, bool) {
+	value, found, valid := metadataField(raw, number, protowire.VarintType)
+	if !valid || !found {
+		return 0, found, valid
+	}
+	n, used := protowire.ConsumeVarint(value)
+	return n, true, used >= 0
+}
+
+func metadataNumber(raw []byte, number protowire.Number) (uint64, bool) {
+	n, found, valid := optionalMetadataNumber(raw, number)
+	return n, found && valid
+}
+
+func metadataBytes(raw []byte, number protowire.Number) ([]byte, bool) {
+	value, found, valid := metadataField(raw, number, protowire.BytesType)
+	if !valid || !found {
+		return nil, false
+	}
+	value, used := protowire.ConsumeBytes(value)
+	return value, used >= 0
+}
+
+// Replacements contain complete encoded fields; nil removes a field. Preserve
+// every other field byte-for-byte, including its original tag encoding. Reject
+// duplicate or wrongly typed target fields rather than misreading message merges.
+func replaceBytesFields(raw []byte, replacements map[protowire.Number][]byte) ([]byte, bool) {
+	out := make([]byte, 0, len(raw))
+	seen := make(map[protowire.Number]bool)
+	for len(raw) > 0 {
+		num, kind, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return nil, false
+		}
+		size := protowire.ConsumeFieldValue(num, kind, raw[n:])
+		if size < 0 {
+			return nil, false
+		}
+		if replacement, ok := replacements[num]; ok {
+			if kind != protowire.BytesType || seen[num] {
+				return nil, false
+			}
+			seen[num] = true
+			out = append(out, replacement...)
+		} else {
+			out = append(out, raw[:n+size]...)
+		}
+		raw = raw[n+size:]
+	}
+	return out, true
 }

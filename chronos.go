@@ -105,7 +105,7 @@ func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
 	updated, ok := replaceBytesFields(payload, map[protowire.Number][]byte{
 		2: protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), updatedChronos),
 	})
-	if !ok || bytes.Equal(updated, payload) || len(updated)+5 > maxBody {
+	if !ok || bytes.Equal(updated, payload) {
 		return
 	}
 	if !writeGRPCResponse(response, p.budget, updated) {
@@ -124,33 +124,4 @@ func (p *bilijump) rewriteChronos(response *http.Response, userAgent string) {
 			entry.WithField("selection", "version_map").Info("Chronos resource updated for automatic skipping")
 		}
 	}
-}
-
-// Replacements contain complete encoded fields; nil removes a field. Preserve
-// every other field byte-for-byte, including its original tag encoding. Reject
-// duplicate or wrongly typed target fields rather than misreading message merges.
-func replaceBytesFields(raw []byte, replacements map[protowire.Number][]byte) ([]byte, bool) {
-	out := make([]byte, 0, len(raw))
-	seen := make(map[protowire.Number]bool)
-	for len(raw) > 0 {
-		num, kind, n := protowire.ConsumeTag(raw)
-		if n < 0 {
-			return nil, false
-		}
-		size := protowire.ConsumeFieldValue(num, kind, raw[n:])
-		if size < 0 {
-			return nil, false
-		}
-		if replacement, ok := replacements[num]; ok {
-			if kind != protowire.BytesType || seen[num] {
-				return nil, false
-			}
-			seen[num] = true
-			out = append(out, replacement...)
-		} else {
-			out = append(out, raw[:n+size]...)
-		}
-		raw = raw[n+size:]
-	}
-	return out, true
 }

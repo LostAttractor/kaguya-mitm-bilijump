@@ -3,7 +3,6 @@
 package bilijump
 
 import (
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -171,10 +170,4 @@ func (c *cookieCache) expireLocked(now time.Time) {
 			c.revision++
 		}
 	}
-}
-
-func renderCookies(s cookieStatus) string {
-	return fmt.Sprintf("Cookies: capture=%t configured_session=%t cached_sessions=%d; selected request=%d cache=%d configured=%d missing=%d; expired=%d invalidated=%d; persistence=%t restored=%d pending=%t errors=%d",
-		s.CaptureEnabled, s.ConfiguredSession, s.CachedSessions, s.FromRequest, s.FromCache, s.FromConfig, s.Missing, s.Expired, s.Invalidated,
-		s.PersistenceEnabled, s.RestoredSessions, s.PersistencePending, s.PersistenceErrors)
 }

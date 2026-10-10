@@ -5,9 +5,11 @@
 package bilijump
 
 import (
+	"cmp"
 	"errors"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,4 +129,71 @@ func (c *config) validate() error {
 func validAPIEndpoint(endpoint string) bool {
 	u, err := url.Parse(endpoint)
 	return err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Fragment == ""
+}
+
+const cloudflareWhisper = "@cf/openai/whisper"
+const cloudflareWhisperTurbo = "@cf/openai/whisper-large-v3-turbo"
+
+func (c *config) validateASR() error {
+	switch c.ASRProvider {
+	case "":
+		if c.ASRAPIURL != "" || c.ASRAPIKey != "" || c.ASRModel != "" {
+			return errors.New("asr_provider is required when configuring transcription")
+		}
+		return nil
+	case "openai":
+		c.ASRAPIURL = cmp.Or(c.ASRAPIURL, "https://api.openai.com/v1/audio/transcriptions")
+		c.ASRModel = cmp.Or(c.ASRModel, "whisper-1")
+	case "cloudflare":
+		c.ASRModel = cmp.Or(c.ASRModel, cloudflareWhisperTurbo)
+		if c.ASRModel != cloudflareWhisper && c.ASRModel != cloudflareWhisperTurbo {
+			return errors.New("cloudflare asr_model must be @cf/openai/whisper or @cf/openai/whisper-large-v3-turbo")
+		}
+		if c.ASRAPIKey == "" {
+			return errors.New("cloudflare transcription requires asr_api_key or asr_api_key_env")
+		}
+		u, err := url.Parse(c.ASRAPIURL)
+		if err != nil || u.RawQuery != "" || !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/ai/run") {
+			return errors.New("cloudflare asr_api_url must end in /ai/run without a query")
+		}
+	default:
+		return errors.New("asr_provider must be openai or cloudflare, or omitted to disable transcription")
+	}
+	if c.APIURL == "" || c.Model == "" {
+		return errors.New("transcription requires api_url and model for advertisement recognition")
+	}
+	if !validAPIEndpoint(c.ASRAPIURL) {
+		return errors.New("asr_api_url must be an HTTP(S) transcription endpoint")
+	}
+	if strings.TrimSpace(c.ASRModel) == "" || len(c.ASRModel) > 256 || strings.ContainsAny(c.ASRModel, "\r\n") {
+		return errors.New("asr_model must be nonempty and at most 256 bytes")
+	}
+	if c.ASRMaxAudioBytes < 1 || c.ASRMaxAudioBytes > 25<<20 {
+		return errors.New("asr_max_audio_bytes must be between 1 and 26214400")
+	}
+	return nil
+}
+
+func (c config) asrNamespace() string {
+	if c.ASRProvider == "" {
+		return ""
+	}
+	return strings.Join([]string{"asr-v1", c.ASRProvider, c.ASRAPIURL, c.ASRAPIKey, c.ASRModel, strconv.Itoa(c.ASRMaxAudioBytes), ""}, "\x00")
+}
+
+// Public shared-cache client configuration distributed with the browser extension:
+// https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/BilibiliAiSkip/background.js#L359
+// The default token is used only for the exact upstream endpoint. Custom
+// endpoints receive only explicitly configured credentials.
+const (
+	defaultCloudAPIURL = "https://api.cloudflare.com/client/v4/accounts/34c49ed8e1d2bd41c330fb65de4c5890/d1/database/c1ad567a-2375-49b4-83e2-d1de52a0902f/query"
+	defaultCloudAPIKey = "Dmlpe9TkvsvBCE0N-FkqeRkN5ANCyHTnUSnAtGCH"
+)
+
+func (c config) cloudNamespace() string {
+	if !c.CloudCache {
+		return ""
+	}
+	// A different endpoint/credential must not reuse a previous cache's results.
+	return strings.Join([]string{"cloud-v1", c.CloudAPIURL, c.CloudAPIKey, ""}, "\x00")
 }

@@ -6,9 +6,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
-	"math"
 	"slices"
 	"strings"
+)
+
+const (
+	maxSegments     = 128
+	maxVideoSeconds = 24 * 60 * 60
 )
 
 type segment struct {
@@ -56,7 +60,7 @@ func normalizeSegments(ads []segment, duration float64) ([]segment, error) {
 		return nil, errors.New("expected a bounded ads array")
 	}
 	for _, ad := range ads {
-		if math.IsNaN(ad.Start) || math.IsNaN(ad.End) || math.IsInf(ad.Start, 0) || math.IsInf(ad.End, 0) || ad.Start < 0 || ad.End <= ad.Start || ad.End > duration {
+		if !(ad.Start >= 0 && ad.End > ad.Start && ad.End <= duration) {
 			return nil, errors.New("invalid advertisement interval")
 		}
 	}

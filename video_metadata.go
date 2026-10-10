@@ -40,7 +40,7 @@ type videoMetadataResponse struct {
 func (v *videoMetadataResponse) apiCode() *int      { return v.Code }
 func (v *videoMetadataResponse) apiVoucher() string { return v.Data.Voucher }
 func validDuration(n float64) bool {
-	return n > 0 && n <= maxVideoSeconds && !math.IsNaN(n) && !math.IsInf(n, 0)
+	return n > 0 && n <= maxVideoSeconds
 }
 
 // Observations are bound to the same source, credential context and AID/CID as

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -196,12 +195,4 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 	} else {
 		p.logTask(log.InfoLevel, "recognition result saved to shared cache", snapshot, fields)
 	}
-}
-
-func (c config) cloudNamespace() string {
-	if !c.CloudCache {
-		return ""
-	}
-	// A different endpoint/credential must not reuse a previous cache's results.
-	return strings.Join([]string{"cloud-v1", c.CloudAPIURL, c.CloudAPIKey, ""}, "\x00")
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -71,8 +72,8 @@ func TestContinuationCuesAndBoundaries(t *testing.T) {
 		{"start in next segment", segment{360, 420}, 2, []skipCue{{362000, 420000}}},
 		{"original delay bounded by segment", segment{359, 370}, 1, []skipCue{{359500, 370000}}},
 		{"very short continuation", segment{359, 360.002}, 2, []skipCue{{360000, 360002}}},
-		{"zero index", segment{300, 420}, 0, nil},
-		{"oversize index", segment{300, 420}, 241, nil},
+		{"submillisecond interval", segment{10.0001, 10.0002}, 1, nil},
+		{"rounding into next segment", segment{math.Nextafter(360, 0), 370}, 1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := dmResponse()
@@ -478,4 +479,21 @@ func TestDanmakuBindsCurrentAttemptAfterEnqueue(t *testing.T) {
 	if current.danmaku == nil || old.danmaku != nil {
 		t.Fatal("response attached to the wrong attempt")
 	}
+}
+
+func prepareDanmaku(response *http.Response, cid, index uint64, ads []segment) danmakuResponse {
+	payload, view, ok := readGRPCResponse(response, testBodyMemory)
+	defer view.Close()
+	if !ok {
+		return danmakuResponse{}
+	}
+	message := parseDanmaku(payload, index)
+	if message == nil {
+		return danmakuResponse{}
+	}
+	return message.inject(response, cid, index, ads, testBodyMemory)
+}
+
+func injectResponse(response *http.Response, cid, index uint64, ads []segment) int {
+	return prepareDanmaku(response, cid, index, ads).added
 }

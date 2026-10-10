@@ -3,11 +3,7 @@ package bilijump
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -161,17 +157,4 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 // but must never restart a model call that has already run.
 func subtitleFailure(err error, stage string) bool {
 	return err != nil && (stage == "subtitle_metadata" || stage == "subtitle_download")
-}
-
-func (p *bilijump) taskKey(source, cookie string, v video) string {
-	// Include the prompt/provider/model and credential context. Negative
-	// results from anonymous viewing must not suppress a newly logged-in job.
-	id := v.BVID
-	if v.Aid != 0 {
-		id = strconv.FormatUint(v.Aid, 10)
-	}
-	identity := strings.Join([]string{recognitionPrompt, p.conf.APIURL, p.conf.Model, source, cookie, id, strconv.FormatUint(v.CID, 10)}, "\x00")
-	hash := sha256.Sum256([]byte(p.conf.cloudNamespace() + p.conf.asrNamespace() + identity))
-	key := hex.EncodeToString(hash[:])
-	return key
 }
