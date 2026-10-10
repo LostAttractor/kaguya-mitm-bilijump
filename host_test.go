@@ -2,17 +2,18 @@
 package bilijump_test
 
 import (
-	bilijump "example.com/dae-mitm-bilijump"
 	"fmt"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+
+	bilijump "example.com/dae-mitm-bilijump"
 	"github.com/daeuniverse/dae/component/mitm"
 	"github.com/daeuniverse/dae/component/mitm/ca"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/component/pluginhost"
 	"github.com/daeuniverse/dae/pkg/config_parser"
-	"net/http"
-	"path/filepath"
-	"testing"
-	"time"
 )
 
 type preparationTransport struct{ t *testing.T }

@@ -40,6 +40,62 @@ func audioMetadataFixture() *http.Response {
 	return rawASRResponse(`{"code":0,"data":{"aid":100,"cid":200,"timelength":720000,"dash":{"audio":[{"id":30216,"codecs":"mp4a.40.2","bandwidth":64000,"base_url":"https://audio.bilivideo.com/audio.m4s?secret=signed"}]}}}`)
 }
 
+func transcribeFixture(t *testing.T, p *bilijump, ctx context.Context, client *http.Client) ([]subtitle, error) {
+	t.Helper()
+	audio, err := membuffer.Copy(fixtureAudio, p.budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audio.Close()
+	return p.transcribe(ctx, client, audio, 720)
+}
+
+// A transport may close the request body asynchronously after returning an
+// early response. Keep the body until the test explicitly completes that work.
+type deferredBodyTransport struct {
+	body   io.ReadCloser
+	length int64
+}
+
+func (d *deferredBodyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	d.body, d.length = r.Body, r.ContentLength
+	return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+}
+
+func TestASRUploadBudgetFollowsTransportOwnership(t *testing.T) {
+	for _, model := range []string{"whisper-1", cloudflareWhisperTurbo, cloudflareWhisper} {
+		t.Run(model, func(t *testing.T) {
+			provider := "cloudflare"
+			if model == "whisper-1" {
+				provider = "openai"
+			}
+			c := asrTestConfig(t, provider)
+			c.ASRModel = model
+			p := newTestPlugin(t, c)
+			p.budget = membuffer.NewBudget(1 << 20)
+			audio, err := membuffer.Copy(fixtureAudio, p.budget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &deferredBodyTransport{}
+			_, err = p.transcribe(t.Context(), &http.Client{Transport: transport}, audio, 720)
+			audio.Close()
+			if err == nil || transport.body == nil {
+				t.Fatal("expected an early HTTP failure after constructing the upload")
+			}
+			defer transport.body.Close()
+			if p.budget.Status().Used == 0 {
+				t.Fatal("upload memory was released while the transport still owned its body")
+			}
+			data, err := io.ReadAll(transport.body)
+			transport.body.Close()
+			if err != nil || int64(len(data)) != transport.length || p.budget.Status().Used != 0 {
+				t.Fatalf("upload ownership: bytes=%d length=%d err=%v budget=%+v", len(data), transport.length, err, p.budget.Status())
+			}
+		})
+	}
+}
+
 func inspectTranscriptionRequest(t *testing.T, r *http.Request, c config) {
 	t.Helper()
 	if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer asr-secret" || r.Header.Get("Cookie") != "" || r.Header.Get("Referer") != "" {
@@ -203,7 +259,7 @@ func TestASRResponsesRequireTimestampsAndSuccessfulEnvelope(t *testing.T) {
 			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return rawASRResponse(tc.response), nil
 			})}
-			_, err := p.transcribe(t.Context(), client, fixtureAudio, 720)
+			_, err := transcribeFixture(t, p, t.Context(), client)
 			failure, ok := errors.AsType[*failure](err)
 			if !ok || failure.kind != tc.reason || strings.Contains(err.Error(), "private") {
 				t.Fatalf("unexpected result: %v", err)
@@ -218,7 +274,7 @@ func TestASRHTTPFailuresAndCancellation(t *testing.T) {
 		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: status, Header: make(http.Header), Body: http.NoBody}, nil
 		})}
-		_, err := p.transcribe(t.Context(), client, fixtureAudio, 720)
+		_, err := transcribeFixture(t, p, t.Context(), client)
 		f, ok := errors.AsType[*failure](requestFailure("transcription", err, ""))
 		if !ok || f.retryable != (status == 429 || status == 503) || (status == 401 || status == 403) && f.kind != "asr_auth" {
 			t.Fatalf("HTTP %d: %v", status, f)
@@ -231,7 +287,7 @@ func TestASRHTTPFailuresAndCancellation(t *testing.T) {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
-	if _, err := p.transcribe(ctx, client, fixtureAudio, 720); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := transcribeFixture(t, p, ctx, client); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lost task cancellation: %v", err)
 	}
 }

@@ -128,18 +128,36 @@ func TestASROnlyFallsBackForUnavailableSubtitles(t *testing.T) {
 }
 
 func TestAudioMetadataRejectsWrongVideoAndPreview(t *testing.T) {
-	for _, response := range []string{
-		`{"data":{"dash":{"audio":[]}}}`,
-		`{"code":0,"data":{"aid":101,"cid":200}}`,
-		`{"code":0,"data":{"aid":100,"cid":201}}`,
-		`{"code":0,"data":{"aid":100,"cid":200,"is_preview":1}}`,
-		`{"code":0,"data":{"aid":100,"cid":200,"timelength":30000}}`,
+	fixture := audioMetadataFixture()
+	raw, err := io.ReadAll(fixture.Body)
+	fixture.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every case keeps a usable audio track. Otherwise a later "no audio"
+	// failure would hide broken identifier, preview or duration validation.
+	for _, tc := range []struct {
+		name, from, to string
+		ok             bool
+	}{
+		{"missing code", `"code":0,`, "", false},
+		{"wrong AID", `"aid":100`, `"aid":101`, false},
+		{"wrong CID", `"cid":200`, `"cid":201`, false},
+		{"preview", `"dash":`, `"is_preview":1,"dash":`, false},
+		{"wrong duration", `"timelength":720000`, `"timelength":30000`, false},
+		{"zero duration", `"timelength":720000`, `"timelength":0`, false},
+		{"negative duration", `"timelength":720000`, `"timelength":-1`, false},
+		{"valid", `"timelength":720000`, `"timelength":720000`, true},
+		{"omitted duration", `"timelength":720000,`, ``, true},
 	} {
-		p := newTestPlugin(t, asrTestConfig(t, "openai"))
-		task := &job{video: video{Aid: 100, CID: 200}, entry: &entry{AID: 100, CID: 200}}
-		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return rawASRResponse(response), nil })}
-		if _, err := p.audioURL(t.Context(), client, task, 720); err == nil {
-			t.Errorf("accepted invalid metadata %s", response)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			response := strings.Replace(string(raw), tc.from, tc.to, 1)
+			p := newTestPlugin(t, asrTestConfig(t, "openai"))
+			task := &job{video: video{Aid: 100, CID: 200}, entry: &entry{AID: 100, CID: 200}}
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return rawASRResponse(response), nil })}
+			if _, err := p.audioURL(t.Context(), client, task, 720); (err == nil) != tc.ok {
+				t.Errorf("metadata validation: err=%v want success=%t", err, tc.ok)
+			}
+		})
 	}
 }

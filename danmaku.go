@@ -2,7 +2,6 @@
 package bilijump
 
 import (
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -67,8 +66,8 @@ func (progress *danmakuProgress) pendingAds(ads []segment, index uint64) []segme
 	boundary := (index - 1) * 360000
 	pending := make([]segment, 0, len(ads))
 	for _, ad := range ads {
-		at, returned := progress.cues[uint64(math.Floor(ad.End*1000))]
-		if ad.Start < float64(boundary)/1000 && returned && at >= uint64(math.Floor(ad.Start*1000)) && at < boundary {
+		at, returned := progress.cues[uint64(ad.End*1000)]
+		if ad.Start < float64(boundary)/1000 && returned && at >= uint64(ad.Start*1000) && at < boundary {
 			continue
 		}
 		pending = append(pending, ad)
@@ -81,9 +80,9 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	// An idle expiry can retire an observation while an old request is in flight.
 	if p.stopped || progress.owner.danmaku != progress {
+		p.mu.Unlock()
 		return
 	}
 	progress.seen = time.Now()
@@ -95,7 +94,10 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 			progress.cues[cue.end] = cue.at
 		}
 	}
-	p.warnLateDanmakuLocked(progress.owner)
+	warnings := takeDanmakuWarnings(progress.owner)
+	snapshot := progress.owner.taskStatus
+	p.mu.Unlock()
+	p.logDanmakuWarnings(snapshot, warnings)
 }
 
 func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
@@ -129,24 +131,28 @@ func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 
 func (progress *danmakuProgress) advice(ad segment) skipAdvice {
 	result := skipAdvice{Ad: ad, State: "late_unrecoverable"}
-	first := uint64(math.Floor(ad.Start/360)) + 1
-	if at, ok := progress.cues[uint64(math.Floor(ad.End*1000))]; ok {
+	first := uint64(ad.Start/360) + 1
+	if at, ok := progress.cues[uint64(ad.End*1000)]; ok {
 		result.State, result.CueAt, result.Segment = "cue_returned", float64(at)/1000, at/360000+1
 		if result.Segment > first {
 			result.State = "continuation_returned"
 		}
 		return result
 	}
-	for index := first; index <= maxVideoSeconds/360; index++ {
+	missedCue := false
+	for index := first; float64((index-1)*360) < ad.End; index++ {
 		cue, ok := segmentCue(ad, index)
 		if !ok {
-			break
+			// Millisecond rounding can make just the first overlapping segment
+			// unusable. A later segment can still carry a continuation cue.
+			continue
 		}
 		if _, returned := progress.returned[index]; returned {
+			missedCue = true
 			continue
 		}
 		result.State, result.CueAt, result.Segment = "awaiting_segment", float64(cue.at)/1000, index
-		if index > first {
+		if missedCue {
 			result.State = "late_partial"
 		}
 		return result
@@ -154,13 +160,15 @@ func (progress *danmakuProgress) advice(ad segment) skipAdvice {
 	return result
 }
 
-// Called both when recognition completes and when a response is released, so
-// completion racing with the handler's readiness snapshot cannot lose a notice.
-func (p *bilijump) warnLateDanmakuLocked(e *entry) {
+// Caller holds p.mu. Both completion and response release consume notices here,
+// so their race cannot lose or duplicate a notice. Logging uses the owned result
+// after unlocking; log hooks may themselves request a status snapshot.
+func takeDanmakuWarnings(e *entry) *danmakuStatus {
 	status := danmakuSnapshot(e, time.Now())
 	if status == nil {
-		return
+		return nil
 	}
+	warnings := status.Ads[:0]
 	for _, advice := range status.Ads {
 		if advice.State != "late_partial" && advice.State != "late_unrecoverable" {
 			continue
@@ -172,6 +180,17 @@ func (p *bilijump) warnLateDanmakuLocked(e *entry) {
 			clear(e.danmaku.warned)
 		}
 		e.danmaku.warned[advice.Ad] = advice
+		warnings = append(warnings, advice)
+	}
+	status.Ads = warnings
+	return status
+}
+
+func (p *bilijump) logDanmakuWarnings(task taskStatus, status *danmakuStatus) {
+	if status == nil {
+		return
+	}
+	for _, advice := range status.Ads {
 		fields := log.Fields{"ad_start": videoTimestamp(advice.Ad.Start), "ad_end": videoTimestamp(advice.Ad.End), "returned_segments": segmentNumbers(status.ReturnedSegments), "playback": "unknown"}
 		if len(status.ClosedSegments) > 0 {
 			fields["closed_segments"] = segmentNumbers(status.ClosedSegments)
@@ -183,7 +202,7 @@ func (p *bilijump) warnLateDanmakuLocked(e *entry) {
 		} else {
 			fields["hint"] = "Seek to " + videoTimestamp(advice.Ad.End) + " manually if needed; fresh danmaku requests can still receive cues"
 		}
-		p.logTask(log.WarnLevel, message, e.taskStatus, fields)
+		p.logTask(log.WarnLevel, message, task, fields)
 	}
 }
 

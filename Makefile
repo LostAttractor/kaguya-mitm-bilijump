@@ -1,6 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+GO ?= go
+CGO_ENABLED ?= 1
 TEST_ARGS ?=
+FUZZTIME ?= 10s
+FUZZ_PARALLEL ?= 4
+export CGO_ENABLED
 
-.PHONY: test
+.PHONY: test test-race vet fmt fmt-check check fuzz
 test:
-	CGO_ENABLED=1 go test $(TEST_ARGS) ./...
+	$(GO) test $(TEST_ARGS) ./...
+
+test-race:
+	$(GO) test -race $(TEST_ARGS) ./...
+
+vet:
+	$(GO) vet ./...
+
+fmt:
+	gofmt -w *.go
+
+fmt-check:
+	@files="$$(gofmt -l *.go)" || exit 1; \
+	if test -n "$$files"; then printf '%s\n' "$$files"; exit 1; fi
+
+# Race-enabled tests include the ordinary suite and fuzz seed regressions.
+check: fmt-check vet test-race
+
+fuzz:
+	@for target in FuzzDanmakuPreservation FuzzAdvertisementTimeline FuzzCueSegmentBounds; do \
+		$(GO) test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) -parallel=$(FUZZ_PARALLEL) . || exit 1; \
+	done

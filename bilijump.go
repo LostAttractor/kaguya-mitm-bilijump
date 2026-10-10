@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+// Package bilijump detects sponsored segments in Bilibili videos through dae's
+// native plugin API and adds mobile airborne cues in matching danmaku responses.
 package bilijump
 
 import (
@@ -21,8 +23,10 @@ var (
 	_ io.Closer         = (*bilijump)(nil)
 )
 
+// Plugin exposes Bilijump to the dae plugin registry.
 var Plugin = plugin.Definition{Configure: Configure, Commands: Commands}
 
+// Configure validates settings once and returns a factory for isolated instances.
 func Configure(spec plugin.Spec) (plugin.Factory, error) {
 	conf, err := parseConfig(spec.Config)
 	if err != nil {
@@ -90,6 +94,7 @@ func newPlugin(conf config, logger *log.Entry, budget *membuffer.Budget) *biliju
 	return p
 }
 
+// Close flushes credentials after the host stops workers and drains requests.
 func (p *bilijump) Close() error {
 	p.mu.Lock()
 	p.stopped = true

@@ -1,6 +1,6 @@
-# Bilijump Native Go Example Plugin
+# Bilijump Configuration and Operation
 
-`bilijump` passes Bilibili video subtitles to an LLM to recognize embedded ads, then appends `airborne` actions to mobile danmaku responses. It implements the public interface of `github.com/daeuniverse/dae/component/plugin` directly and demonstrates the combination of background tasks, per-video deduplication, client credential isolation, caching and protobuf middleware.
+`bilijump` first queries shared ad intervals; on a miss, it passes Bilibili subtitles or audio transcriptions to an LLM to recognize embedded ads, then appends `airborne` actions to mobile danmaku responses.
 
 The recognition flow follows the [Bilijump browser extension](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/BilibiliAiSkip/content.js), and the danmaku fields and actions follow the [Surge script](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/script/bilijump.protobuf.request.js) at the same revision. This plugin uses its own task queue, recognition prompt and local cache, and does not require loading the sgmodule.
 

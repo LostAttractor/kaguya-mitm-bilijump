@@ -4,6 +4,7 @@ package bilijump
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,24 @@ type subtitle struct {
 	From    float64 `json:"from"`
 	To      float64 `json:"to"`
 	Content string  `json:"content"`
+}
+
+// Missing timestamps must not become a valid zero-second subtitle. The same
+// subtitle values are later cached and sent to the advertisement model.
+func (s *subtitle) UnmarshalJSON(raw []byte) error {
+	var line struct {
+		From    *float64 `json:"from"`
+		To      *float64 `json:"to"`
+		Content string   `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &line); err != nil {
+		return err
+	}
+	if line.From == nil || line.To == nil {
+		return errors.New("subtitle timestamps must be explicit numeric seconds")
+	}
+	*s = subtitle{*line.From, *line.To, line.Content}
+	return nil
 }
 
 func allowedSubtitle(raw string) (string, bool) {

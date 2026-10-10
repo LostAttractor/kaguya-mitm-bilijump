@@ -12,8 +12,11 @@ After setting up a Go workspace containing dae and this plugin, run the offline 
 
 ```sh
 make test
-make test TEST_ARGS=-race
+make check                       # formatting, go vet, full race tests
+make fuzz FUZZTIME=30s            # runs each target for 30 seconds
 ```
+
+`make fmt` normalizes Go formatting; `TEST_ARGS` can pass test filters or coverage flags. Fuzz tests check protobuf raw-byte preservation, body memory release, ad intervals and millisecond rounding boundaries; failing inputs are saved by Go in `testdata/fuzz` for reproduction.
 
 | Responsibility | Entry point |
 | --- | --- |

@@ -29,7 +29,12 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 var testBodyMemory = membuffer.NewBudget(256 << 20)
 
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		defer r.Body.Close()
+	}
+	return f(r)
+}
 
 func testConfig(t *testing.T) config {
 	t.Helper()

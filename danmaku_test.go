@@ -98,6 +98,17 @@ func TestContinuationCuesAndBoundaries(t *testing.T) {
 	}
 }
 
+func TestDanmakuAdviceSkipsUndeliverableBoundaryCue(t *testing.T) {
+	ad := segment{math.Nextafter(360, 0), 370}
+	for _, returned := range []map[uint64]bool{nil, {1: false}} {
+		progress := &danmakuProgress{returned: returned}
+		advice := progress.advice(ad)
+		if advice.State != "awaiting_segment" || advice.Segment != 2 || advice.CueAt != 360 {
+			t.Fatalf("a rounded first cue hid the usable next segment: %+v", advice)
+		}
+	}
+}
+
 func TestLateRecognitionBestEffort(t *testing.T) {
 	for _, preloaded := range [][]uint64{{1}, {1, 2}, {2}} {
 		p := newTestPlugin(t, testConfig(t))
@@ -182,8 +193,10 @@ func TestDanmakuSparseObservationsAndWarningDedup(t *testing.T) {
 	e.State = stateSuccess
 	e.FinishedAt, e.expires = time.Now(), time.Now().Add(time.Hour)
 	e.ads = []segment{{300, 800}, {10, 20}}
-	p.warnLateDanmakuLocked(e)
+	warningsToLog := takeDanmakuWarnings(e)
+	snapshot := e.taskStatus
 	p.mu.Unlock()
+	p.logDanmakuWarnings(snapshot, warningsToLog)
 	dm := p.Report().(report).Tasks[0].Danmaku
 	if !reflect.DeepEqual(dm.ReturnedSegments, []uint64{1, 3}) || dm.ContiguousThrough != 360 || dm.FurthestThrough != 1080 || dm.Ads[0].State != "late_partial" || dm.Ads[0].Segment != 2 {
 		t.Fatalf("sparse ranges: %+v", dm)
@@ -295,10 +308,12 @@ func TestDanmakuCompletionResponseRace(t *testing.T) {
 	work.Go(func() { p.recordDanmaku(progress, 1, danmakuResponse{valid: true}) })
 	work.Go(func() {
 		p.mu.Lock()
-		defer p.mu.Unlock()
 		e.State = stateSuccess
 		e.ads = []segment{{300, 420}}
-		p.warnLateDanmakuLocked(e)
+		warnings := takeDanmakuWarnings(e)
+		snapshot := e.taskStatus
+		p.mu.Unlock()
+		p.logDanmakuWarnings(snapshot, warnings)
 	})
 	work.Wait()
 	if len(progress.warned) != 1 {
@@ -322,9 +337,11 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 	p.mu.Lock()
 	e.State = stateSuccess
 	e.ads = []segment{{300, 420}}
-	p.warnLateDanmakuLocked(e)
+	warnings := takeDanmakuWarnings(e)
+	snapshot := e.taskStatus
 	dm := danmakuSnapshot(e, time.Now())
 	p.mu.Unlock()
+	p.logDanmakuWarnings(snapshot, warnings)
 	if dm.Ads[0].State != "cue_returned" || dm.Ads[0].CueAt != 302 {
 		t.Fatalf("existing cue ignored: %+v", dm)
 	}

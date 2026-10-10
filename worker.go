@@ -12,8 +12,16 @@ import (
 
 func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 	key := p.taskKey(source, cookie, v)
+	var message string
+	var level log.Level
+	var snapshot taskStatus
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer func() {
+		p.mu.Unlock()
+		if message != "" {
+			p.logTask(level, message, snapshot, nil)
+		}
+	}()
 	if p.stopped {
 		return nil
 	}
@@ -66,10 +74,10 @@ func (p *bilijump) enqueue(source, cookie string, v video) *entry {
 			progress.owner = state
 		}
 		p.entries[key] = state
-		p.logTask(log.InfoLevel, "recognition queued", state.taskStatus, nil)
+		level, message, snapshot = log.InfoLevel, "recognition queued", state.taskStatus
 		return state
 	default:
-		p.logTask(log.WarnLevel, "queue full; recognition skipped", state.taskStatus, nil)
+		level, message, snapshot = log.WarnLevel, "queue full; recognition skipped", state.taskStatus
 		return nil
 	}
 }
@@ -141,8 +149,9 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	p.mu.Unlock()
 	p.logTaskCompletion(snapshot, ads)
 	p.mu.Lock()
-	p.warnLateDanmakuLocked(task.entry)
+	warnings := takeDanmakuWarnings(task.entry)
 	p.mu.Unlock()
+	p.logDanmakuWarnings(snapshot, warnings)
 	// Publish completion after its diagnostic, so status/tests can observe both.
 	close(task.entry.done)
 	if err == nil {

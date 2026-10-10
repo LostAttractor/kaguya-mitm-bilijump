@@ -94,8 +94,13 @@ func (c *cookieCache) selectFor(source string, r *http.Request) string {
 		}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.loadLocked()
+	restoreFailed := c.loadLocked()
+	defer func() {
+		c.mu.Unlock()
+		if restoreFailed {
+			c.warn("cannot restore Cookie state; using memory state")
+		}
+	}()
 	if c.capture {
 		now := time.Now()
 		c.expireLocked(now)

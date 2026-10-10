@@ -60,7 +60,7 @@ func (f *transcriptFixture) client(t *testing.T, c config, model func(*http.Requ
 
 func TestLLMRetryReusesTranscriptWithoutPrerequisiteRequests(t *testing.T) {
 	for _, provider := range []string{"subtitles", "openai", "cloudflare"} {
-		for _, failure := range []string{"503", "429", "timeout"} {
+		for _, failure := range []string{"503", "429", "timeout", "body-timeout"} {
 			t.Run(provider+"/"+failure, func(t *testing.T) {
 				c := testConfig(t)
 				if provider != "subtitles" {
@@ -87,6 +87,9 @@ func TestLLMRetryReusesTranscriptWithoutPrerequisiteRequests(t *testing.T) {
 						if failure == "timeout" {
 							<-r.Context().Done()
 							return nil, r.Context().Err()
+						}
+						if failure == "body-timeout" {
+							return &http.Response{StatusCode: http.StatusOK, Body: deadlineBody{r.Context()}}, nil
 						}
 						status, _ := strconv.Atoi(failure)
 						return &http.Response{StatusCode: status, Body: http.NoBody}, nil

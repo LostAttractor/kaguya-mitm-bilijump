@@ -5,11 +5,11 @@ package bilijump
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/daeuniverse/dae/component/plugin"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/daeuniverse/dae/component/plugin"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

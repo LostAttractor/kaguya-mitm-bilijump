@@ -22,17 +22,18 @@ type cookieSnapshot struct {
 
 // Caller holds mu. Preparation deliberately does not read mutable runtime state:
 // the old instance can still capture or invalidate cookies during preparation.
-func (c *cookieCache) loadLocked() {
+// The return value requests a restore diagnostic after the caller unlocks.
+func (c *cookieCache) loadLocked() bool {
 	if c.loaded || c.sessions == nil {
-		return
+		return false
 	}
 	c.loaded = true
 	if c.storage == nil {
-		return
+		return false
 	}
 	raw, err := c.storage.Get(cookieStorageKey)
 	if errors.Is(err, fs.ErrNotExist) {
-		return
+		return false
 	}
 	var snapshot cookieSnapshot
 	if err != nil || json.Unmarshal(raw, &snapshot) != nil || snapshot.Version != 1 || len(snapshot.Sessions) > cookieLimit {
@@ -40,8 +41,7 @@ func (c *cookieCache) loadLocked() {
 		// Replace unknown disk state on the next successful save. Otherwise a
 		// logout while memory is empty could leave an old login to restore later.
 		c.revision++
-		c.warn("cannot restore Cookie state; using memory state")
-		return
+		return true
 	}
 	now := time.Now()
 	for source, session := range snapshot.Sessions {
@@ -58,12 +58,16 @@ func (c *cookieCache) loadLocked() {
 		c.sessions[source] = session
 		c.stats.RestoredSessions++
 	}
+	return false
 }
 
 func (c *cookieCache) run(ctx context.Context) {
 	c.mu.Lock()
-	c.loadLocked()
+	restoreFailed := c.loadLocked()
 	c.mu.Unlock()
+	if restoreFailed {
+		c.warn("cannot restore Cookie state; using memory state")
+	}
 	// Coalesce updates and retry failed writes without adding disk I/O to every
 	// captured request. Close flushes after the host has drained all requests.
 	var ticks <-chan time.Time
@@ -115,18 +119,21 @@ func (c *cookieCache) flushLocked() error {
 		}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err != nil {
 		c.stats.PersistenceErrors++
-		if c.saveErr == nil {
-			c.warn("cannot save Cookie state")
-		}
+		firstFailure := c.saveErr == nil
 		// Storage errors may include data supplied by an alternate implementation.
 		// Never expose those errors through host logs or status reports.
 		c.saveErr = errors.New("cannot save Cookie state")
-		return c.saveErr
+		err = c.saveErr
+		c.mu.Unlock()
+		if firstFailure {
+			c.warn("cannot save Cookie state")
+		}
+		return err
 	}
 	c.saved, c.saveErr = revision, nil
+	c.mu.Unlock()
 	return nil
 }
 

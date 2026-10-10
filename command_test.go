@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,32 @@ import (
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/jedib0t/go-pretty/v6/text"
 )
+
+type failFirstWrite struct{ writes int }
+
+func (w *failFirstWrite) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func TestStatusPropagatesOutputFailure(t *testing.T) {
+	services := plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
+		return []plugin.InstanceStatus{{ID: "bilijump", State: "active", Details: json.RawMessage(`{}`)}}, nil
+	}}
+	for _, args := range [][]string{{}, {"--json"}} {
+		command := Commands(services)[0]
+		output := &failFirstWrite{}
+		command.SetArgs(args)
+		command.SetOut(output)
+		command.SetErr(io.Discard)
+		if err := command.Execute(); !errors.Is(err, io.ErrClosedPipe) || output.writes != 1 {
+			t.Fatalf("args=%v: err=%v writes=%d", args, err, output.writes)
+		}
+	}
+}
 
 func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 	details := json.RawMessage(`{

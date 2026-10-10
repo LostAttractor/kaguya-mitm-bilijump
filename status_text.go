@@ -13,6 +13,50 @@ import (
 	"github.com/jedib0t/go-pretty/v6/text"
 )
 
+func renderReport(state report) string {
+	var out strings.Builder
+	if state.TaskTimeoutMS > 0 || state.ConfiguredModel != "" {
+		model := safeTitle(state.ConfiguredModel)
+		if model == "" {
+			model = "not configured (cloud cache only)"
+		}
+		fmt.Fprintf(&out, "Recognition: configured model=%s", model)
+		if state.TaskTimeoutMS > 0 {
+			fmt.Fprintf(&out, "; task timeout=%s", time.Duration(state.TaskTimeoutMS)*time.Millisecond)
+		}
+		fmt.Fprintln(&out)
+	}
+	if state.Transcription.Enabled {
+		fmt.Fprintf(&out, "ASR: provider=%s; model=%s (fallback when subtitles are unavailable)\n", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model))
+	} else {
+		fmt.Fprintln(&out, "ASR: disabled")
+	}
+	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d\n",
+		state.Queued, state.Running, state.Cached, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie)
+	fmt.Fprintf(&out, "Since activation: started=%d succeeded=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d\n",
+		state.Totals.Started, state.Totals.Succeeded, state.Totals.Failed, state.Totals.Retries, state.Totals.NoSubtitle, state.Totals.MissingCookie, state.Totals.InvalidCookie, state.Totals.Injected)
+	if state.CloudCache.Enabled {
+		c := state.CloudCache
+		fmt.Fprintf(&out, "Cloud: hit=%d miss=%d read_fail=%d pending=%d saved=%d write_fail=%d writeback=%t\n", c.Hits, c.Misses, c.ReadFailed, c.Pending, c.Written, c.WriteFailed, c.Writeback)
+	} else {
+		fmt.Fprintln(&out, "Cloud: disabled (local recognition only)")
+	}
+	fmt.Fprintln(&out, renderBiliAPI(state.BilibiliAPI))
+	fmt.Fprintln(&out, renderCookies(state.Cookies))
+	fmt.Fprintf(&out, "\n%s\n", renderTasks(state.Tasks))
+	for _, section := range []struct{ heading, body string }{
+		{"Request contexts:\n", renderRequestContexts(state.Tasks)},
+		{"Active:\n\n", renderActiveTasks(state.Tasks)},
+		{"Danmaku:\n", renderDanmaku(state.Tasks)},
+		{"Errors:\n\n", renderTaskErrors(state.Tasks)},
+	} {
+		if section.body != "" {
+			fmt.Fprintf(&out, "\n%s%s\n", section.heading, section.body)
+		}
+	}
+	return out.String()
+}
+
 func renderTasks(tasks []taskReport) string {
 	writer := clitable.New()
 	writer.SetColumnConfigs([]table.ColumnConfig{

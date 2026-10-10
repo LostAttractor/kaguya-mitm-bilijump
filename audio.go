@@ -30,11 +30,11 @@ type audioTrack struct {
 type audioMetadataResponse struct {
 	Code *int `json:"code"`
 	Data *struct {
-		AID        uint64  `json:"aid"`
-		CID        uint64  `json:"cid"`
-		Voucher    string  `json:"v_voucher"`
-		TimeLength float64 `json:"timelength"`
-		IsPreview  int     `json:"is_preview"`
+		AID        uint64   `json:"aid"`
+		CID        uint64   `json:"cid"`
+		Voucher    string   `json:"v_voucher"`
+		TimeLength *float64 `json:"timelength"`
+		IsPreview  int      `json:"is_preview"`
 		Dash       *struct {
 			Audio []audioTrack `json:"audio"`
 		} `json:"dash"`
@@ -110,7 +110,7 @@ func (p *bilijump) audioURL(ctx context.Context, client *http.Client, task *job,
 	if response.Code == nil || d == nil || d.AID != 0 && d.AID != aid || d.CID != 0 && d.CID != task.video.CID {
 		return "", &failure{kind: "invalid_response", message: "audio metadata is missing or has mismatched video identifiers"}
 	}
-	if d.IsPreview != 0 || d.TimeLength > 0 && math.Abs(d.TimeLength/1000-duration) > 2 {
+	if d.IsPreview != 0 || d.TimeLength != nil && (!validDuration(*d.TimeLength/1000) || math.Abs(*d.TimeLength/1000-duration) > 2) {
 		return "", &failure{kind: "audio_unavailable", message: "audio metadata contains a preview or a different video duration"}
 	}
 	if d.Dash != nil {
@@ -134,10 +134,7 @@ func (p *bilijump) downloadAudio(ctx context.Context, client *http.Client, endpo
 	req.Header.Set("Referer", "https://www.bilibili.com/")
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("audio HTTP request failed")
+		return nil, transportFailure(ctx, err, "audio HTTP request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -152,10 +149,7 @@ func (p *bilijump) downloadAudio(ctx context.Context, client *http.Client, endpo
 		if errors.Is(err, membuffer.ErrTooLarge) {
 			return nil, &failure{kind: "audio_too_large", message: "audio exceeds asr_max_audio_bytes"}
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("audio download failed or body memory budget exhausted")
+		return nil, transportFailure(ctx, err, "audio download failed or body memory budget exhausted")
 	}
 	if data := view.Bytes(); len(data) < 8 || string(data[4:8]) != "ftyp" {
 		view.Close()

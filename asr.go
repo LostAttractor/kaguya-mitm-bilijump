@@ -3,11 +3,11 @@
 package bilijump
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -55,7 +55,7 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 	}
 	defer audio.Close()
 	p.stage(task, "transcription")
-	lines, err := p.transcribe(ctx, client, audio.Bytes(), duration)
+	lines, err := p.transcribe(ctx, client, audio, duration)
 	if err != nil {
 		return nil, requestFailure("transcription", err, "")
 	}
@@ -64,8 +64,9 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 
 // Account for upload buffers alongside the downloaded audio in the host's
 // shared body budget. No credentials, signed URLs or audio are persisted.
-func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio []byte, duration float64) ([]subtitle, error) {
-	body := membuffer.Buffer{Budget: p.budget, Limit: int64(base64.StdEncoding.EncodedLen(len(audio))) + 16384}
+func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio *membuffer.View, duration float64) ([]subtitle, error) {
+	data := audio.Bytes()
+	body := membuffer.Buffer{Budget: p.budget, Limit: int64(base64.StdEncoding.EncodedLen(len(data))) + 16384}
 	defer body.Close()
 	endpoint, contentType := p.conf.ASRAPIURL, "application/json"
 	switch p.conf.ASRProvider {
@@ -86,7 +87,7 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio []
 		if err != nil {
 			return nil, errors.New("transcription upload memory budget exhausted")
 		}
-		if _, err := part.Write(audio); err != nil {
+		if _, err := part.Write(data); err != nil {
 			return nil, errors.New("transcription upload memory budget exhausted")
 		}
 		if err := writer.Close(); err != nil {
@@ -104,7 +105,7 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio []
 			return nil, errors.New("transcription upload memory budget exhausted")
 		}
 		encoder := base64.NewEncoder(base64.StdEncoding, &body)
-		if _, err := encoder.Write(audio); err != nil {
+		if _, err := encoder.Write(data); err != nil {
 			return nil, errors.New("transcription upload memory budget exhausted")
 		}
 		if err := encoder.Close(); err != nil {
@@ -118,14 +119,20 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio []
 	}
 	view := body.View()
 	defer view.Close()
-	return p.callTranscription(ctx, client, endpoint, contentType, view.Bytes(), duration)
+	return p.callTranscription(ctx, client, endpoint, contentType, view, duration)
 }
 
-func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, endpoint, contentType string, body []byte, duration float64) ([]subtitle, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, endpoint, contentType string, body *membuffer.View, duration float64) ([]subtitle, error) {
+	// Each transport reader owns a budget reference until EOF/Close, even when
+	// an early response returns before the transport finishes with the upload.
+	reader := body.Open()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, reader)
 	if err != nil {
+		reader.Close()
 		return nil, errors.New("invalid transcription request URL")
 	}
+	req.ContentLength = int64(len(body.Bytes()))
+	req.GetBody = func() (io.ReadCloser, error) { return body.Open(), nil }
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 	if p.conf.ASRAPIKey != "" {
@@ -133,10 +140,7 @@ func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, e
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("transcription HTTP request failed")
+		return nil, transportFailure(ctx, err, "transcription HTTP request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -145,13 +149,13 @@ func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, e
 	view, err := membuffer.Read(resp.Body, maxBody, p.budget)
 	defer view.Close()
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if errors.Is(err, membuffer.ErrTooLarge) {
+			return nil, &failure{kind: "invalid_response", message: "oversized transcription response"}
 		}
 		if errors.Is(err, membuffer.ErrBudgetExhausted) {
 			return nil, errors.New("transcription response memory budget exhausted")
 		}
-		return nil, &failure{kind: "invalid_response", message: "unreadable or oversized transcription response"}
+		return nil, transportFailure(ctx, err, "transcription response read failed")
 	}
 	var transcript transcriptionResponse
 	if p.conf.ASRProvider == "cloudflare" {

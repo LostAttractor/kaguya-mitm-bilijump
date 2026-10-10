@@ -100,7 +100,6 @@ type report struct {
 func (p *bilijump) Report() any {
 	cookies := p.cookies.report(time.Now())
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, BilibiliAPI: p.api, Totals: p.totals, Tasks: make([]taskReport, 0)}
 	status.Transcription = transcriptionStatus{
 		Enabled: p.conf.ASRProvider != "", Provider: p.conf.ASRProvider, Model: safeTitle(p.conf.ASRModel),
@@ -152,6 +151,7 @@ func (p *bilijump) Report() any {
 			tasks = append(tasks, keyedTask{key, task})
 		}
 	}
+	p.mu.Unlock()
 
 	// Prefer a running task, then a queued task, otherwise the latest attempt.
 	// The private cache key breaks timestamp ties without exposing credentials

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package bilijump is a reference native MITM plugin. It recognizes sponsored
-// segments from subtitles in background workers and adds mobile airborne cues.
 package bilijump
 
 import (
