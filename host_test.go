@@ -2,15 +2,18 @@
 package bilijump_test
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	bilijump "example.com/dae-mitm-bilijump"
 	"github.com/daeuniverse/dae/component/mitm"
-	"github.com/daeuniverse/dae/component/mitm/ca"
+	mitmca "github.com/daeuniverse/dae/component/mitm/ca"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/component/pluginhost"
 	"github.com/daeuniverse/dae/pkg/config_parser"
@@ -51,5 +54,19 @@ func TestPublicHostComposition(t *testing.T) {
 	defer host.Close()
 	if len(host.Status()) != 1 || host.Status()[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPInspect || host.Match("model.test", 443) != mitm.HTTPBypass {
 		t.Fatal("external plugin was not composed correctly")
+	}
+	commands := bilijump.Plugin.Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
+		return host.Status(), nil
+	}})
+	if len(commands) != 1 || commands[0].Name() != "status" {
+		t.Fatal("public plugin did not expose its status command")
+	}
+	var output bytes.Buffer
+	commands[0].SetOut(&output)
+	if err := commands[0].Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "example") || !strings.Contains(output.String(), "fixture") {
+		t.Fatalf("public status command lost the host snapshot: %s", &output)
 	}
 }

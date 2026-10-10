@@ -17,16 +17,16 @@ vet:
 	$(GO) vet ./...
 
 fmt:
-	gofmt -w *.go
+	gofmt -w .
 
 fmt-check:
-	@files="$$(gofmt -l *.go)" || exit 1; \
+	@files="$$(gofmt -l .)" || exit 1; \
 	if test -n "$$files"; then printf '%s\n' "$$files"; exit 1; fi
 
 # Race-enabled tests include the ordinary suite and fuzz seed regressions.
 check: fmt-check vet test-race
 
 fuzz:
-	@for target in FuzzDanmakuPreservation FuzzAdvertisementTimeline FuzzCueSegmentBounds; do \
-		$(GO) test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) -parallel=$(FUZZ_PARALLEL) . || exit 1; \
+	@for target in biliwire/FuzzDanmakuPreservation timeline/FuzzAdvertisementTimeline engine/FuzzCueSegmentBounds; do \
+		$(GO) test -run='^$$' -fuzz="^$${target#*/}$$" -fuzztime=$(FUZZTIME) -parallel=$(FUZZ_PARALLEL) ./internal/$${target%/*} || exit 1; \
 	done

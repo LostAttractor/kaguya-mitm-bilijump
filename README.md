@@ -16,17 +16,17 @@ make check                       # formatting, go vet, full race tests
 make fuzz FUZZTIME=30s            # runs each target for 30 seconds
 ```
 
-`make fmt` normalizes Go formatting; `TEST_ARGS` can pass test filters or coverage flags. Fuzz tests check protobuf raw-byte preservation, body memory release, ad intervals and millisecond rounding boundaries; failing inputs are saved by Go in `testdata/fuzz` for reproduction.
+`make fmt` recursively normalizes Go formatting; `TEST_ARGS` can pass test filters or coverage flags. Fuzz tests check protobuf raw-byte preservation, body memory release, ad intervals and millisecond rounding boundaries; failing inputs are saved by Go in the corresponding package's `testdata/fuzz` for reproduction.
 
-| Responsibility | Entry point |
+| Directory / entry point | Responsibility |
 | --- | --- |
-| Host interface, configuration and lifecycle | [bilijump.go](bilijump.go), [config.go](config.go) |
-| Request capture and protocol reading/writing | [http.go](http.go), [grpc.go](grpc.go), [wire.go](wire.go) |
-| Task scheduling and recognition flow | [worker.go](worker.go), [task.go](task.go), [recognize.go](recognize.go) |
-| Subtitle, audio and model APIs | [subtitle.go](subtitle.go), [audio.go](audio.go), [asr.go](asr.go), [model.go](model.go) |
-| Ad result and subtitle input caches | [cache.go](cache.go), [cloud.go](cloud.go), [transcript_cache.go](transcript_cache.go) |
-| Login selection and persistence | [cookie.go](cookie.go), [cookie_storage.go](cookie_storage.go) |
-| Danmaku delivery and client resources | [danmaku.go](danmaku.go), [danmaku_message.go](danmaku_message.go), [chronos.go](chronos.go) |
-| Status snapshots, text rendering and commands | [status.go](status.go), [status_text.go](status_text.go), [command.go](command.go) |
+| [bilijump.go](bilijump.go) | Public `Plugin`, `Configure` and `Commands`, keeping the host import path stable |
+| [internal/engine](internal/engine) | Plugin configuration and lifecycle, task scheduling, subtitle / ASR / model requests, caches, delivery status and CLI |
+| [internal/biliwire](internal/biliwire) | Bilibili protobuf, HTTP / gRPC encoding and decoding, and danmaku message reading/writing |
+| [internal/timeline](internal/timeline) | Ad interval validation and merging, video duration and skip time calculation |
+| [internal/session](internal/session) | Cookie selection, client isolation, expiry and persistence |
+| [docs](docs), [examples](examples) | Usage guide and example configuration |
+
+The root package only connects the host interface to `engine`; `engine` composes the three internal feature packages, and `biliwire` uses `timeline` to compute danmaku times. Feature packages do not depend on `engine`. Unit tests live in the same directory as their implementation, host integration tests stay in the root directory, and shared cache fixtures are in `internal/engine/testdata`.
 
 External responses are validated at protocol/API entry points, and internal flows use validated data; configuration is validated once in `Configure`. Tests use offline fixtures and do not call real accounts or paid models.

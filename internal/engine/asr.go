@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"math"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"strings"
+
+	"example.com/dae-mitm-bilijump/internal/biliwire"
+	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/pkg/membuffer"
+)
+
+type transcriptionSegment struct {
+	Start *float64 `json:"start"`
+	End   *float64 `json:"end"`
+	Text  string   `json:"text"`
+}
+
+type transcriptionWord struct {
+	Start *float64 `json:"start"`
+	End   *float64 `json:"end"`
+	Word  string   `json:"word"`
+}
+
+type transcriptionResponse struct {
+	Text     *string                 `json:"text"`
+	Segments *[]transcriptionSegment `json:"segments"`
+	Words    *[]transcriptionWord    `json:"words"`
+	Duration *float64                `json:"duration"`
+	Info     *struct {
+		Duration *float64 `json:"duration"`
+	} `json:"transcription_info"`
+}
+
+func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, task *job, duration float64) ([]subtitle, error) {
+	p.mu.Lock()
+	task.entry.TranscriptSource = p.conf.ASRProvider
+	task.entry.TranscriptionModel = safeTitle(p.conf.ASRModel)
+	p.mu.Unlock()
+	endpoint, err := p.audioURL(ctx, client, task, duration)
+	if err != nil {
+		return nil, err
+	}
+	p.stage(task, "audio_download")
+	audio, err := p.downloadAudio(ctx, client, endpoint)
+	if err != nil {
+		return nil, requestFailure("audio_download", err, "")
+	}
+	defer audio.Close()
+	p.stage(task, "transcription")
+	lines, err := p.transcribe(ctx, client, audio, duration)
+	if err != nil {
+		return nil, requestFailure("transcription", err, "")
+	}
+	return lines, nil
+}
+
+// Account for upload buffers alongside the downloaded audio in the host's
+// shared body budget. No credentials, signed URLs or audio are persisted.
+func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio *membuffer.View, duration float64) ([]subtitle, error) {
+	data := audio.Bytes()
+	body := membuffer.Buffer{Budget: p.budget, Limit: int64(base64.StdEncoding.EncodedLen(len(data))) + 16384}
+	defer body.Close()
+	endpoint, contentType := p.conf.ASRAPIURL, "application/json"
+	switch p.conf.ASRProvider {
+	case "openai":
+		writer := multipart.NewWriter(&body)
+		for _, field := range []struct{ name, value string }{
+			{"model", p.conf.ASRModel}, {"response_format", "verbose_json"},
+			{"timestamp_granularities[]", "segment"},
+		} {
+			if err := writer.WriteField(field.name, field.value); err != nil {
+				return nil, errors.New("transcription upload memory budget exhausted")
+			}
+		}
+		part, err := writer.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="file"; filename="audio.m4a"`},
+			"Content-Type":        {"audio/mp4"},
+		})
+		if err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+		if _, err := part.Write(data); err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+		if err := writer.Close(); err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+		contentType = writer.FormDataContentType()
+	case "cloudflare":
+		endpoint = strings.TrimRight(endpoint, "/") + "/" + p.conf.ASRModel
+		if p.conf.ASRModel == cloudflareWhisper {
+			// This model accepts raw binary; a JSON []byte would be base64,
+			// whereas its JSON interface requires an array of byte integers.
+			return p.callTranscription(ctx, client, endpoint, "application/octet-stream", audio, duration)
+		}
+		if _, err := body.Write([]byte(`{"task":"transcribe","audio":"`)); err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+		encoder := base64.NewEncoder(base64.StdEncoding, &body)
+		if _, err := encoder.Write(data); err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+		if err := encoder.Close(); err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+		if _, err := body.Write([]byte(`"}`)); err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+	default:
+		return nil, errors.New("unsupported transcription provider")
+	}
+	view := body.View()
+	defer view.Close()
+	return p.callTranscription(ctx, client, endpoint, contentType, view, duration)
+}
+
+func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, endpoint, contentType string, body *membuffer.View, duration float64) ([]subtitle, error) {
+	// Each transport reader owns a budget reference until EOF/Close, even when
+	// an early response returns before the transport finishes with the upload.
+	reader := body.Open()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, reader)
+	if err != nil {
+		reader.Close()
+		return nil, errors.New("invalid transcription request URL")
+	}
+	req.ContentLength = int64(len(body.Bytes()))
+	req.GetBody = func() (io.ReadCloser, error) { return body.Open(), nil }
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/json")
+	if p.conf.ASRAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.conf.ASRAPIKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, transportFailure(ctx, err, "transcription HTTP request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, httpStatusError(resp.StatusCode)
+	}
+	view, err := membuffer.Read(resp.Body, biliwire.MaxBody, p.budget)
+	defer view.Close()
+	if err != nil {
+		if errors.Is(err, membuffer.ErrTooLarge) {
+			return nil, &failure{kind: "invalid_response", message: "oversized transcription response"}
+		}
+		if errors.Is(err, membuffer.ErrBudgetExhausted) {
+			return nil, errors.New("transcription response memory budget exhausted")
+		}
+		return nil, transportFailure(ctx, err, "transcription response read failed")
+	}
+	var transcript transcriptionResponse
+	if p.conf.ASRProvider == "cloudflare" {
+		var envelope struct {
+			Success *bool                  `json:"success"`
+			Errors  []any                  `json:"errors"`
+			Result  *transcriptionResponse `json:"result"`
+		}
+		if json.Unmarshal(view.Bytes(), &envelope) != nil {
+			return nil, &failure{kind: "invalid_response", message: "invalid Cloudflare transcription JSON"}
+		}
+		if envelope.Success == nil || !*envelope.Success || len(envelope.Errors) != 0 || envelope.Result == nil {
+			return nil, &failure{kind: "asr_api_error", message: "Cloudflare transcription did not return a successful result"}
+		}
+		transcript = *envelope.Result
+	} else if json.Unmarshal(view.Bytes(), &transcript) != nil {
+		return nil, &failure{kind: "invalid_response", message: "invalid transcription JSON"}
+	}
+	return transcript.subtitles(duration)
+}
+
+func (r transcriptionResponse) subtitles(duration float64) ([]subtitle, error) {
+	invalid := &failure{kind: "invalid_response", message: "transcription requires complete text segments or words with valid timestamps"}
+	// Providers that report the input duration let us detect a partial decode.
+	// Absence of speech near the end alone is not evidence of truncation.
+	lengths := []*float64{r.Duration}
+	if r.Info != nil {
+		lengths = append(lengths, r.Info.Duration)
+	}
+	for _, length := range lengths {
+		if length != nil && (!timeline.ValidDuration(*length) || math.Abs(*length-duration) > 2) {
+			return nil, &failure{kind: "invalid_response", message: "transcription duration does not match the complete video"}
+		}
+	}
+	var parts []transcriptionSegment
+	words := false
+	if r.Segments != nil && len(*r.Segments) > 0 {
+		parts = *r.Segments
+	} else if r.Words != nil && len(*r.Words) > 0 {
+		if len(*r.Words) > 20000 {
+			return nil, invalid
+		}
+		words = true
+		for _, word := range *r.Words {
+			parts = append(parts, transcriptionSegment{word.Start, word.End, word.Word})
+		}
+	} else if r.Text != nil && strings.TrimSpace(*r.Text) == "" && (r.Segments != nil || r.Words != nil) {
+		return nil, &failure{kind: "asr_no_speech", message: "transcription returned no speech; advertisement recognition skipped"}
+	} else {
+		return nil, invalid
+	}
+	if len(parts) > 20000 || !timeline.ValidDuration(duration) {
+		return nil, invalid
+	}
+	var lines []subtitle
+	textBytes, previous := 0, float64(-1)
+	for _, part := range parts {
+		if part.Start == nil || part.End == nil {
+			return nil, invalid
+		}
+		start, end := *part.Start, *part.End
+		if math.IsNaN(start) || math.IsNaN(end) || math.IsInf(start, 0) || math.IsInf(end, 0) || start < 0 || start >= duration || end <= start || end > duration+1 || start < previous {
+			return nil, invalid
+		}
+		previous = start
+		content := strings.TrimSpace(part.Text)
+		if content == "" {
+			continue
+		}
+		textBytes += len(content)
+		if textBytes > maxTranscript {
+			return nil, &failure{kind: "invalid_response", message: "transcription exceeds the model input limit"}
+		}
+		end = min(end, duration)
+		if words && len(lines) > 0 {
+			last := &lines[len(lines)-1]
+			if end-last.From <= 5 && start-last.To <= 1 && len(last.Content)+len(content) < 160 {
+				last.To = max(last.To, end)
+				last.Content += " " + content
+				continue
+			}
+		}
+		lines = append(lines, subtitle{start, end, content})
+	}
+	if len(lines) == 0 {
+		return nil, invalid
+	}
+	return lines, nil
+}

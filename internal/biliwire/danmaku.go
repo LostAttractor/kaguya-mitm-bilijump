@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package biliwire
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/pkg/membuffer"
+	"google.golang.org/protobuf/encoding/protowire"
+)
+
+// DanmakuResult describes cues present in the response, without claiming client playback.
+type DanmakuResult struct {
+	Valid, Closed bool
+	Added         int
+	Continuations int
+	Cues          []timeline.Cue
+}
+
+// DanmakuMessage retains a decoded response until cue selection. The caller keeps
+// its payload alive and serializes Inject with delivery tracking for the same video.
+type DanmakuMessage struct {
+	payload  []byte
+	existing map[string]bool
+	result   DanmakuResult
+}
+
+// ParseDanmaku reads cues and closed-state metadata for a validated segment index.
+// It returns nil for malformed protobuf and borrows payload until Inject returns.
+func ParseDanmaku(payload []byte, index uint64) *DanmakuMessage {
+	result := DanmakuResult{}
+	// DmSegMobileReply.state=1 means danmaku is closed. Respect it and
+	// preserve the original response instead of reporting an unusable cue.
+	state, _, validState := OptionalNumber(payload, 2)
+	if !validState {
+		return nil
+	}
+	if state != 0 {
+		result.Valid, result.Closed = true, true
+		return &DanmakuMessage{result: result}
+	}
+	existing := make(map[string]bool)
+	valid := true
+	if !Fields(payload, func(num protowire.Number, kind protowire.Type, value []byte) {
+		if num != 1 || kind != protowire.BytesType {
+			return
+		}
+		elem, _ := protowire.ConsumeBytes(value)
+		possibleCue := false
+		if !Fields(elem, func(num protowire.Number, kind protowire.Type, value []byte) {
+			if num == 10 && kind == protowire.BytesType {
+				action, _ := protowire.ConsumeString(value)
+				existing[action] = true
+				possibleCue = possibleCue || strings.HasPrefix(action, "airborne:")
+			}
+		}) {
+			valid = false
+		}
+		if !possibleCue {
+			return
+		}
+		// Also recognize cues inserted by another module before our result was
+		// ready. Bound retained metadata independently of the response size.
+		at, _, atOK := OptionalNumber(elem, 2)
+		action, actionOK := Bytes(elem, 10)
+		content, _ := Bytes(elem, 7)
+		if atOK && actionOK && string(content) == "空指部已就位" && strings.HasPrefix(string(action), "airborne:") {
+			end, err := strconv.ParseUint(strings.TrimPrefix(string(action), "airborne:"), 10, 64)
+			if err == nil && end > at && end <= timeline.MaxVideoSeconds*1000 && at >= (index-1)*360000 && at < index*360000 && len(result.Cues) < timeline.MaxSegments {
+				result.Cues = append(result.Cues, timeline.Cue{At: at, End: end})
+			}
+		}
+	}) || !valid {
+		return nil
+	}
+	result.Valid = true
+	return &DanmakuMessage{payload: payload, existing: existing, result: result}
+}
+
+// Inject adds normalized advertisement cues, retaining every original protobuf field.
+func (m *DanmakuMessage) Inject(response *http.Response, cid, index uint64, ads []timeline.Segment, budget *membuffer.Budget) DanmakuResult {
+	result := m.result
+	if result.Closed {
+		return result
+	}
+	var addition []byte
+	var added []timeline.Cue
+	continuations := 0
+	// Recognition can finish while the upstream body is being read. Consult
+	// the result immediately before constructing cues, without adding a wait.
+	for _, ad := range ads {
+		cue, ok := timeline.SegmentCue(ad, index)
+		if !ok || m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] {
+			continue
+		}
+		addition = append(addition, Airborne(cid, cue.At, cue.End)...)
+		added = append(added, cue)
+		if ad.Start < float64((index-1)*360) {
+			continuations++
+		}
+		m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] = true
+	}
+	if len(addition) == 0 {
+		return result
+	}
+	if !WriteResponse(response, budget, m.payload, addition) {
+		return result
+	}
+	result.Added = len(added)
+	result.Continuations = continuations
+	result.Cues = append(result.Cues, added...)
+	return result
+}
+
+// Airborne encodes a mobile cue using millisecond timestamps and the Chronos text contract.
+func Airborne(cid uint64, start, end uint64) []byte {
+	// The ID namespace is deterministic and independent of the segment number.
+	id := uint64(900000000000000000) + start
+	var elem []byte
+	for _, field := range [][2]uint64{{1, id}, {2, start}, {3, 5}, {4, 50}, {5, 0xffffff}, {9, 11}, {13, 1310724}, {25, 1}, {26, cid}, {27, 1}} {
+		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
+	}
+	// The patched Chronos uses this exact text to trigger automatic seeking.
+	elem = AppendString(elem, 7, "空指部已就位")
+	elem = AppendString(elem, 10, "airborne:"+strconv.FormatUint(end, 10))
+	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))
+	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)
+}
