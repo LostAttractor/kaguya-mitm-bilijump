@@ -14,7 +14,11 @@ See [examples/dae.conf](../examples/dae.conf) for the full configuration, includ
 
 `api_url` is the full Chat Completions URL; the plugin does not append a path. HTTPS services and self-configured local HTTP models are supported. Requests use `model`, `messages` and `stream: false`; the response is read from `choices[0].message.content`. `api_key` can replace `api_key_env`, and `cookie` can replace `cookie_env`; the same secret cannot be configured from both sources. Local models without authentication can omit the API key.
 
-`task_timeout` covers the whole task, including video info, subtitles, optional audio download/transcription and model calls; the maximum is 10 minutes. `workers` is 1–16; `queue_size` is 1–1024; `cache_entries` is at least their sum and at most 8192. The cache TTL is at most 30 days; the failure retry interval is at least 1 second and no longer than the cache TTL. When the queue is full, the current danmaku is returned as usual, and later requests can try to enqueue again.
+`task_timeout` defaults to `120s`; the maximum is 10 minutes. It starts when a worker begins executing the task and covers the cloud query, video info, subtitles, optional audio download/transcription and model calls, excluding queueing time. API requests inherit the task deadline, and a timeout cancels calls that have not finished; there is no separate LLM timeout. This setting also determines [the coverage of short danmaku segments](#short-danmaku-windows). `workers` is 1–16; `queue_size` is 1–1024; `cache_entries` is at least their sum and at most 8192. The cache TTL is at most 30 days; the failure retry interval is at least 1 second and no longer than the cache TTL. When the queue is full, the current danmaku is returned as usual, and later requests can try to enqueue again.
+
+It is recommended to set `task_timeout` to an **integer multiple of 15 seconds**, such as `60s`, `120s` or `5m`, so that the end of the short-segment coverage range aligns with the fixed step. This is only a recommendation; other valid durations are still supported and are not rounded automatically.
+
+`wait_timeout` defaults to `0s` and only controls how long traditional fixed-segment responses for `pull_mode=0` wait; it must be non-negative and no greater than `task_timeout`. For example, `wait_timeout: 20s` lets such a request wait for the shared recognition task; for details, see [danmaku loading](#how-danmaku-loads-when-the-model-is-slow). Short-segment and explicit-range requests for `pull_mode=1/2` do not use this wait budget.
 
 `wait_timeout` and `task_timeout` are both business settings of `plugins.bilijump`. The host does not know about these two parameters; the Surge plugin's `script_timeout` and the sgmodule script `timeout` control the JS execution budget and are unrelated to the background recognition and response waiting here.
 
@@ -90,10 +94,10 @@ no recognition task is created either when the request path, Content-Type or fra
 
 ## How danmaku loads when the model is slow
 
-With the default `wait_timeout: 0s`:
+With the default `wait_timeout: 0s`, danmaku responses do not wait for the model:
 
 1. The AID/CID is taken from a mobile `PlayView` / `PlayViewUnite` request; after the playback response arrives, the current part's duration is reused and the task is enqueued early; if these endpoints are not hit, the danmaku request triggers it. Only the required video info and usable Cookies are copied, and the same video under the same client and credentials shares one task.
-2. The upstream is requested normally and regular danmaku is returned without waiting for the model. The background work uses the runtime HTTP client provided by the host, follows dae outbound routing, and is limited by a separate task budget.
+2. The upstream is requested normally and regular danmaku is returned without waiting for the model. The first segment table waits a bounded time for the cloud query; on a miss, while recognition is still running, the first-response timeline is subdivided according to the rules below. The background work uses the runtime HTTP client provided by the host, follows dae outbound routing, and is limited by a separate task budget.
 3. After recognition completes, danmaku segments in later requests can read the cache and receive airborne actions. When an ad spans multiple segments and its skip instruction has not been returned in an earlier segment, an action is added at the start of the later segment overlapping the ad, still targeting the ad's actual end time. Original danmaku and unknown protobuf fields are preserved.
 
 **Danmaku segments already returned to the client cannot be rewritten later.** The client may preload several segments, so the first playback may miss early ads, or even all ads in that playback. This plugin records observed successful segment responses and, when recognition completes or a segment is returned, reports which ads may have missed their start and which can still be caught up through later segments; these notices appear in the dae log and `status`, not as in-app notifications.
@@ -108,7 +112,9 @@ A segment is recorded once the plugin has finished processing a valid `DmSegMobi
 
 This plugin has no active refresh channel inside the player and does not control the playback time of a browser `<video>`.
 
-To make the first danmaku response carry results when possible, set a bounded duration such as `wait_timeout: 20s`, no greater than `task_timeout`. This budget starts when the current danmaku request enters the plugin and includes the wait for upstream response headers; it only waits for the shared task of the current video. On timeout, a full queue or recognition failure, the original response is returned. Waiting delays this danmaku response but does not block the video media stream or other requests; the client's own shorter timeouts still apply. Canceling one request only ends that request's wait; the background task keeps serving other requests and the cache.
+`pull_mode` is the fetch mode the client selects within the same `DmSegMobile` API; the plugin leaves request parameters unchanged. The traditional mode `pull_mode=0` (including when the field is omitted) requests fixed 6-minute segments by index and does not use the short segment table. A finite duration such as `wait_timeout: 20s` can be set so that these responses carry completed recognition results when possible. The budget starts when the current danmaku request enters the plugin and includes upstream time; a ready result is used immediately, and when recognition fails or the wait expires, normal danmaku is returned as usual. The client's own shorter timeouts still apply.
+
+Waiting only delays the current danmaku response; it does not block the video media stream or other requests. Canceling a danmaku request only ends that request's wait and does not cancel background recognition; the shared task continues to serve later requests and the cache, bounded by `task_timeout`.
 
 When successful subtitle metadata from mobile `DmView` or web `/x/player/wbi/v2` or `/x/player/v2` is observed, the task is enqueued early and reuses the subtitle URLs in it. These responses do not wait for the model.
 The subtitle list is scanned across all tracks, skipping unsupported URLs; non-machine-translated tracks are preferred, then tracks matching the original language, then CC subtitles within the same language, and server order is kept when conditions are equal. Translated subtitles are still used when they are the only ones.
@@ -116,6 +122,36 @@ Web observation requires the CID to match the request; AID/BVID provided in the 
 Subtitle URLs arriving later can be supplied to an already queued task; if the anonymous web subtitle query fails, newly arriving App subtitle metadata can also resume recognition, still with only one model call and without waiting for the failure backoff to expire. Playback-info prewarming, metadata reuse and the persistent cache improve first-round timing, but cannot guarantee that the model finishes before the client preloads.
 After a subtitle download fails, if the App later provides a different valid URL (for example, with updated signature parameters), recognition can resume immediately; a new URL received during the download can resume it at most once within the same task budget.
 The same failed URL does not trigger an immediate retry; a new URL also does not rerun a successful recognition or a model-stage failure. HTTP 401/403 from the subtitle CDN produces a hint that the URL may have become invalid and how to refresh metadata.
+
+## Short danmaku windows
+
+While recognition is not yet complete, this applies automatically to requests using `pull_mode=1/2`, with a fixed step of **15 seconds** and a coverage range that reuses `task_timeout`; there is no separate window switch or duration setting. When a local cache, cloud cache or current recognition result is ready, the original Bilibili segment table is kept, including results confirmed to have no ads; once the task has failed or ended, no further subdivision occurs.
+
+For example:
+
+```dae
+task_timeout: 120s
+```
+
+This inserts 15-second boundaries in the first 120 seconds of the current indexed segment. For example, an original table of `0, 120, 360 s` becomes `0, 15, 30 ... 120, 360 s`. `task_timeout: 60s` gives `0, 15, 30, 45, 60, 120, 360 s`. All original boundaries are kept, and no boundaries are added after the range ends; original intervals already shorter than 15 seconds are not enlarged. The range never extends past the end of the current table.
+
+Before the first response is committed, the cloud query gets one chance to wait, bounded by `cloud_timeout`; this budget starts when the current danmaku request enters the plugin and includes upstream waiting and queueing. On a hit, the original table is used; on a miss, a query failure, or when the wait budget expires, the plugin does not keep waiting for the model. Recognition state is then checked again, and short segments are used only while the task is still queued or running.
+
+The upstream request is left unchanged. `pull_mode=0` keeps the traditional indexed response; `pull_mode=1/2` selects segments by index when `pe=0`, and `ps` can be zero or a playback-position hint sent by iOS. The rules in the response are an increasing table of time boundaries, and the first two boundaries delimit what the first response covers. When rewritten, the first response contains the complete table of subsequent segments and keeps only the danmaku within the first interval; later responses cannot be relied on to re-plan the client's requests.
+
+When the client provides full millisecond `ps/pe`, upstream usually returns no rules; the requested interval is then used as the returned range, and normal danmaku are kept in full. Responses pass through unchanged for unknown modes, unknown rules, or boundaries beyond the requested interval. The first-response rewrite is not committed when danmaku are disabled, elements are corrupt, or body memory is insufficient.
+
+When the first response is shortened, the plugin keeps the original pre-rewrite danmaku in memory. Later explicit-interval requests that fall entirely within the range of this data are trimmed and returned locally, with airborne instructions appended according to the recognition result at that time. For example, if the original table is `0, 120, 360 s`, the first response's data only covers `0–120 s`; later intervals such as `15–30` and `30–45` can reuse the cache, while `120–360 s` still requests Bilibili. Later boundaries listed in the segment table cannot be treated as cached data.
+
+The danmaku cache is isolated by client, Cookie, login metadata, request options, and target endpoint, and is not written to disk. Each instance keeps at most 16 MiB, the entry count follows `cache_entries`, and usage also counts toward the host's body memory budget; entries are valid for 10 minutes, hits do not extend validity, and expired entries are cleaned up on cache access. A new first-table request fetches upstream data again; on a cache miss, insufficient range, or insufficient memory, Bilibili is requested normally. Stopping or reloading releases the cache.
+
+A timetable already sent continues to be honored, and airborne actions are added to later intervals once recognition completes; the next indexed request can use the original table directly. Segment ranges use video time while task budgets use elapsed time, and the two are not equivalent: queueing, playback speed, seeking, and preloading can still make danmaku return before the result. Changing the segment table does not actively cancel background recognition, nor does it change the caching and cloud write-back flow after success.
+
+Code updates require rebuilding and restarting dae; configuration-only changes can use `dae reload`, followed by reopening the video. Responses already in the App cache cannot be revoked. The client must support the first-response segment table; ignoring new boundaries can leave the remaining danmaku missing, and prefetching all intervals immediately can still miss the recognition result.
+
+Delivery statistics merge the time intervals actually returned; `returned_segments` lists only traditional six-minute segments that are fully covered, and short windows under the same index are not marked early as having returned the whole segment. `returned_ranges` in JSON uses milliseconds, while `contiguous_through/furthest_through` still use seconds. At most 1024 disjoint intervals are kept; beyond that, `coverage_incomplete` is set and unconfirmed delivery opportunities show `coverage_unknown`.
+
+`dae plugins bilijump status` shows the fixed step, the coverage range, and the returned contiguous range. In `--json`, `danmaku_window_ms` is `15000` and the coverage range is `task_timeout_ms`. During continuous playback, the coverage range should keep growing; also check that normal danmaku in the App look correct. Delivery status only shows that responses were processed; an actual ad skip still requires the recognition result, the airborne instruction, and client Chronos support to all take effect.
 
 ## Bilibili API returns 412
 
@@ -176,7 +212,7 @@ When the query fails or the record is invalid, local recognition continues if a 
 
 What is shared with the upstream is the per-CID result, not partitioned by model, Cookie or client. The cloud protocol has no TTL; locally, successful and skipped results are still kept for `cache_ttl`,
 so new cloud revisions are not queried while the local entry still hits. After the cloud cache URL, credentials or switch change, local keys from the old cloud cache context are not reused.
-With `wait_timeout: 0s`, the first danmaku does not wait for the cloud query either; to make this response wait for the result, use the existing bounded wait setting.
+For `pull_mode=1/2`, the first rewritable segment table gives the cloud query a wait of up to `cloud_timeout`, so that the original table is kept on a hit. Later explicit-interval requests add no such wait, and neither mode waits for model recognition. In the traditional `pull_mode=0` mode, waiting for cloud or model results is controlled solely by `wait_timeout`.
 
 In `status`, `success/cloud` indicates a cloud result, and ad intervals are shown as usual; `--json` also includes `source`, `model`,
 `cloud_write` (`pending/saved/failed/canceled`) and `cloud_error`. `Cloud:` separately shows counts of hits, misses, query failures, pending writebacks, saved writebacks and writeback failures.
@@ -225,7 +261,7 @@ The `Cookies` line in `status` shows whether automatic capture is on, whether lo
 
 **MITM can only obtain Cookies that requests actually carry.** The App's gRPC login metadata/access token cannot be used directly as a web `SESSDATA`. If a usable subtitle URL returned to the App has already been observed, the subtitles can be downloaded directly; otherwise `cookie_env` may be needed, or Bilibili can be visited in a logged-in browser on the same source device. Without ASR, missing subtitles or an expired login keep the original danmaku; with ASR enabled, audio transcription can be attempted. When the API requires a new WBI signature or requests are rate-limited, the original danmaku is still kept, and the log records the specific reason.
 
-Intervals returned by the model must be valid numbers within the current part's duration; overlapping intervals are merged. Airborne actions are added only to the 6-minute danmaku segments overlapping the ad, use the real CID, and avoid duplicating an existing action with the same target in the same response; while no valid instruction for the same ad has been returned in an earlier segment, the catch-up opportunity in later segments is kept. The model may misjudge; automatic skipping is performed on the client by the Chronos resources described above.
+Intervals returned by the model must be valid numbers within the current part's duration; overlapping intervals are merged. Airborne actions are added only to danmaku time windows overlapping the ad (6 minutes for traditional segments), use the real CID, and avoid duplicating an existing action with the same target in the same response; while no valid instruction for the same ad has been returned in an earlier window, the catch-up opportunity in later windows is kept. The model may misjudge; automatic skipping is performed on the client by the Chronos resources described above.
 
 ## Support scope and verification
 
@@ -277,7 +313,8 @@ JSON keeps raw seconds, not truncated to the text display precision. Main fields
 | Instance | `configured_model`, `task_timeout_ms`, `transcription: {enabled, provider, model}`, plus `cloud_cache`, `bilibili_api` and `cookies` statistics |
 | `tasks[]` | Video identifiers, title, `state`, `stage`, `reason`, `attempt`, time fields, `source` (`model/cloud`), `model`, `requested_model`, `segments` |
 | Subtitle input | `transcript_source`, `transcription_model`, `transcript_cached: true` on a hit; `metadata_source` is `playback/web_api/transcript_cache` |
-| Danmaku delivery | `danmaku.returned_segments`, `closed_segments`, `contiguous_through`, `furthest_through`, `last_response_at`, `ads`; suggestion states are `awaiting_segment/late_partial/late_unrecoverable/cue_returned/continuation_returned` |
+| Danmaku delivery | `danmaku.returned_segments`, `returned_ranges`, `closed_segments`, `contiguous_through`, `furthest_through`, `last_response_at`, `ads`; suggestion states are `awaiting_segment/late_partial/late_unrecoverable/cue_returned/continuation_returned/coverage_unknown` |
+| Short danmaku windows | `danmaku_window_ms` is the fixed step, and `task_timeout_ms` also determines the prefix range; returned intervals are in the danmaku delivery fields; see [window details](#short-danmaku-windows) |
 | Multiple contexts | `tasks[].contexts[]` keeps full snapshots of each task; the first entry corresponds to the task selected for the table, and a single context does not repeat it |
 
 The report includes all queued/running videos and up to 20 recently completed videos. `Current` counts actual task entries and can exceed the number of merged table rows; `cached` includes tasks that successfully returned an empty ad list. Disk results store only the hash key, intervals and expiry time, so the source, model and recognition time cannot be restored; delivery status can still be shown after a new danmaku request arrives.

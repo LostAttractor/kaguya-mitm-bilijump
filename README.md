@@ -2,7 +2,9 @@
 
 A standalone dae Go MITM plugin: it queries shared Bilijump ad intervals and, on a miss, recognizes embedded ads from Bilibili subtitles, with optional audio transcription through an OpenAI Whisper-compatible API or Cloudflare Workers AI. It appends airborne actions to mobile danmaku and replaces Chronos resources to support automatic skipping on the client.
 
-Recognition runs in the background by default, and danmaku responses do not wait for the model. Segments already returned cannot be rewritten later; later segments can receive a catch-up skip action while the ad has not ended. End-to-end compatibility with the real App still needs verification. See the [usage guide](docs/configuration.md) for configuration, caching, Cookie persistence and skipping limitations.
+Recognition runs in the background by default, and danmaku responses do not wait for the model; traditional fixed segments can be configured with a bounded wait through `wait_timeout`. The first rewritable segment table waits a bounded time for the cloud query so that a hit can be used directly. Segments already returned cannot be rewritten later; later segments can receive a catch-up skip action while the ad has not ended. End-to-end compatibility with the real App still needs verification. See the [usage guide](docs/configuration.md) for configuration, caching, Cookie persistence and skipping limitations.
+
+While recognition is not yet complete, [short danmaku windows](docs/configuration.md#short-danmaku-windows) are applied automatically to requests using `pull_mode=1/2`: fixed 15-second boundaries are inserted within the first `task_timeout` of the first-packet segment table, and later original boundaries are kept. When a local or cloud result is ready, the original table is kept. The client may still load ahead, so skipping ads on first playback is not guaranteed.
 
 Add `bilijump:example.com/dae-mitm-bilijump` to dae's `plugins.cfg`, then run `make` in the dae directory. See dae's `docs/en/user-guide/build-by-yourself.md` for Go workspace and multi-plugin build steps. The module path and the dae `v0.0.0` dependency are development placeholders; replace them with the actual path and a compatible version when publishing.
 
@@ -16,7 +18,7 @@ make check                       # formatting, go vet, full race tests
 make fuzz FUZZTIME=30s            # runs each target for 30 seconds
 ```
 
-`make fmt` recursively normalizes Go formatting; `TEST_ARGS` can pass test filters or coverage flags. Fuzz tests check protobuf raw-byte preservation, body memory release, ad intervals and millisecond rounding boundaries; failing inputs are saved by Go in the corresponding package's `testdata/fuzz` for reproduction.
+`make fmt` recursively normalizes Go formatting; `TEST_ARGS` can pass test filters or coverage flags. Fuzz tests check protobuf raw-byte preservation, short-window trimming, body memory release, ad intervals and millisecond rounding boundaries; failing inputs are saved by Go in the corresponding package's `testdata/fuzz` for reproduction.
 
 | Directory / entry point | Responsibility |
 | --- | --- |
