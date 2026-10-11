@@ -27,6 +27,6 @@ fmt-check:
 check: fmt-check vet test-race
 
 fuzz:
-	@for target in biliwire/FuzzDanmakuPreservation timeline/FuzzAdvertisementTimeline engine/FuzzCueSegmentBounds; do \
+	@for target in biliwire/FuzzDanmakuPreservation biliwire/FuzzDanmakuWindow timeline/FuzzAdvertisementTimeline engine/FuzzCueSegmentBounds engine/FuzzCueWindowBounds; do \
 		$(GO) test -run='^$$' -fuzz="^$${target#*/}$$" -fuzztime=$(FUZZTIME) -parallel=$(FUZZ_PARALLEL) ./internal/$${target%/*} || exit 1; \
 	done

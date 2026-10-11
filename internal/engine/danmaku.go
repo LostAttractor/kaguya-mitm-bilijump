@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 	"time"
@@ -20,21 +21,25 @@ const danmakuIdleTTL = 10 * time.Minute
 type danmakuProgress struct {
 	// Serialize cue selection through recording, after upstream body reads finish.
 	// Acquire this before p.mu; network reads never hold either lock.
-	releaseMu sync.Mutex
-	owner     *entry
-	seen      time.Time
-	returned  map[uint64]bool   // Segment index -> closed state.
-	cues      map[uint64]uint64 // Target milliseconds -> earliest observed cue.
-	warned    map[timeline.Segment]skipAdvice
+	releaseMu          sync.Mutex
+	owner              *entry
+	seen               time.Time
+	closed             map[uint64]bool   // Full legacy segments whose latest response was closed.
+	cues               map[uint64]uint64 // Target milliseconds -> earliest observed cue.
+	warned             map[timeline.Segment]skipAdvice
+	ranges             []timeline.Window // Sorted, merged response coverage.
+	coverageIncomplete bool
 }
 
 type danmakuStatus struct {
-	ReturnedSegments  []uint64     `json:"returned_segments"`
-	ClosedSegments    []uint64     `json:"closed_segments,omitempty"`
-	ContiguousThrough float64      `json:"contiguous_through"`
-	FurthestThrough   float64      `json:"furthest_through"`
-	LastResponseAt    time.Time    `json:"last_response_at"`
-	Ads               []skipAdvice `json:"ads,omitempty"`
+	ReturnedSegments   []uint64          `json:"returned_segments"`
+	ClosedSegments     []uint64          `json:"closed_segments,omitempty"`
+	ContiguousThrough  float64           `json:"contiguous_through"`
+	FurthestThrough    float64           `json:"furthest_through"`
+	LastResponseAt     time.Time         `json:"last_response_at"`
+	Ads                []skipAdvice      `json:"ads,omitempty"`
+	ReturnedRanges     []timeline.Window `json:"returned_ranges,omitempty"`
+	CoverageIncomplete bool              `json:"coverage_incomplete,omitzero"`
 }
 
 type skipAdvice struct {
@@ -44,29 +49,29 @@ type skipAdvice struct {
 	CueAt   float64          `json:"cue_at,omitzero"`
 }
 
-func (p *bilijump) beginDanmaku(key string) (*entry, *danmakuProgress) {
+func (p *bilijump) beginDanmaku(key string) *danmakuProgress {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// A fresh subtitle or retry may replace the entry after enqueue returns.
 	// Bind the observation to the current attempt under the same lock.
 	e := p.entries[key]
 	if e == nil {
-		return nil, nil
+		return nil
 	}
 	if e.danmaku == nil || time.Since(e.danmaku.seen) > danmakuIdleTTL {
-		e.danmaku = &danmakuProgress{owner: e, seen: time.Now(), returned: make(map[uint64]bool), cues: make(map[uint64]uint64), warned: make(map[timeline.Segment]skipAdvice)}
+		e.danmaku = &danmakuProgress{owner: e, seen: time.Now(), closed: make(map[uint64]bool), cues: make(map[uint64]uint64), warned: make(map[timeline.Segment]skipAdvice)}
 	}
-	return e, e.danmaku
+	return e.danmaku
 }
 
-// Called with p.mu held. A returned cue in an earlier segment makes a later
-// continuation unnecessary. The original segment and repeats of the earliest
-// cue's segment remain eligible, including after seeking or reloading.
-func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, index uint64) []timeline.Segment {
-	if progress.owner.danmaku != progress || index <= 1 {
+// Called with p.mu held. A returned cue in an earlier window makes a later
+// continuation unnecessary. Windows containing the earliest returned cue remain
+// eligible, including after seeking or reloading.
+func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timeline.Window) []timeline.Segment {
+	if progress.owner.danmaku != progress || window.Start == 0 {
 		return ads
 	}
-	boundary := (index - 1) * 360000
+	boundary := window.Start
 	pending := make([]timeline.Segment, 0, len(ads))
 	for _, ad := range ads {
 		at, returned := progress.cues[uint64(ad.End*1000)]
@@ -78,10 +83,8 @@ func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, index uint64
 	return pending
 }
 
+// recordDanmaku records the validated interval actually returned by Inject.
 func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, response biliwire.DanmakuResult) {
-	if !response.Valid {
-		return
-	}
 	p.mu.Lock()
 	// An idle expiry can retire an observation while an old request is in flight.
 	if p.stopped || progress.owner.danmaku != progress {
@@ -89,7 +92,21 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 		return
 	}
 	progress.seen = time.Now()
-	progress.returned[index] = response.Closed
+	window := response.Window
+	if index > 0 && window == timeline.SegmentWindow(index) {
+		if response.Closed {
+			progress.closed[index] = true
+		} else {
+			delete(progress.closed, index)
+		}
+	}
+	merged := mergeWindows(append(slices.Clone(progress.ranges), window))
+	if len(merged) <= 1024 {
+		progress.ranges = merged
+	} else {
+		// Do not invent coverage when fragmented observations exhaust the bound.
+		progress.coverageIncomplete = true
+	}
 	for _, cue := range response.Cues {
 		if previous, ok := progress.cues[cue.End]; ok {
 			progress.cues[cue.End] = min(previous, cue.At)
@@ -105,24 +122,21 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 
 func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 	progress := e.danmaku
-	if progress == nil || len(progress.returned) == 0 || now.Sub(progress.seen) > danmakuIdleTTL {
+	if progress == nil || len(progress.ranges) == 0 || now.Sub(progress.seen) > danmakuIdleTTL {
 		return nil
 	}
-	status := &danmakuStatus{LastResponseAt: progress.seen}
-	for index, closed := range progress.returned {
-		status.ReturnedSegments = append(status.ReturnedSegments, index)
-		if closed {
-			status.ClosedSegments = append(status.ClosedSegments, index)
+	status := &danmakuStatus{LastResponseAt: progress.seen, ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete}
+	for _, window := range status.ReturnedRanges {
+		status.FurthestThrough = float64(window.End) / 1000
+		if window.Start == 0 {
+			status.ContiguousThrough = float64(window.End) / 1000
 		}
-		status.FurthestThrough = max(status.FurthestThrough, float64(index*360))
-	}
-	slices.Sort(status.ReturnedSegments)
-	slices.Sort(status.ClosedSegments)
-	for index := uint64(1); ; index++ {
-		if _, ok := progress.returned[index]; !ok {
-			break
+		for index := (window.Start+359999)/360000 + 1; index*360000 <= window.End; index++ {
+			status.ReturnedSegments = append(status.ReturnedSegments, index)
+			if progress.closed[index] {
+				status.ClosedSegments = append(status.ClosedSegments, index)
+			}
 		}
-		status.ContiguousThrough = float64(index * 360)
 	}
 	if e.State == stateSuccess {
 		for _, ad := range e.ads {
@@ -137,28 +151,32 @@ func (progress *danmakuProgress) advice(ad timeline.Segment) skipAdvice {
 	first := uint64(ad.Start/360) + 1
 	if at, ok := progress.cues[uint64(ad.End*1000)]; ok {
 		result.State, result.CueAt, result.Segment = "cue_returned", float64(at)/1000, at/360000+1
-		if result.Segment > first {
+		if result.Segment > first || at > uint64((ad.Start+2)*1000) {
 			result.State = "continuation_returned"
 		}
 		return result
 	}
 	missedCue := false
 	for index := first; float64((index-1)*360) < ad.End; index++ {
-		cue, ok := timeline.SegmentCue(ad, index)
-		if !ok {
-			// Millisecond rounding can make just the first overlapping segment
-			// unusable. A later segment can still carry a continuation cue.
-			continue
+		window := timeline.SegmentWindow(index)
+		for _, part := range partitionWindow(window, progress.ranges) {
+			cue, ok := part.window.Cue(ad)
+			if !ok {
+				continue
+			}
+			if part.returned {
+				missedCue = true
+				continue
+			}
+			result.State, result.CueAt, result.Segment = "awaiting_segment", float64(cue.At)/1000, index
+			if missedCue {
+				result.State = "late_partial"
+			}
+			if progress.coverageIncomplete {
+				result.State = "coverage_unknown"
+			}
+			return result
 		}
-		if _, returned := progress.returned[index]; returned {
-			missedCue = true
-			continue
-		}
-		result.State, result.CueAt, result.Segment = "awaiting_segment", float64(cue.At)/1000, index
-		if missedCue {
-			result.State = "late_partial"
-		}
-		return result
 	}
 	return result
 }
@@ -194,13 +212,13 @@ func (p *bilijump) logDanmakuWarnings(task taskStatus, status *danmakuStatus) {
 		return
 	}
 	for _, advice := range status.Ads {
-		fields := log.Fields{"ad_start": videoTimestamp(advice.Ad.Start), "ad_end": videoTimestamp(advice.Ad.End), "returned_segments": segmentNumbers(status.ReturnedSegments), "playback": "unknown"}
+		fields := log.Fields{"ad_start": videoTimestamp(advice.Ad.Start), "ad_end": videoTimestamp(advice.Ad.End), "returned_segments": segmentNumbers(status.ReturnedSegments), "contiguous_through": videoTimestamp(status.ContiguousThrough), "playback": "unknown"}
 		if len(status.ClosedSegments) > 0 {
 			fields["closed_segments"] = segmentNumbers(status.ClosedSegments)
 		}
 		message := "all overlapping danmaku segments already returned without a skip cue; cannot update those responses"
 		if advice.State == "late_partial" {
-			message = "ad start segment already returned without a skip cue; waiting for a later overlapping segment"
+			message = "ad start interval already returned without a skip cue; waiting for an unreturned overlapping interval"
 			fields["next_segment"], fields["cue_at"] = advice.Segment, videoTimestamp(advice.CueAt)
 		} else {
 			fields["hint"] = "Seek to " + videoTimestamp(advice.Ad.End) + " manually if needed; fresh danmaku requests can still receive cues"
@@ -217,5 +235,49 @@ func cloneDanmaku(status *danmakuStatus) *danmakuStatus {
 	copy.ReturnedSegments = slices.Clone(status.ReturnedSegments)
 	copy.ClosedSegments = slices.Clone(status.ClosedSegments)
 	copy.Ads = slices.Clone(status.Ads)
+	copy.ReturnedRanges = slices.Clone(status.ReturnedRanges)
 	return &copy
+}
+
+func mergeWindows(windows []timeline.Window) []timeline.Window {
+	slices.SortFunc(windows, func(a, b timeline.Window) int { return cmp.Compare(a.Start, b.Start) })
+	merged := windows[:0]
+	for _, window := range windows {
+		if len(merged) == 0 || window.Start > merged[len(merged)-1].End {
+			merged = append(merged, window)
+		} else {
+			merged[len(merged)-1].End = max(merged[len(merged)-1].End, window.End)
+		}
+	}
+	return merged
+}
+
+type windowPart struct {
+	window   timeline.Window
+	returned bool
+}
+
+// Partition at observed response boundaries, preserving gaps as future injection
+// opportunities. Two replies with the same segment index can cover different gaps.
+func partitionWindow(window timeline.Window, coverage []timeline.Window) []windowPart {
+	var parts []windowPart
+	start := window.Start
+	for _, covered := range coverage {
+		if covered.End <= start {
+			continue
+		}
+		if covered.Start >= window.End {
+			break
+		}
+		if covered.Start > start {
+			parts = append(parts, windowPart{window: timeline.Window{Start: start, End: covered.Start}})
+		}
+		end := min(window.End, covered.End)
+		parts = append(parts, windowPart{window: timeline.Window{Start: max(start, covered.Start), End: end}, returned: true})
+		start = end
+	}
+	if start < window.End {
+		parts = append(parts, windowPart{window: timeline.Window{Start: start, End: window.End}})
+	}
+	return parts
 }

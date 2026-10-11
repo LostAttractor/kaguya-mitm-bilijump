@@ -79,6 +79,7 @@ type report struct {
 	ConfiguredModel string              `json:"configured_model,omitempty"`
 	TaskTimeoutMS   int64               `json:"task_timeout_ms,omitzero"`
 	Transcription   transcriptionStatus `json:"transcription"`
+	DanmakuWindowMS int64               `json:"danmaku_window_ms,omitzero"`
 	BilibiliAPI     biliAPIStatus       `json:"bilibili_api"`
 	Cookies         session.Status      `json:"cookies"`
 	CloudCache      cloudStatus         `json:"cloud_cache"`
@@ -107,6 +108,7 @@ func (p *bilijump) Report() any {
 	status.Transcription = transcriptionStatus{
 		Enabled: p.conf.ASRProvider != "", Provider: p.conf.ASRProvider, Model: safeTitle(p.conf.ASRModel),
 	}
+	status.DanmakuWindowMS = danmakuInterval.Milliseconds()
 	type keyedTask struct {
 		key string
 		taskReport

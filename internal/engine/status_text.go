@@ -33,6 +33,9 @@ func renderReport(state report) string {
 	} else {
 		fmt.Fprintln(&out, "ASR: disabled")
 	}
+	if state.DanmakuWindowMS > 0 {
+		fmt.Fprintf(&out, "Danmaku window: pending recognition only; window=%s; prefix=%s; original boundaries retained\n", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.TaskTimeoutMS)*time.Millisecond)
+	}
 	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d\n",
 		state.Queued, state.Running, state.Cached, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie)
 	fmt.Fprintf(&out, "Since activation: started=%d succeeded=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d\n",
@@ -371,6 +374,9 @@ func renderDanmaku(tasks []taskReport) string {
 			line += "; closed=" + segmentNumbers(dm.ClosedSegments)
 		}
 		lines = append(lines, line)
+		if dm.CoverageIncomplete {
+			lines = append(lines, task.identity+": response coverage exceeded the observation limit")
+		}
 		for _, advice := range dm.Ads {
 			var message string
 			switch advice.State {
@@ -381,9 +387,11 @@ func renderDanmaku(tasks []taskReport) string {
 			case "awaiting_segment":
 				message = fmt.Sprintf("waiting for segment %d; cue planned at %s", advice.Segment, videoTimestamp(advice.CueAt))
 			case "late_partial":
-				message = fmt.Sprintf("start segment already returned without a cue; best effort at %s if segment %d is requested", videoTimestamp(advice.CueAt), advice.Segment)
+				message = fmt.Sprintf("start interval already returned without a cue; best effort at %s if the remaining interval in segment %d is requested", videoTimestamp(advice.CueAt), advice.Segment)
 			case "late_unrecoverable":
 				message = "all overlapping segments already returned without a cue; seek manually or request fresh danmaku"
+			case "coverage_unknown":
+				message = "response coverage is incomplete; future delivery is unknown"
 			}
 			lines = append(lines, fmt.Sprintf("%s: ad %s–%s: %s", task.identity, videoTimestamp(advice.Ad.Start), videoTimestamp(advice.Ad.End), message))
 		}

@@ -70,6 +70,9 @@ func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
 		delete(p.entries, oldest)
 	}
 	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}
+	if p.conf.CloudCache {
+		state.cacheReady = make(chan struct{})
+	}
 	p.applyMetadataLocked(key, state)
 	select {
 	case p.queue <- job{key: key, video: v, cookie: cookie, entry: state}:
@@ -119,6 +122,7 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 	for _, state := range p.entries {
 		if !state.finished() {
 			state.State, state.FinishedAt = stateCanceled, time.Now()
+			state.finishCacheLookup()
 			close(state.done)
 		}
 	}

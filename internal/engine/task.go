@@ -17,6 +17,7 @@ import (
 type entry struct {
 	taskStatus
 	done        chan struct{}
+	cacheReady  chan struct{}      // Protected by p.mu; nil after lookup or task completion.
 	ads         []timeline.Segment // Immutable after completion.
 	expires     time.Time
 	used        time.Time
@@ -26,6 +27,15 @@ type entry struct {
 }
 
 func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
+
+// Caller holds p.mu. Wake first responses once a cloud miss permits local
+// recognition, or after a terminal result (including a cloud hit) is published.
+func (e *entry) finishCacheLookup() {
+	if e.cacheReady != nil {
+		close(e.cacheReady)
+		e.cacheReady = nil
+	}
+}
 
 type job struct {
 	key      string // Same video, configuration and credential isolation as entries.
@@ -91,6 +101,7 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 			p.totals.Failed++
 		}
 	}
+	state.finishCacheLookup()
 	return state.taskStatus
 }
 

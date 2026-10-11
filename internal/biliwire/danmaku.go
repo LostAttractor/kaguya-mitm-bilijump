@@ -14,7 +14,8 @@ import (
 
 // DanmakuResult describes cues present in the response, without claiming client playback.
 type DanmakuResult struct {
-	Valid, Closed bool
+	Closed        bool
+	Window        timeline.Window
 	Added         int
 	Continuations int
 	Cues          []timeline.Cue
@@ -26,12 +27,13 @@ type DanmakuMessage struct {
 	payload  []byte
 	existing map[string]bool
 	result   DanmakuResult
+	original *DanmakuResult
 }
 
-// ParseDanmaku reads cues and closed-state metadata for a validated segment index.
+// ParseDanmaku reads cues and closed-state metadata for a validated interval.
 // It returns nil for malformed protobuf and borrows payload until Inject returns.
-func ParseDanmaku(payload []byte, index uint64) *DanmakuMessage {
-	result := DanmakuResult{}
+func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
+	result := DanmakuResult{Window: window}
 	// DmSegMobileReply.state=1 means danmaku is closed. Respect it and
 	// preserve the original response instead of reporting an unusable cue.
 	state, _, validState := OptionalNumber(payload, 2)
@@ -39,7 +41,7 @@ func ParseDanmaku(payload []byte, index uint64) *DanmakuMessage {
 		return nil
 	}
 	if state != 0 {
-		result.Valid, result.Closed = true, true
+		result.Closed = true
 		return &DanmakuMessage{result: result}
 	}
 	existing := make(map[string]bool)
@@ -69,19 +71,20 @@ func ParseDanmaku(payload []byte, index uint64) *DanmakuMessage {
 		content, _ := Bytes(elem, 7)
 		if atOK && actionOK && string(content) == "空指部已就位" && strings.HasPrefix(string(action), "airborne:") {
 			end, err := strconv.ParseUint(strings.TrimPrefix(string(action), "airborne:"), 10, 64)
-			if err == nil && end > at && end <= timeline.MaxVideoSeconds*1000 && at >= (index-1)*360000 && at < index*360000 && len(result.Cues) < timeline.MaxSegments {
+			if err == nil && end > at && end <= timeline.MaxVideoSeconds*1000 && at >= window.Start && at < window.End && len(result.Cues) < timeline.MaxSegments {
 				result.Cues = append(result.Cues, timeline.Cue{At: at, End: end})
 			}
 		}
 	}) || !valid {
 		return nil
 	}
-	result.Valid = true
 	return &DanmakuMessage{payload: payload, existing: existing, result: result}
 }
 
+func (m *DanmakuMessage) Window() timeline.Window { return m.result.Window }
+
 // Inject adds normalized advertisement cues, retaining every original protobuf field.
-func (m *DanmakuMessage) Inject(response *http.Response, cid, index uint64, ads []timeline.Segment, budget *membuffer.Budget) DanmakuResult {
+func (m *DanmakuMessage) Inject(response *http.Response, cid uint64, ads []timeline.Segment, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
 	if result.Closed {
 		return result
@@ -92,21 +95,24 @@ func (m *DanmakuMessage) Inject(response *http.Response, cid, index uint64, ads 
 	// Recognition can finish while the upstream body is being read. Consult
 	// the result immediately before constructing cues, without adding a wait.
 	for _, ad := range ads {
-		cue, ok := timeline.SegmentCue(ad, index)
+		cue, ok := result.Window.Cue(ad)
 		if !ok || m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] {
 			continue
 		}
 		addition = append(addition, Airborne(cid, cue.At, cue.End)...)
 		added = append(added, cue)
-		if ad.Start < float64((index-1)*360) {
+		if ad.Start < float64(result.Window.Start)/1000 {
 			continuations++
 		}
 		m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] = true
 	}
-	if len(addition) == 0 {
+	if len(addition) == 0 && m.original == nil {
 		return result
 	}
 	if !WriteResponse(response, budget, m.payload, addition) {
+		if m.original != nil {
+			return *m.original
+		}
 		return result
 	}
 	result.Added = len(added)

@@ -31,3 +31,35 @@ func FuzzCueSegmentBounds(f *testing.F) {
 		}
 	})
 }
+
+func FuzzCueWindowBounds(f *testing.F) {
+	for _, window := range []timeline.Window{{Start: 0, End: 30000}, {Start: 33785, End: 63785}, {Start: 359999, End: 360001}} {
+		f.Add(10.0, 70.0, window.Start, window.End)
+	}
+	f.Fuzz(func(t *testing.T, start, end float64, left, right uint64) {
+		window := timeline.Window{Start: left, End: right}
+		if !(start >= 0 && end > start && end <= timeline.MaxVideoSeconds) || !window.Valid() {
+			t.Skip()
+		}
+		ad := timeline.Segment{Start: start, End: end}
+		cue, ok := window.Cue(ad)
+		if ok && (cue.At < left || cue.At >= right || cue.At >= cue.End || cue.End != uint64(end*1000)) {
+			t.Fatalf("cue escaped window: %+v %+v %+v", ad, window, cue)
+		}
+		// A hypothetical client can still request this window. Mark only its
+		// complement as returned and ensure advice does not hide this opportunity.
+		if ok {
+			var returned []timeline.Window
+			if left > 0 {
+				returned = append(returned, timeline.Window{End: left})
+			}
+			if right < timeline.MaxVideoSeconds*1000 {
+				returned = append(returned, timeline.Window{Start: right, End: timeline.MaxVideoSeconds * 1000})
+			}
+			advice := (&danmakuProgress{ranges: returned}).advice(ad)
+			if advice.State == "late_unrecoverable" {
+				t.Fatalf("available window lost: ad=%+v window=%+v cue=%+v", ad, window, cue)
+			}
+		}
+	})
+}

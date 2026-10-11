@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"github.com/daeuniverse/dae/component/plugin"
@@ -54,7 +53,6 @@ func TestMobilePlaybackPrefetchAndSubtitleUpgrade(t *testing.T) {
 	for _, path := range []string{playViewPath, playUnitePath} {
 		t.Run(path, func(t *testing.T) {
 			conf := testConfig(t)
-			conf.WaitTimeout = time.Second
 			p := newTestPlugin(t, conf)
 			payload := biliwire.AppendNumber(biliwire.AppendNumber(nil, 1, 100), 2, 200)
 			if path == playUnitePath {

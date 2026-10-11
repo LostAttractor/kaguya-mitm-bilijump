@@ -32,10 +32,37 @@ func ParseVideoIDs(payload []byte) (Video, bool) {
 	return v, ok && v.Aid > 0 && v.Aid <= math.MaxInt64 && v.CID > 0 && v.CID <= math.MaxInt64
 }
 
-// ParseDMRequest validates a mobile danmaku request and its optional segment index.
-func ParseDMRequest(payload []byte, requireSegment bool) (Video, uint64, bool) {
+// DMRequest describes the interval requested by the client. Live
+// DmSegMobile requests use millisecond PS/PE in pull modes 1 and 2. An omitted
+// end (including an iOS playback-position hint in PS), or mode 0, selects a
+// six-minute segment by index.
+type DMRequest struct {
+	Index    uint64
+	PS       uint64
+	PE       uint64
+	PullMode uint64
+}
+
+func (r DMRequest) Window() timeline.Window {
+	switch r.PullMode {
+	case 0:
+		return timeline.SegmentWindow(r.Index)
+	case 1, 2:
+		if r.PE == 0 {
+			return timeline.SegmentWindow(r.Index)
+		}
+		return timeline.Window{Start: r.PS, End: r.PE}
+	default:
+		return timeline.Window{}
+	}
+}
+
+// ParseDMRequest validates identifiers and segmentation fields. A range-based
+// request may omit segment_index; do not turn it into a fabricated wire index.
+func ParseDMRequest(payload []byte, requireSegment bool) (Video, DMRequest, bool) {
 	var v Video
-	var kind, index uint64
+	var request DMRequest
+	var kind uint64
 	ok := Fields(payload, func(num protowire.Number, wireType protowire.Type, value []byte) {
 		if wireType != protowire.VarintType {
 			return
@@ -49,8 +76,23 @@ func ParseDMRequest(payload []byte, requireSegment bool) (Video, uint64, bool) {
 		case 3:
 			kind = n
 		case 4:
-			index = n
+			request.Index = n
 		}
 	})
-	return v, index, ok && v.Aid > 0 && v.Aid <= math.MaxInt64 && v.CID > 0 && v.CID <= math.MaxInt64 && kind == 1 && (!requireSegment || index > 0 && index <= timeline.MaxVideoSeconds/360)
+	identifiersOK := ok && v.Aid > 0 && v.Aid <= math.MaxInt64 && v.CID > 0 && v.CID <= math.MaxInt64 && kind == 1
+	if !requireSegment {
+		return v, request, identifiersOK
+	}
+	for _, field := range []struct {
+		number protowire.Number
+		value  *uint64
+	}{{6, &request.PS}, {7, &request.PE}, {8, &request.PullMode}} {
+		value, _, valid := OptionalNumber(payload, field.number)
+		*field.value = value
+		ok = ok && valid
+	}
+	rangeOK := request.PS < request.PE && request.PE <= timeline.MaxVideoSeconds*1000
+	indexOK := request.Index > 0 && request.Index <= timeline.MaxVideoSeconds/360
+	ok = ok && request.PullMode <= math.MaxInt32 && (request.PE == 0 && request.PS <= timeline.MaxVideoSeconds*1000 || rangeOK)
+	return v, request, identifiersOK && ok && (indexOK || request.Index == 0 && rangeOK)
 }

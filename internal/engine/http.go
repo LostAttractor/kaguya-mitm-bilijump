@@ -9,16 +9,14 @@ import (
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
-	log "github.com/sirupsen/logrus"
 )
 
 type interceptedRequest struct {
 	path    string
 	video   biliwire.Video
-	index   uint64
+	danmaku biliwire.DMRequest
 	payload []byte
 }
 
@@ -58,7 +56,7 @@ func readInterceptedRequest(r *http.Request, budget *membuffer.Budget) (intercep
 	case playViewPath:
 		info.video, ok = biliwire.ParseVideoIDs(payload)
 	default:
-		info.video, info.index, ok = biliwire.ParseDMRequest(payload, path == dmSegmentPath)
+		info.video, info.danmaku, ok = biliwire.ParseDMRequest(payload, path == dmSegmentPath)
 	}
 	if !ok {
 		info.path = ""
@@ -80,14 +78,13 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			source = h
 		}
 		cookie := p.cookies.SelectFor(source, r)
-		deadline := time.Now().Add(p.conf.WaitTimeout)
+		started := time.Now()
 		info, view := readInterceptedRequest(r, p.budget)
 		defer view.Close()
-		var state *entry
 		var progress *danmakuProgress
 		if info.path == dmSegmentPath {
-			if state = p.enqueue(source, cookie, info.video); state != nil {
-				state, progress = p.beginDanmaku(p.taskKey(source, cookie, info.video))
+			if p.enqueue(source, cookie, info.video) != nil {
+				progress = p.beginDanmaku(p.taskKey(source, cookie, info.video))
 			}
 		}
 		response, err := next(e)
@@ -119,54 +116,10 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 				}
 			}
 		case dmSegmentPath:
-			if state != nil {
-				p.processDanmaku(r, response, info.video.CID, info.index, deadline, state, progress)
+			if progress != nil {
+				p.processDanmaku(r, response, info.video.CID, info.danmaku, started, progress)
 			}
 		}
 		return response, nil
-	}
-}
-
-func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid, index uint64, deadline time.Time, state *entry, progress *danmakuProgress) {
-	if r.Context().Err() != nil {
-		return
-	}
-	payload, view, ok := biliwire.ReadResponse(response, p.budget)
-	defer view.Close()
-	if !ok {
-		return
-	}
-	message := biliwire.ParseDanmaku(payload, index)
-	if message == nil {
-		return
-	}
-	if wait := time.Until(deadline); p.conf.WaitTimeout > 0 && wait > 0 {
-		timer := time.NewTimer(wait)
-		select {
-		case <-state.done:
-		case <-timer.C:
-		case <-r.Context().Done():
-		}
-		timer.Stop()
-	}
-	progress.releaseMu.Lock()
-	defer progress.releaseMu.Unlock()
-	p.mu.Lock()
-	active := progress.owner
-	snapshot := active.taskStatus
-	var ads []timeline.Segment
-	if active.State == stateSuccess && r.Context().Err() == nil {
-		ads = progress.pendingAds(active.ads, index)
-	}
-	p.mu.Unlock()
-	result := message.Inject(response, cid, index, ads, p.budget)
-	if result.Added > 0 {
-		p.mu.Lock()
-		p.totals.Injected += uint64(result.Added)
-		p.mu.Unlock()
-		p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": index, "cues": result.Added, "continuation_cues": result.Continuations})
-	}
-	if r.Context().Err() == nil {
-		p.recordDanmaku(progress, index, result)
 	}
 }

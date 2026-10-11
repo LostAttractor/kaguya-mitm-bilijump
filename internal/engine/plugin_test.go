@@ -252,9 +252,8 @@ func TestAsyncSingleflightAndCachedMobileCues(t *testing.T) {
 	}
 }
 
-func TestWaitCancellationDoesNotCancelRecognition(t *testing.T) {
+func TestRequestCancellationDoesNotCancelRecognition(t *testing.T) {
 	conf := testConfig(t)
-	conf.WaitTimeout = time.Second
 	p := newTestPlugin(t, conf)
 	entered, release := make(chan struct{}), make(chan struct{})
 	startWorker(t, p, fixtureClient(t, func(r *http.Request) (*http.Response, error) {
@@ -266,48 +265,31 @@ func TestWaitCancellationDoesNotCancelRecognition(t *testing.T) {
 		}
 		return modelResponse(`{"ads":[{"start_time":10,"end_time":20}]}`), nil
 	}, nil))
-	ctx, cancel := context.WithCancel(context.Background())
-	result := make(chan *http.Response, 1)
-	go func() { result <- callMobile(t, p, dmRequest(ctx, 200, 1), nil) }()
-	await(t, entered)
-	select {
-	case <-result:
-		t.Fatal("bounded wait returned before completion or cancellation")
-	default:
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	response := callMobile(t, p, dmRequest(ctx, 200, 1), func(*plugin.Exchange) (*http.Response, error) {
+		await(t, entered)
+		cancel()
+		return dmResponse(), nil
+	})
+	if hasCue(t, response) {
+		t.Fatal("canceled request got a pending cue")
 	}
-	second := make(chan *http.Response, 1)
-	go func() { second <- callMobile(t, p, dmRequest(context.Background(), 200, 1), nil) }()
-	cancel()
-	select {
-	case response := <-result:
-		if hasCue(t, response) {
-			t.Fatal("canceled request got a pending cue")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("request cancellation did not stop waiting")
+	if hasCue(t, callMobile(t, p, dmRequest(t.Context(), 200, 1), nil)) {
+		t.Fatal("pending model supplied a cue")
 	}
 	state := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 	close(release)
 	await(t, state.done)
-	select {
-	case response := <-second:
-		if !hasCue(t, response) {
-			t.Fatal("waiting request did not receive the completed cue")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("completion did not release the other waiter")
-	}
 	if !hasCue(t, callMobile(t, p, dmRequest(context.Background(), 200, 1), nil)) {
 		t.Fatal("request cancellation canceled shared recognition")
 	}
 }
 
-func TestWaitTimeoutKeepsOriginalResponse(t *testing.T) {
+func TestQueuedRecognitionDoesNotDelayDanmaku(t *testing.T) {
 	conf := testConfig(t)
-	conf.WaitTimeout = 20 * time.Millisecond
 	p := newTestPlugin(t, conf)
-	// The worker is intentionally not activated: the wait must be bounded
-	// even when a job remains queued, and must leave the original body usable.
+	// A queued job must not delay the response or consume its original body.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -408,7 +390,6 @@ func TestCookieIsolationAndPersistentResults(t *testing.T) {
 
 func TestObservedPlayerWarmsMobileCacheWithoutWaiting(t *testing.T) {
 	conf := testConfig(t)
-	conf.WaitTimeout = time.Second
 	p := newTestPlugin(t, conf)
 	r, _ := http.NewRequest("GET", "https://api.bilibili.com/x/player/wbi/v2?aid=100&cid=200", nil)
 	r.Header.Set("Cookie", "SESSDATA=fixture")

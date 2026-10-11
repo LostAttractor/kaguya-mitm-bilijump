@@ -42,7 +42,7 @@ func TestGRPCTrailerFailureAfterBodyRead(t *testing.T) {
 			response.Body = trailerAtEOF{io.NopCloser(bytes.NewReader(raw)), response.Trailer}
 			switch kind {
 			case "danmaku":
-				if result := prepareDanmaku(response, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); result.Valid || result.Added != 0 {
+				if result := prepareDanmaku(response, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); result.Window.Valid() || result.Added != 0 {
 					t.Fatal("error arriving in trailers became a successful danmaku response")
 				}
 			case "playback":

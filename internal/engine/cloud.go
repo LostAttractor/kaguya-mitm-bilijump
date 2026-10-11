@@ -114,6 +114,9 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 		default:
 			p.cloud.Misses++
 		}
+		if !hit {
+			task.entry.finishCacheLookup()
+		}
 		snapshot := task.entry.taskStatus
 		p.mu.Unlock()
 		if hit {

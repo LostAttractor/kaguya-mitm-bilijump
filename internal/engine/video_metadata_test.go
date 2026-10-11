@@ -84,7 +84,6 @@ func TestPlaybackMetadataAvoidsRejectedWebLookup(t *testing.T) {
 	for _, path := range []string{playViewPath, playUnitePath} {
 		t.Run(path, func(t *testing.T) {
 			conf := testConfig(t)
-			conf.WaitTimeout = time.Second
 			p := newTestPlugin(t, conf)
 			plan := p.Plan()
 			observeViewForTest(t, p, biliwire.AppendNumber(nil, 1, 100), viewMetadataFixture(100))

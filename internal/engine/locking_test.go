@@ -54,7 +54,7 @@ func TestLogHooksCanReadStatus(t *testing.T) {
 				case "enqueue":
 					p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 201})
 				case "danmaku":
-					p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Valid: true})
+					p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
 				case "cookie restore":
 					selectTestCookie(p, "192.0.2.1")
 				case "cookie save":

@@ -209,7 +209,6 @@ func TestCloudMissWritesCompatibleResultsAfterPublishingSuccess(t *testing.T) {
 	for _, data := range []string{`{"ads":[{"start_time":10,"end_time":20}]}`, `{"ads":[]}`} {
 		t.Run(data, func(t *testing.T) {
 			c := cloudTestConfig(t)
-			c.WaitTimeout = time.Second
 			p := newTestPlugin(t, c)
 			entered, release := make(chan struct{}), make(chan struct{})
 			client := fixtureClient(t, func(*http.Request) (*http.Response, error) {

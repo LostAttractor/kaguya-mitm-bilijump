@@ -40,8 +40,8 @@ func FuzzDanmakuPreservation(f *testing.F) {
 			t.Fatal("valid fixture frame could not be read")
 		}
 		var result DanmakuResult
-		if message := ParseDanmaku(decoded, 1); message != nil {
-			result = message.Inject(response, 200, 1, []timeline.Segment{{Start: 10, End: 20}}, budget)
+		if message := ParseDanmaku(decoded, timeline.SegmentWindow(1)); message != nil {
+			result = message.Inject(response, 200, []timeline.Segment{{Start: 10, End: 20}}, budget)
 		}
 		got, err := io.ReadAll(response.Body)
 		response.Body.Close()

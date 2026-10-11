@@ -81,7 +81,6 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 			for _, encodingHeader := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/h2=%v/encoding_header=%v", hostname, h2, encodingHeader), func(t *testing.T) {
 					conf := testConfig(t)
-					conf.WaitTimeout = time.Second
 					p := newTestPlugin(t, conf)
 					startWorker(t, p, fixtureClient(t, func(*http.Request) (*http.Response, error) {
 						return modelResponse(`{"ads":[{"start_time":10,"end_time":20}]}`), nil
@@ -126,6 +125,9 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 							if err != nil || !bytes.Equal(body, original) {
 								t.Error("intercepted request was not preserved")
 							}
+							// Finish recognition during the simulated upstream latency.
+							state := p.enqueue("", "", biliwire.Video{Aid: 100, CID: 200})
+							await(t, state.done)
 							response := dmResponse()
 							response.ProtoMajor, response.ProtoMinor = 1, 1
 							response.ContentLength = -1
