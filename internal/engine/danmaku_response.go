@@ -14,7 +14,7 @@ import (
 
 const danmakuInterval = 15 * time.Second
 
-func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid uint64, request biliwire.DMRequest, started time.Time, progress *danmakuProgress) {
+func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid uint64, request biliwire.DMRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) {
 	if r.Context().Err() != nil {
 		return
 	}
@@ -84,6 +84,13 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid 
 		p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "cues": result.Added, "continuation_cues": result.Continuations})
 	}
 	if r.Context().Err() == nil {
+		if result.Window.End < window.End {
+			p.mu.Lock()
+			if !p.stopped {
+				p.danmakuCache.put(cacheKey, payload, window, time.Now(), p.conf.CacheEntries, p.budget)
+			}
+			p.mu.Unlock()
+		}
 		p.recordDanmaku(progress, request.Index, result)
 	}
 }

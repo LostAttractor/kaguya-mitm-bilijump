@@ -82,7 +82,7 @@ func (m *DanmakuMessage) SubdividePrefix(step, span uint64, upstream []uint64) *
 		return m
 	}
 	window.End = rules[1]
-	payload, ok := sliceDanmaku(m.payload, window, rules)
+	payload, ok := SliceDanmaku(m.payload, window, rules)
 	if !ok {
 		return m
 	}
@@ -92,10 +92,10 @@ func (m *DanmakuMessage) SubdividePrefix(step, span uint64, upstream []uint64) *
 	return next
 }
 
-// sliceDanmaku preserves unrelated fields byte-for-byte. Field 4 is replaced,
-// never appended to its existing repeated values. Elements outside the declared
-// interval are removed; an ambiguous progress field cancels the entire rewrite.
-func sliceDanmaku(raw []byte, window timeline.Window, rules []uint64) ([]byte, bool) {
+// SliceDanmaku selects elements in a validated window, preserving unrelated
+// fields byte-for-byte. It replaces field 4 with rules, or removes it when rules
+// is empty, as in explicit-range replies. Ambiguous progress cancels the rewrite.
+func SliceDanmaku(raw []byte, window timeline.Window, rules []uint64) ([]byte, bool) {
 	out := make([]byte, 0, len(raw))
 	for len(raw) > 0 {
 		num, kind, tagSize := protowire.ConsumeTag(raw)
@@ -128,6 +128,8 @@ func sliceDanmaku(raw []byte, window timeline.Window, rules []uint64) ([]byte, b
 	for _, at := range rules {
 		encoded = protowire.AppendVarint(encoded, at)
 	}
-	out = protowire.AppendBytes(protowire.AppendTag(out, 4, protowire.BytesType), encoded)
+	if len(rules) > 0 {
+		out = protowire.AppendBytes(protowire.AppendTag(out, 4, protowire.BytesType), encoded)
+	}
 	return out, true
 }

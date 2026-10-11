@@ -55,21 +55,22 @@ const (
 )
 
 type bilijump struct {
-	conf        config
-	log         *log.Entry
-	cloud       cloudStatus
-	api         biliAPIStatus
-	apiGate     chan struct{}
-	metadata    map[string]observedMetadata
-	transcripts transcriptCache
-	totals      totals
-	mu          sync.Mutex
-	entries     map[string]*entry
-	cookies     *session.Cache
-	budget      *membuffer.Budget
-	queue       chan job
-	stopped     bool
-	persistMu   sync.Mutex
+	conf         config
+	log          *log.Entry
+	cloud        cloudStatus
+	api          biliAPIStatus
+	apiGate      chan struct{}
+	metadata     map[string]observedMetadata
+	transcripts  transcriptCache
+	danmakuCache danmakuCache
+	totals       totals
+	mu           sync.Mutex
+	entries      map[string]*entry
+	cookies      *session.Cache
+	budget       *membuffer.Budget
+	queue        chan job
+	stopped      bool
+	persistMu    sync.Mutex
 	// Protected by mu; only recent version/edition fallback warnings are kept.
 	chronosWarnings []chronosWarning
 }
@@ -95,6 +96,7 @@ func (p *bilijump) Close() error {
 	p.mu.Lock()
 	p.stopped = true
 	p.transcripts = transcriptCache{}
+	p.danmakuCache.clear()
 	p.mu.Unlock()
 	p.cookies.Close()
 	return nil
@@ -105,7 +107,7 @@ func (p *bilijump) Plan() plugin.Plan {
 	for _, host := range []string{"grpc.biliapi.net", "app.bilibili.com", "api.bilibili.com", "www.bilibili.com"} {
 		scope = append(scope, plugin.HostRule{Host: host, Ports: []uint16{80, 443}})
 	}
-	plan := plugin.Plan{Scopes: []plugin.HTTPScope{{Scope: scope, PreserveRoute: true}}}
+	plan := plugin.Plan{Scopes: []plugin.HTTPScope{{Scope: scope}}}
 	// Keep the upstream sgmodule's prerequisite rejects. These alternate API
 	// hosts are outside its MITM scope; allowing them bypasses the handlers.
 	// Use ordinary exact-domain routing, including its DNS mapping semantics.

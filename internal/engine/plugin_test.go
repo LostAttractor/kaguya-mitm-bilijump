@@ -56,7 +56,9 @@ func newTestPlugin(t *testing.T, conf config) *bilijump {
 	if err := conf.validate(); err != nil {
 		t.Fatal(err)
 	}
-	return newPlugin(conf, nil, testBodyMemory, nil)
+	p := newPlugin(conf, nil, testBodyMemory, nil)
+	t.Cleanup(func() { _ = p.Close() })
+	return p
 }
 
 func startWorker(t *testing.T, p *bilijump, client *http.Client) func() {

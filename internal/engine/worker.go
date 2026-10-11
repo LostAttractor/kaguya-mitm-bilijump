@@ -119,6 +119,7 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.transcripts = transcriptCache{}
+	p.danmakuCache.clear()
 	for _, state := range p.entries {
 		if !state.finished() {
 			state.State, state.FinishedAt = stateCanceled, time.Now()

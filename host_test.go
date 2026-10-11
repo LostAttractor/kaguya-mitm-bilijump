@@ -52,7 +52,8 @@ func TestPublicHostComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer host.Close()
-	if len(host.Status()) != 1 || host.Status()[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPInspect || host.Match("model.test", 443) != mitm.HTTPBypass {
+	// Cached danmaku can return before selecting an upstream route.
+	if len(host.Status()) != 1 || host.Status()[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPRequest || host.Match("model.test", 443) != mitm.HTTPBypass {
 		t.Fatal("external plugin was not composed correctly")
 	}
 	commands := bilijump.Plugin.Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
