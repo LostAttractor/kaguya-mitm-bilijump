@@ -81,21 +81,8 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		started := time.Now()
 		info, view := readInterceptedRequest(r, p.budget)
 		defer view.Close()
-		var progress *danmakuProgress
-		var cacheKey [32]byte
 		if info.path == dmSegmentPath {
-			if p.enqueue(source, cookie, info.video) != nil {
-				key := p.taskKey(source, cookie, info.video)
-				progress = p.beginDanmaku(key)
-				cacheKey = danmakuCacheKey(key, r, info.payload)
-				if progress != nil {
-					if response := p.cachedDanmakuResponse(r, info.danmaku, cacheKey); response != nil {
-						r.Body.Close()
-						p.processDanmaku(r, response, info.video.CID, info.danmaku, started, progress, cacheKey)
-						return response, nil
-					}
-				}
-			}
+			return p.serveDanmaku(e, next, source, cookie, info, started)
 		}
 		response, err := next(e)
 		if info.path == playViewPath || info.path == playUnitePath {
@@ -124,10 +111,6 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 				if info.video.SubtitleURL = mobileSubtitleURL(payload); info.video.SubtitleURL != "" {
 					p.enqueue(source, cookie, info.video)
 				}
-			}
-		case dmSegmentPath:
-			if progress != nil {
-				p.processDanmaku(r, response, info.video.CID, info.danmaku, started, progress, cacheKey)
 			}
 		}
 		return response, nil

@@ -14,7 +14,7 @@ import (
 
 const danmakuInterval = 15 * time.Second
 
-func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid uint64, request biliwire.DMRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) {
+func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info interceptedRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) {
 	if r.Context().Err() != nil {
 		return
 	}
@@ -23,6 +23,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid 
 	if !ok {
 		return
 	}
+	request := info.danmaku
 	rules, valid := biliwire.SegmentRules(payload)
 	window, known := biliwire.ResponseWindow(request, rules)
 	if !valid || !known {
@@ -76,7 +77,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, cid 
 		ads = progress.pendingAds(active.ads, message.Window())
 	}
 	p.mu.Unlock()
-	result := message.Inject(response, cid, ads, p.budget)
+	result := message.Inject(response, info.video.CID, ads, p.budget)
 	if result.Added > 0 {
 		p.mu.Lock()
 		p.totals.Injected += uint64(result.Added)
