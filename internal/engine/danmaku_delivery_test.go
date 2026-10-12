@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 )
@@ -34,7 +36,7 @@ func cacheDanmakuAds(t *testing.T, p *bilijump, source, cookie string, cid uint6
 	return e
 }
 
-func TestDanmakuSuppressesOnlyLaterCuesForSameAd(t *testing.T) {
+func TestDanmakuContinuationIsConsumedOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		ads     []timeline.Segment
@@ -42,7 +44,8 @@ func TestDanmakuSuppressesOnlyLaterCuesForSameAd(t *testing.T) {
 		want    [][]timeline.Cue
 	}{
 		{"original retries", []timeline.Segment{{Start: 300, End: 420}}, []uint64{1, 2, 1, 2}, [][]timeline.Cue{{{At: 302000, End: 420000}}, nil, {{At: 302000, End: 420000}}, nil}},
-		{"earliest continuation retries", []timeline.Segment{{Start: 300, End: 800}}, []uint64{2, 3, 2, 1, 2, 3}, [][]timeline.Cue{{{At: 360000, End: 800000}}, nil, {{At: 360000, End: 800000}}, {{At: 302000, End: 800000}}, nil, nil}},
+		{"continuation retries", []timeline.Segment{{Start: 300, End: 800}}, []uint64{2, 3, 2, 1, 2, 3}, [][]timeline.Cue{{{At: 360000, End: 800000}}, nil, nil, {{At: 302000, End: 800000}}, nil, nil}},
+		{"out of order continuation", []timeline.Segment{{Start: 300, End: 800}}, []uint64{3, 2, 3, 1}, [][]timeline.Cue{{{At: 720000, End: 800000}}, nil, nil, {{At: 302000, End: 800000}}}},
 		{"independent ads", []timeline.Segment{{Start: 300, End: 390}, {Start: 400, End: 450}}, []uint64{1, 2, 2}, [][]timeline.Cue{{{At: 302000, End: 390000}}, {{At: 402000, End: 450000}}, {{At: 402000, End: 450000}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,7 +56,7 @@ func TestDanmakuSuppressesOnlyLaterCuesForSameAd(t *testing.T) {
 			original.Body.Close()
 			var total uint64
 			for i, index := range tc.indices {
-				response := callMobile(t, p, dmRequest(context.Background(), 200, index), nil)
+				response := callMobile(t, p, dmRequest(t.Context(), 200, index), nil)
 				if len(tc.want[i]) == 0 {
 					view, err := plugin.SnapshotBody(&response.Body, biliwire.MaxBody, testBodyMemory)
 					defer view.Close()
@@ -70,6 +73,44 @@ func TestDanmakuSuppressesOnlyLaterCuesForSameAd(t *testing.T) {
 				t.Fatalf("counted suppressed cues: %d want %d", got, total)
 			}
 		})
+	}
+}
+
+func TestDanmakuFailedRewritePreservesContinuation(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	p.budget = membuffer.NewBudget(1 << 20)
+	cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 300, End: 420}})
+	restoreBudget := func() {}
+	t.Cleanup(func() { restoreBudget() })
+	response := callMobile(t, p, dmRequest(t.Context(), 200, 2), func(e *plugin.Exchange) (*http.Response, error) {
+		e.Request.Body.Close()
+		response := dmResponse()
+		// Preserve enough memory to read the existing reply, but deny allocation
+		// of a replacement containing the continuation.
+		view, err := plugin.SnapshotBody(&response.Body, biliwire.MaxBody, p.budget)
+		defer view.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		limit := p.budget.UseLimit(p.budget.Status().Used)
+		restoreBudget = sync.OnceFunc(limit.Close)
+		return response, nil
+	})
+	if cues := readCues(t, response); len(cues) != 0 || p.budget.Status().Denied == 0 {
+		t.Fatalf("failed rewrite returned cues=%v budget=%+v", cues, p.budget.Status())
+	}
+	dm := p.Report().(report).Tasks[0].Danmaku
+	if dm == nil || !reflect.DeepEqual(dm.ReturnedSegments, []uint64{2}) {
+		t.Fatalf("valid original response was not recorded: %+v", dm)
+	}
+	restoreBudget()
+	want := []timeline.Cue{{At: 360000, End: 420000}}
+	for range 2 {
+		cues := readCues(t, callMobile(t, p, dmRequest(t.Context(), 200, 2), nil))
+		if !reflect.DeepEqual(cues, want) {
+			t.Fatalf("continuation after failed rewrite=%v want=%v", cues, want)
+		}
+		want = nil
 	}
 }
 
@@ -125,73 +166,78 @@ func TestDanmakuCueSuppressionContextAndExpiry(t *testing.T) {
 
 type danmakuReleaseHook struct {
 	entered, release chan struct{}
+	segment          uint64
+	once             sync.Once
 }
 
 func (*danmakuReleaseHook) Levels() []log.Level { return []log.Level{log.InfoLevel} }
 
 func (hook *danmakuReleaseHook) Fire(event *log.Entry) error {
-	if event.Message == "airborne cues added to danmaku" && event.Data["segment"] == uint64(1) {
-		close(hook.entered)
-		<-hook.release
+	if event.Message == "airborne cues added to danmaku" && event.Data["segment"] == hook.segment {
+		hook.once.Do(func() {
+			close(hook.entered)
+			<-hook.release
+		})
 	}
 	return nil
 }
 
 func TestDanmakuConcurrentCueSelectionAndRecording(t *testing.T) {
-	for _, cancelOriginal := range []bool{false, true} {
-		t.Run(map[bool]string{false: "returned", true: "canceled before release"}[cancelOriginal], func(t *testing.T) {
-			p := newTestPlugin(t, testConfig(t))
-			e := cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 300, End: 420}})
-			progress := beginDanmakuForTest(t, p, e)
-			logger, _ := test.NewNullLogger()
-			hook := &danmakuReleaseHook{entered: make(chan struct{}), release: make(chan struct{})}
-			logger.AddHook(hook)
-			p.log = log.NewEntry(logger)
-			var once sync.Once
-			release := func() { once.Do(func() { close(hook.release) }) }
-			t.Cleanup(release)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			first, second := make(chan *http.Response, 1), make(chan *http.Response, 1)
-			go func() { first <- callMobile(t, p, dmRequest(ctx, 200, 1), nil) }()
-			await(t, hook.entered)
-			// The earlier response has selected its cue but has not recorded it.
-			// Selection by another handler must remain serialized until recording.
-			if progress.releaseMu.TryLock() {
-				progress.releaseMu.Unlock()
-				t.Fatal("cue selection was unlocked before recording")
-			}
-			read := make(chan struct{})
-			go func() {
-				second <- callMobile(t, p, dmRequest(context.Background(), 200, 2), func(e *plugin.Exchange) (*http.Response, error) {
-					e.Request.Body.Close()
-					response := dmResponse()
-					response.Body = &beforeReadBody{ReadCloser: response.Body, before: func() { close(read) }}
-					return response, nil
-				})
-			}()
-			await(t, read) // Body reads remain independent of cue serialization.
-			if cancelOriginal {
-				cancel()
-			}
-			release()
-			for i, done := range []chan *http.Response{first, second} {
-				select {
-				case response := <-done:
-					cues := readCues(t, response)
-					if i == 1 {
-						var want []timeline.Cue
-						if cancelOriginal {
-							want = []timeline.Cue{{At: 360000, End: 420000}}
-						}
-						if !reflect.DeepEqual(cues, want) {
-							t.Fatalf("concurrent continuation=%v want=%v", cues, want)
-						}
-					}
-				case <-time.After(3 * time.Second):
-					t.Fatal("response blocked")
+	for _, firstIndex := range []uint64{1, 2, 3} {
+		for _, cancelOriginal := range []bool{false, true} {
+			t.Run(fmt.Sprintf("first=%d/canceled=%t", firstIndex, cancelOriginal), func(t *testing.T) {
+				p := newTestPlugin(t, testConfig(t))
+				e := cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 300, End: 800}})
+				progress := beginDanmakuForTest(t, p, e)
+				logger, _ := test.NewNullLogger()
+				hook := &danmakuReleaseHook{entered: make(chan struct{}), release: make(chan struct{}), segment: firstIndex}
+				logger.AddHook(hook)
+				p.log = log.NewEntry(logger)
+				release := sync.OnceFunc(func() { close(hook.release) })
+				t.Cleanup(release)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				first, second := make(chan *http.Response, 1), make(chan *http.Response, 1)
+				go func() { first <- callMobile(t, p, dmRequest(ctx, 200, firstIndex), nil) }()
+				await(t, hook.entered)
+				// The earlier response has selected its cue but has not recorded it.
+				// Selection by another handler must remain serialized until recording.
+				if progress.releaseMu.TryLock() {
+					progress.releaseMu.Unlock()
+					t.Fatal("cue selection was unlocked before recording")
 				}
-			}
-		})
+				read := make(chan struct{})
+				go func() {
+					second <- callMobile(t, p, dmRequest(t.Context(), 200, 2), func(e *plugin.Exchange) (*http.Response, error) {
+						e.Request.Body.Close()
+						response := dmResponse()
+						response.Body = &beforeReadBody{ReadCloser: response.Body, before: func() { close(read) }}
+						return response, nil
+					})
+				}()
+				await(t, read) // Body reads remain independent of cue serialization.
+				if cancelOriginal {
+					cancel()
+				}
+				release()
+				for i, done := range []chan *http.Response{first, second} {
+					select {
+					case response := <-done:
+						cues := readCues(t, response)
+						if i == 1 {
+							var want []timeline.Cue
+							if cancelOriginal {
+								want = []timeline.Cue{{At: 360000, End: 800000}}
+							}
+							if !reflect.DeepEqual(cues, want) {
+								t.Fatalf("concurrent continuation=%v want=%v", cues, want)
+							}
+						}
+					case <-time.After(3 * time.Second):
+						t.Fatal("response blocked")
+					}
+				}
+			})
+		}
 	}
 }

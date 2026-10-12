@@ -64,9 +64,9 @@ func (p *bilijump) beginDanmaku(key string) *danmakuProgress {
 	return e.danmaku
 }
 
-// Called with p.mu held. A returned cue in an earlier window makes a later
-// continuation unnecessary. Windows containing the earliest returned cue remain
-// eligible, including after seeking or reloading.
+// Called with p.mu held. Any returned cue consumes further continuations for
+// that ad, including retries and out-of-order requests. Windows containing the
+// original ad start remain eligible after seeking or reloading.
 func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timeline.Window) []timeline.Segment {
 	if progress.owner.danmaku != progress || window.Start == 0 {
 		return ads
@@ -75,7 +75,7 @@ func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timel
 	pending := make([]timeline.Segment, 0, len(ads))
 	for _, ad := range ads {
 		at, returned := progress.cues[uint64(ad.End*1000)]
-		if ad.Start < float64(boundary)/1000 && returned && at >= uint64(ad.Start*1000) && at < boundary {
+		if ad.Start < float64(boundary)/1000 && returned && at >= uint64(ad.Start*1000) {
 			continue
 		}
 		pending = append(pending, ad)

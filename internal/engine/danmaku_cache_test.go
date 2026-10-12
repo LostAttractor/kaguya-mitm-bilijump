@@ -140,6 +140,37 @@ func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
 	}
 }
 
+func TestDanmakuCacheConsumesContinuationOnce(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	requests := 0
+	upstream := func(e *plugin.Exchange) (*http.Response, error) {
+		requests++
+		e.Request.Body.Close()
+		return rangeResponse([]uint64{0, 120000, 360000}), nil
+	}
+	cachedResponseData(t, callMobile(t, p, rangeRequest(t, 200, biliwire.DMRequest{Index: 1, PullMode: 1}), upstream))
+	cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 20, End: 80}})
+	for i, tc := range []struct {
+		start uint64
+		want  []timeline.Cue
+	}{
+		{30000, []timeline.Cue{{At: 30000, End: 80000}}},
+		{30000, nil},
+		{45000, nil},
+		{15000, []timeline.Cue{{At: 22000, End: 80000}}},
+		{15000, []timeline.Cue{{At: 22000, End: 80000}}},
+	} {
+		request := biliwire.DMRequest{PS: tc.start, PE: tc.start + 15000, PullMode: 1}
+		_, _, cues := cachedResponseData(t, callMobile(t, p, rangeRequest(t, 200, request), upstream))
+		if !reflect.DeepEqual(cues, tc.want) {
+			t.Fatalf("request %d at %d: cues=%v want=%v", i, tc.start, cues, tc.want)
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("cached ranges reached upstream: %d requests", requests)
+	}
+}
+
 func TestDanmakuCacheIsolationAndRefresh(t *testing.T) {
 	for _, change := range []string{"none", "source", "cookie", "auth metadata", "request option", "video", "host", "legacy mode", "unknown mode", "range outside cache", "fresh table"} {
 		t.Run(change, func(t *testing.T) {
