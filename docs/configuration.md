@@ -322,7 +322,8 @@ Subtitle source, model, intervals and elapsed time all belong to the same attemp
 
 When ASR is enabled, unavailable subtitles first trigger an audio fallback attempt; the table above shows the final result. An empty response without access evidence is not inferred as no subtitles. `retry cooldown` means cooling down, and `awaiting request` means waiting for a new request. Cloud writeback failures are reported separately, and successful local results remain usable.
 
-JSON keeps raw seconds, not truncated to the text display precision. Main fields:
+`status --json` returns an object containing `plugins` and `buffer_memory`. Each instance's `details` in `plugins` contains the report described below; the top-level `buffer_memory` holds host-provided process-wide buffer statistics and is kept even when there are no active instances.
+The report keeps raw seconds, not truncated to the text display precision. Main fields:
 
 | Scope | Fields |
 | --- | --- |
