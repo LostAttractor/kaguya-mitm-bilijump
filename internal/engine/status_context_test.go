@@ -13,6 +13,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/api"
 	"github.com/daeuniverse/dae/component/plugin"
 )
 
@@ -54,8 +55,8 @@ func TestReportGroupsConflictingVideoContexts(t *testing.T) {
 			t.Fatalf("context diagnostics leaked %s", secret)
 		}
 	}
-	services := plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
-		return []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: detail}}, nil
+	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: detail}}}, nil
 	}}
 	command := Commands(services)[0]
 	var output bytes.Buffer
@@ -83,12 +84,12 @@ func TestReportGroupsConflictingVideoContexts(t *testing.T) {
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	var instances []plugin.InstanceStatus
-	if err := json.Unmarshal(output.Bytes(), &instances); err != nil {
+	var pluginStatus api.PluginStatus
+	if err := json.Unmarshal(output.Bytes(), &pluginStatus); err != nil {
 		t.Fatal(err)
 	}
 	var decoded report
-	if err := json.Unmarshal(instances[0].Details, &decoded); err != nil || len(decoded.Tasks) != 1 || len(decoded.Tasks[0].Contexts) != 2 || decoded.Tasks[0].Contexts[1].Title != title {
+	if err := json.Unmarshal(pluginStatus.Plugins[0].Details, &decoded); err != nil || len(decoded.Tasks) != 1 || len(decoded.Tasks[0].Contexts) != 2 || decoded.Tasks[0].Contexts[1].Title != title {
 		t.Fatalf("JSON lost grouped context details: %v\n%s", err, output.String())
 	}
 }

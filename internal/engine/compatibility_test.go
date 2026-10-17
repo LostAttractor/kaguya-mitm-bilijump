@@ -23,10 +23,10 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	mitmca "github.com/daeuniverse/dae/component/ca"
 	"github.com/daeuniverse/dae/component/mitm"
-	mitmca "github.com/daeuniverse/dae/component/mitm/ca"
-	"github.com/daeuniverse/dae/component/mitm/surge"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/plugins/surge"
 )
 
 func TestRoutingPrerequisitesMatchSurgeModule(t *testing.T) {

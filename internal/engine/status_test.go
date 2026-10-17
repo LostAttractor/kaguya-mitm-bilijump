@@ -14,6 +14,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/api"
 	"github.com/daeuniverse/dae/component/plugin"
 	daelog "github.com/daeuniverse/dae/pkg/logger"
 	log "github.com/sirupsen/logrus"
@@ -47,8 +48,8 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		t.Fatalf("native subtitle status was lost or marked as ASR: %+v", snapshot)
 	}
 	detail, _ := json.Marshal(snapshot)
-	command := Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
-		return []plugin.InstanceStatus{{ID: "personal", Type: "bilijump", State: "active", Details: detail}}, nil
+	command := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "personal", Type: "bilijump", State: "active", Details: detail}}}, nil
 	}})[0]
 	var output bytes.Buffer
 	command.SetOut(&output)

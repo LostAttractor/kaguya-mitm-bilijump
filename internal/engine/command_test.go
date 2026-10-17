@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/api"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/jedib0t/go-pretty/v6/text"
 )
@@ -28,8 +29,8 @@ func (w *failFirstWrite) Write(p []byte) (int, error) {
 }
 
 func TestStatusPropagatesOutputFailure(t *testing.T) {
-	services := plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
-		return []plugin.InstanceStatus{{ID: "bilijump", State: "active", Details: json.RawMessage(`{}`)}}, nil
+	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", State: "active", Details: json.RawMessage(`{}`)}}}, nil
 	}}
 	for _, args := range [][]string{{}, {"--json"}} {
 		command := Commands(services)[0]
@@ -58,8 +59,8 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 		]
 	}`)
 	details = json.RawMessage(strings.ReplaceAll(string(details), "FUTURE", time.Now().Add(time.Minute).Format(time.RFC3339)))
-	services := plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
-		return []plugin.InstanceStatus{{ID: "bilijump", State: "active", Type: "bilijump", Details: details}}, nil
+	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", State: "active", Type: "bilijump", Details: details}}}, nil
 	}}
 	command := Commands(services)[0]
 	var output bytes.Buffer
@@ -122,12 +123,12 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	var instances []plugin.InstanceStatus
-	if err := json.Unmarshal(output.Bytes(), &instances); err != nil || len(instances) != 1 {
+	var pluginStatus api.PluginStatus
+	if err := json.Unmarshal(output.Bytes(), &pluginStatus); err != nil || len(pluginStatus.Plugins) != 1 {
 		t.Fatalf("JSON status: %v, %s", err, output.String())
 	}
 	var state report
-	if err := json.Unmarshal(instances[0].Details, &state); err != nil {
+	if err := json.Unmarshal(pluginStatus.Plugins[0].Details, &state); err != nil {
 		t.Fatal(err)
 	}
 	if state.Tasks[0].Segments[1] != (timeline.Segment{Start: 310.125, End: 330.5}) || !strings.Contains(state.Tasks[2].Error, "no subtitle tracks") || !strings.HasSuffix(state.Tasks[1].Title, "名字？") {

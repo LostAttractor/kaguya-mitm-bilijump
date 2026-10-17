@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
+	"github.com/daeuniverse/dae/api"
 	"github.com/daeuniverse/dae/component/plugin"
 )
 
@@ -21,8 +22,8 @@ func runStatusCommand(t *testing.T, snapshot report, asJSON bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
-		return []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: details}}, nil
+	command := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: details}}}, nil
 	}})[0]
 	if asJSON {
 		command.SetArgs([]string{"--json"})
@@ -82,12 +83,12 @@ func TestASRStatusDuringFallbackAndFailure(t *testing.T) {
 					}
 				}
 				raw := runStatusCommand(t, snapshot, true)
-				var instances []plugin.InstanceStatus
-				if err := json.Unmarshal([]byte(raw), &instances); err != nil || len(instances) != 1 {
+				var pluginStatus api.PluginStatus
+				if err := json.Unmarshal([]byte(raw), &pluginStatus); err != nil || len(pluginStatus.Plugins) != 1 {
 					t.Fatalf("invalid JSON status: %v, %s", err, raw)
 				}
 				var decoded report
-				if err := json.Unmarshal(instances[0].Details, &decoded); err != nil || decoded.Transcription != snapshot.Transcription || len(decoded.Tasks) != 1 || decoded.Tasks[0].TranscriptSource != provider || decoded.Tasks[0].TranscriptionModel != p.conf.ASRModel {
+				if err := json.Unmarshal(pluginStatus.Plugins[0].Details, &decoded); err != nil || decoded.Transcription != snapshot.Transcription || len(decoded.Tasks) != 1 || decoded.Tasks[0].TranscriptSource != provider || decoded.Tasks[0].TranscriptionModel != p.conf.ASRModel {
 					t.Fatalf("JSON status lost transcription details: %v, %s", err, raw)
 				}
 				for _, secret := range []string{"asr-secret", "private-session", "192.0.2.1", "secret=signed", "asr.test", "sponsor promotion"} {

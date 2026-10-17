@@ -16,20 +16,20 @@ func Commands(services plugin.CommandServices) []*cobra.Command {
 	command := &cobra.Command{
 		Use: "status", Short: "Show Bilijump recognition tasks, BV identifiers and outcomes.", Args: cobra.NoArgs, SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			instances, err := services.Status(cmd.Context())
+			snapshot, err := services.Status(cmd.Context())
 			if err != nil {
 				return err
 			}
 			if asJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
 				encoder.SetIndent("", "  ")
-				return encoder.Encode(instances)
+				return encoder.Encode(snapshot)
 			}
-			if len(instances) == 0 {
+			if len(snapshot.Plugins) == 0 {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), "Bilijump: no active instances")
 				return err
 			}
-			for i, instance := range instances {
+			for i, instance := range snapshot.Plugins {
 				var state report
 				if len(instance.Details) == 0 || string(instance.Details) == "null" {
 					return fmt.Errorf("plugins.%s: missing Bilijump status", instance.ID)

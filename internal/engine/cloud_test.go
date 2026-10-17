@@ -19,6 +19,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/api"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/config_parser"
 	log "github.com/sirupsen/logrus"
@@ -450,8 +451,8 @@ func TestCloudConfigurationAndNamespace(t *testing.T) {
 		t.Fatal("cloud credential leaked into status")
 	}
 	var output bytes.Buffer
-	command := Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
-		return []plugin.InstanceStatus{{ID: "test", Details: raw}}, nil
+	command := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "test", Details: raw}}}, nil
 	}})[0]
 	command.SetOut(&output)
 	if err := command.Execute(); err != nil || !strings.Contains(output.String(), "Cloud: hit=") {

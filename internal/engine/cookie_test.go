@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/daeuniverse/dae/api"
 	"github.com/daeuniverse/dae/component/plugin"
 )
 
@@ -38,8 +39,8 @@ func TestCookieStatusSourcesAndPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
-		return []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: detail}}, nil
+	command := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: detail}}}, nil
 	}})[0]
 	var output bytes.Buffer
 	command.SetOut(&output)

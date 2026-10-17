@@ -12,8 +12,9 @@ import (
 	"time"
 
 	bilijump "example.com/dae-mitm-bilijump"
+	"github.com/daeuniverse/dae/api"
+	mitmca "github.com/daeuniverse/dae/component/ca"
 	"github.com/daeuniverse/dae/component/mitm"
-	mitmca "github.com/daeuniverse/dae/component/mitm/ca"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/component/pluginhost"
 	"github.com/daeuniverse/dae/pkg/config_parser"
@@ -53,10 +54,10 @@ func TestPublicHostComposition(t *testing.T) {
 	}
 	defer host.Close()
 	// Cached danmaku can return before selecting an upstream route.
-	if len(host.Status()) != 1 || host.Status()[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPRequest || host.Match("model.test", 443) != mitm.HTTPBypass {
+	if snapshot := host.Status(); len(snapshot.Plugins) != 1 || snapshot.Plugins[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPRequest || host.Match("model.test", 443) != mitm.HTTPBypass {
 		t.Fatal("external plugin was not composed correctly")
 	}
-	commands := bilijump.Plugin.Commands(plugin.CommandServices{Status: func(context.Context) ([]plugin.InstanceStatus, error) {
+	commands := bilijump.Plugin.Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
 		return host.Status(), nil
 	}})
 	if len(commands) != 1 || commands[0].Name() != "status" {
