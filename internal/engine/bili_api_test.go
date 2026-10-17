@@ -67,7 +67,7 @@ func TestBiliCooldownDoesNotBlockCloud(t *testing.T) {
 	state := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
 	await(t, state.done)
 	s := p.Report().(report)
-	if state.State != stateSuccess || state.Source != "cloud" || s.BilibiliAPI.Requests != 0 || s.BilibiliAPI.Suppressed != 0 {
+	if state.State != stateSuccess || state.Source != "cloud" || s.BilibiliAPI.Requests != 0 || s.BilibiliAPI.Suppressed != 1 || s.Tasks[0].SkipMode != skipUnknownDuration {
 		t.Fatalf("API cooldown blocked shared cache: %+v", s)
 	}
 }

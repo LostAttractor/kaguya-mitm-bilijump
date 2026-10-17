@@ -130,7 +130,7 @@ func TestObservedViewMetadataIsPageAndContextBound(t *testing.T) {
 	observeViewForTest(t, p, biliwire.AppendString(nil, 2, bvidForAid(100)), viewMetadataFixture(100))
 	first := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 	second := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 201})
-	if first.duration != 720 || second.duration != 360 {
+	if first.Duration != 720 || second.Duration != 360 {
 		t.Fatal("archive total or wrong page used as duration")
 	}
 	for _, tc := range []struct {
@@ -141,7 +141,7 @@ func TestObservedViewMetadataIsPageAndContextBound(t *testing.T) {
 		{"192.0.2.1", "SESSDATA=another-login", biliwire.Video{Aid: 100, CID: 200}},
 		{"192.0.2.1", "", biliwire.Video{Aid: 100, CID: 202}},
 	} {
-		if state := p.enqueue(tc.source, tc.cookie, tc.v); state.duration != 0 || state.Title != "" {
+		if state := p.enqueue(tc.source, tc.cookie, tc.v); state.Duration != 0 || state.Title != "" {
 			t.Fatal("metadata crossed page/client/credential boundary")
 		}
 	}
@@ -244,7 +244,7 @@ func TestObservedMetadataBoundAndExpiry(t *testing.T) {
 	}
 	p.mu.Unlock()
 	state := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 7})
-	if state.duration != 0 {
+	if state.Duration != 0 {
 		t.Fatal("expired metadata reused")
 	}
 	for _, duration := range []float64{-1, 0, timeline.MaxVideoSeconds + 1} {

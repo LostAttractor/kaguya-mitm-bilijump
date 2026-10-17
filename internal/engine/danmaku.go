@@ -115,7 +115,7 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 		}
 	}
 	warnings := takeDanmakuWarnings(progress.owner)
-	snapshot := progress.owner.taskStatus
+	snapshot := progress.owner.snapshot()
 	p.mu.Unlock()
 	p.logDanmakuWarnings(snapshot, warnings)
 }
@@ -138,7 +138,7 @@ func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 			}
 		}
 	}
-	if e.State == stateSuccess {
+	if e.State == stateSuccess && !shortVideo(e.Duration) {
 		for _, ad := range e.ads {
 			status.Ads = append(status.Ads, progress.advice(ad))
 		}

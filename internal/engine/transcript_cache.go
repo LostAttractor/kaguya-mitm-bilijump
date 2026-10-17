@@ -115,12 +115,15 @@ func (p *bilijump) cachedTranscript(task *job) (transcriptInput, bool) {
 		return transcriptInput{}, false
 	}
 	state := task.entry
-	if timeline.ValidDuration(state.duration) && math.Abs(state.duration-input.Duration) > 1 {
+	if timeline.ValidDuration(state.Duration) && math.Abs(state.Duration-input.Duration) > 1 {
 		// Reject changed timelines, allowing web whole seconds vs App milliseconds.
 		p.transcripts.remove(task.key)
 		return transcriptInput{}, false
 	}
 	state.AID, state.BVID = input.AID, input.BVID
+	if !timeline.ValidDuration(state.Duration) {
+		state.Duration = input.Duration
+	}
 	if state.Title == "" {
 		state.Title = input.Title
 	}

@@ -16,8 +16,9 @@ import (
 )
 
 type cachedResult struct {
-	Ads     []timeline.Segment `json:"ads"`
-	Expires time.Time          `json:"expires"`
+	Ads      []timeline.Segment `json:"ads"`
+	Expires  time.Time          `json:"expires"`
+	Duration float64            `json:"duration,omitzero"`
 }
 
 func (p *bilijump) loadCache() {
@@ -45,11 +46,21 @@ func (p *bilijump) loadCache() {
 		if err != nil || len(decoded) != 32 || !result.Expires.After(now) || result.Expires.After(now.Add(p.conf.CacheTTL)) {
 			continue
 		}
+		if result.Duration != 0 && !timeline.ValidDuration(result.Duration) {
+			continue
+		}
 		ads, err := timeline.Normalize(result.Ads, timeline.MaxVideoSeconds)
 		if err != nil {
 			continue
 		}
-		state := &entry{done: make(chan struct{}), State: stateSuccess, Ads: len(ads), ads: ads, expires: result.Expires, used: now}
+		state := &entry{done: make(chan struct{}), State: stateSuccess, Source: "cache", Duration: result.Duration, Ads: len(ads), ads: ads, expires: result.Expires, used: now}
+		if result.Duration != 0 {
+			state.MetadataSource = "local_cache"
+		}
+		if shortVideo(result.Duration) {
+			state.State, state.Reason = stateSkipped, "short_video"
+			state.ads, state.Ads = []timeline.Segment{}, 0
+		}
 		close(state.done)
 		p.entries[key] = state
 		if len(p.entries) >= p.conf.CacheEntries {
@@ -68,8 +79,8 @@ func (p *bilijump) saveCache() {
 	data := make(map[string]cachedResult)
 	now := time.Now()
 	for key, state := range p.entries {
-		if state.State == stateSuccess && now.Before(state.expires) {
-			data[key] = cachedResult{state.ads, state.expires}
+		if (state.State == stateSuccess || state.State == stateSkipped) && now.Before(state.expires) {
+			data[key] = cachedResult{Ads: state.ads, Expires: state.expires, Duration: state.Duration}
 		}
 	}
 	p.mu.Unlock()

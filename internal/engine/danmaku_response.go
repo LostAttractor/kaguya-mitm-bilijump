@@ -54,7 +54,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info
 	original := message
 	if initial {
 		p.mu.Lock()
-		pending := !progress.owner.finished()
+		pending := !progress.owner.finished() && !shortVideo(progress.owner.Duration)
 		p.mu.Unlock()
 		if pending {
 			// iOS chooses all later intervals from the first partition table.
@@ -66,18 +66,19 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info
 	defer progress.releaseMu.Unlock()
 	p.mu.Lock()
 	active := progress.owner
-	if active.finished() {
+	policy := active.playbackPolicy()
+	if active.finished() || policy.mode == skipShortVideo {
 		// Recognition can finish while preparing a different table. Prefer
 		// the original response and its full cue range whenever it is ready.
 		message = original
 	}
-	snapshot := active.taskStatus
+	snapshot := active.snapshot()
 	var ads []timeline.Segment
-	if active.State == stateSuccess && r.Context().Err() == nil {
+	if active.State == stateSuccess && policy.mode != skipShortVideo && r.Context().Err() == nil {
 		ads = progress.pendingAds(active.ads, message.Window())
 	}
 	p.mu.Unlock()
-	result := message.Inject(response, info.video.CID, ads, p.budget)
+	result := message.Inject(response, info.video.CID, ads, policy.content, p.budget)
 	if result.Added > 0 {
 		p.mu.Lock()
 		p.totals.Injected += uint64(result.Added)

@@ -16,14 +16,14 @@ import (
 
 type entry struct {
 	taskStatus
-	done        chan struct{}
-	cacheReady  chan struct{}      // Protected by p.mu; nil after lookup or task completion.
-	ads         []timeline.Segment // Immutable after completion.
-	expires     time.Time
-	used        time.Time
-	subtitleURL string
-	duration    float64
-	danmaku     *danmakuProgress
+	done            chan struct{}
+	cacheReady      chan struct{}      // Protected by p.mu; nil after lookup or task completion.
+	ads             []timeline.Segment // Immutable after completion.
+	expires         time.Time
+	used            time.Time
+	subtitleURL     string
+	durationChecked bool // A cached result gets at most one metadata lookup per activation.
+	danmaku         *danmakuProgress
 }
 
 func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
@@ -38,17 +38,18 @@ func (e *entry) finishCacheLookup() {
 }
 
 type job struct {
-	key      string // Same video, configuration and credential isolation as entries.
-	video    biliwire.Video
-	cookie   string
-	entry    *entry
-	tokens   *int64
-	metadata *observedMetadata
+	key          string // Same video, configuration and credential isolation as entries.
+	video        biliwire.Video
+	cookie       string
+	entry        *entry
+	tokens       *int64
+	metadata     *observedMetadata
+	durationOnly bool // Enrich a completed disk result without rerunning recognition.
 }
 
 // Recovery is derived from the terminal outcome and stage, not mirrored flags.
 func (e *entry) failedAt(stage string) bool {
-	return e.finished() && e.State != stateSuccess && e.Stage == stage
+	return e.finished() && e.State != stateSuccess && e.State != stateSkipped && e.Stage == stage
 }
 
 func (e *entry) needsSubtitle() bool {
@@ -61,6 +62,9 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	state.FinishedAt = time.Now()
 	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
 	switch {
+	case err == nil && shortVideo(state.Duration):
+		state.State, state.Reason = stateSkipped, "short_video"
+		state.ads, state.Ads = []timeline.Segment{}, 0
 	case err == nil:
 		state.State = stateSuccess
 	case canceled:
@@ -84,6 +88,8 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 		}
 	}
 	switch state.State {
+	case stateSkipped:
+		p.totals.Skipped++
 	case stateSuccess:
 		p.totals.Succeeded++
 		if state.Source == "model" && p.conf.CloudCache && p.conf.CloudWriteback {
@@ -102,7 +108,7 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 		}
 	}
 	state.finishCacheLookup()
-	return state.taskStatus
+	return state.snapshot()
 }
 
 func (p *bilijump) taskKey(source, cookie string, v biliwire.Video) string {

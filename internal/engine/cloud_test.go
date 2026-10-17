@@ -91,13 +91,14 @@ func waitCloudWrites(t *testing.T, p *bilijump) report {
 	}
 }
 
-func TestCloudHitsSkipMetadataSubtitlesAndModel(t *testing.T) {
+func TestCloudHitsReuseDurationAndSkipSubtitlesAndModel(t *testing.T) {
 	for _, data := range []string{`{"ads":[{"start_time":"10.125","end_time":"20"}],"msg":"广告"}`, `{"ads":[],"msg":"无广告"}`} {
 		t.Run(data, func(t *testing.T) {
 			c := cloudTestConfig(t)
 			c.APIURL, c.APIKey, c.Model = "", "", "" // Cloud-only mode, as in Surge.
 			c.CacheFile = filepath.Join(t.TempDir(), "cache.json")
 			p := newTestPlugin(t, c)
+			p.recordMetadata("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Duration: 720})
 			logger, hook := test.NewNullLogger()
 			p.log = log.NewEntry(logger)
 			var queries atomic.Int32
@@ -163,6 +164,7 @@ func TestDefaultCloudUsesUpstreamResult(t *testing.T) {
 				t.Fatal("default shared-cache configuration is incomplete")
 			}
 			const aid, cid = 117093173434507, 40904820280
+			p.recordMetadata("client", "", biliwire.Video{Aid: aid, CID: cid}, observedMetadata{Duration: 720})
 			if bvidForAid(aid) != "BV1y5gP61E6m" {
 				t.Fatal("fixture video identifiers do not agree")
 			}

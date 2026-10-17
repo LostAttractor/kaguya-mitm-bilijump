@@ -26,6 +26,10 @@ type taskStatus struct {
 	Source             string    `json:"source,omitempty"`
 	Model              string    `json:"model,omitempty"`
 	MetadataSource     string    `json:"metadata_source,omitempty"`
+	MetadataError      string    `json:"metadata_error,omitempty"`
+	Duration           float64   `json:"duration,omitzero"`
+	AdFraction         float64   `json:"ad_fraction,omitzero"`
+	SkipMode           string    `json:"skip_mode,omitempty"`
 	RequestedModel     string    `json:"requested_model,omitempty"`
 	TranscriptSource   string    `json:"transcript_source,omitempty"`
 	TranscriptionModel string    `json:"transcription_model,omitempty"`
@@ -67,6 +71,7 @@ type totals struct {
 	MissingCookie uint64 `json:"missing_cookie"`
 	InvalidCookie uint64 `json:"invalid_cookie"`
 	Injected      uint64 `json:"injected"`
+	Skipped       uint64 `json:"skipped"`
 }
 
 type transcriptionStatus struct {
@@ -86,6 +91,7 @@ type report struct {
 	Queued          int                 `json:"queued"`
 	Running         int                 `json:"running"`
 	Cached          int                 `json:"cached"`
+	Skipped         int                 `json:"skipped"`
 	RetryWait       int                 `json:"retry_wait"`
 	Failed          int                 `json:"failed"`
 	NoSubtitle      int                 `json:"no_subtitle"`
@@ -127,6 +133,8 @@ func (p *bilijump) Report() any {
 			status.Running++
 		case stateSuccess:
 			status.Cached++
+		case stateSkipped:
+			status.Skipped++
 		case stateRetryWait:
 			status.RetryWait++
 		case stateFailed:
@@ -138,7 +146,7 @@ func (p *bilijump) Report() any {
 		case stateInvalidCookie:
 			status.InvalidCookie++
 		}
-		task := taskReport{taskStatus: e.taskStatus, Segments: slices.Clone(e.ads), Danmaku: danmakuSnapshot(e, now)}
+		task := taskReport{taskStatus: e.snapshot(), Segments: slices.Clone(e.ads), Danmaku: danmakuSnapshot(e, now)}
 		if task.BVID == "" {
 			task.BVID = bvidForAid(task.AID)
 		}

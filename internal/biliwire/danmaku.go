@@ -12,6 +12,13 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
+const (
+	// Only this exact text triggers automatic seeking in the pinned Chronos.
+	AutomaticCueText     = "空指部已就位"
+	AdvertisementCueText = "该视频可能为广告视频，点击跳过"
+	ManualCueText        = "疑似广告片段，点击跳过"
+)
+
 // DanmakuResult describes cues present in the response, without claiming client playback.
 type DanmakuResult struct {
 	Closed        bool
@@ -69,7 +76,8 @@ func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
 		at, _, atOK := OptionalNumber(elem, 2)
 		action, actionOK := Bytes(elem, 10)
 		content, _ := Bytes(elem, 7)
-		if atOK && actionOK && string(content) == "空指部已就位" && strings.HasPrefix(string(action), "airborne:") {
+		ownedCue := string(content) == AutomaticCueText || string(content) == AdvertisementCueText || string(content) == ManualCueText
+		if atOK && actionOK && ownedCue && strings.HasPrefix(string(action), "airborne:") {
 			end, err := strconv.ParseUint(strings.TrimPrefix(string(action), "airborne:"), 10, 64)
 			if err == nil && end > at && end <= timeline.MaxVideoSeconds*1000 && at >= window.Start && at < window.End && len(result.Cues) < timeline.MaxSegments {
 				result.Cues = append(result.Cues, timeline.Cue{At: at, End: end})
@@ -84,7 +92,7 @@ func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
 func (m *DanmakuMessage) Window() timeline.Window { return m.result.Window }
 
 // Inject adds normalized advertisement cues, retaining every original protobuf field.
-func (m *DanmakuMessage) Inject(response *http.Response, cid uint64, ads []timeline.Segment, budget *membuffer.Budget) DanmakuResult {
+func (m *DanmakuMessage) Inject(response *http.Response, cid uint64, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
 	if result.Closed {
 		return result
@@ -99,7 +107,7 @@ func (m *DanmakuMessage) Inject(response *http.Response, cid uint64, ads []timel
 		if !ok || m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] {
 			continue
 		}
-		addition = append(addition, Airborne(cid, cue.At, cue.End)...)
+		addition = append(addition, Airborne(cid, cue.At, cue.End, content)...)
 		added = append(added, cue)
 		if ad.Start < float64(result.Window.Start)/1000 {
 			continuations++
@@ -122,15 +130,16 @@ func (m *DanmakuMessage) Inject(response *http.Response, cid uint64, ads []timel
 }
 
 // Airborne encodes a mobile cue using millisecond timestamps and the Chronos text contract.
-func Airborne(cid uint64, start, end uint64) []byte {
+func Airborne(cid uint64, start, end uint64, content string) []byte {
 	// The ID namespace is deterministic and independent of the segment number.
 	id := uint64(900000000000000000) + start
 	var elem []byte
 	for _, field := range [][2]uint64{{1, id}, {2, start}, {3, 5}, {4, 50}, {5, 0xffffff}, {9, 11}, {13, 1310724}, {25, 1}, {26, cid}, {27, 1}} {
 		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
 	}
-	// The patched Chronos uses this exact text to trigger automatic seeking.
-	elem = AppendString(elem, 7, "空指部已就位")
+	// All airborne actions remain clickable. Content alone selects automatic
+	// seeking in Chronos, so manual notices must not use AutomaticCueText.
+	elem = AppendString(elem, 7, content)
 	elem = AppendString(elem, 10, "airborne:"+strconv.FormatUint(end, 10))
 	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))
 	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)

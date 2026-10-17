@@ -101,6 +101,9 @@ func (p *bilijump) lookupCloud(ctx context.Context, client *http.Client, cid uin
 }
 
 func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, task *job) ([]timeline.Segment, error) {
+	if p.taskIsShort(task) {
+		return []timeline.Segment{}, nil
+	}
 	if p.conf.CloudCache {
 		p.stage(task, "cloud_cache")
 		ads, row, hit, err := p.lookupCloud(ctx, client, task.video.CID)
@@ -117,10 +120,10 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 		if !hit {
 			task.entry.finishCacheLookup()
 		}
-		snapshot := task.entry.taskStatus
+		snapshot := task.entry.snapshot()
 		p.mu.Unlock()
 		if hit {
-			return ads, nil
+			return p.resolveResultDuration(ctx, client, task, ads), nil
 		}
 		if ctx.Err() != nil {
 			return nil, requestFailure("cloud_cache", ctx.Err(), "")
@@ -147,7 +150,7 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 // cancellation stops the write; no detached goroutine or retry loop is needed.
 func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *job, ads []timeline.Segment) {
 	p.mu.Lock()
-	snapshot := task.entry.taskStatus
+	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	type cloudAd struct {
 		Start       float64 `json:"start_time"`
@@ -188,7 +191,7 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 		task.entry.CloudWrite = "saved"
 		p.cloud.Written++
 	}
-	snapshot = task.entry.taskStatus
+	snapshot = task.entry.snapshot()
 	p.mu.Unlock()
 	if ctx.Err() != nil {
 		return

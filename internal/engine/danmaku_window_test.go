@@ -415,6 +415,7 @@ func TestDanmakuFirstResponseWaitsForCloudHit(t *testing.T) {
 	conf := cloudTestConfig(t)
 	conf.CloudWriteback = false
 	p := newTestPlugin(t, conf)
+	p.recordMetadata("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Duration: 720})
 	entered, release := make(chan struct{}), make(chan struct{})
 	startWorker(t, p, &http.Client{Transport: cacheTransport(t, func(r *http.Request, _ cacheQuery) (*http.Response, error) {
 		close(entered)

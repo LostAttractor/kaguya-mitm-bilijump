@@ -20,6 +20,7 @@ const (
 	stateQueued        = "queued"
 	stateRunning       = "running"
 	stateSuccess       = "success"
+	stateSkipped       = "skipped"
 	stateNoSubtitle    = "no_subtitle"
 	stateMissingCookie = "missing_cookie"
 	stateInvalidCookie = "invalid_cookie"
@@ -125,6 +126,13 @@ func (p *bilijump) logTask(level log.Level, message string, status taskStatus, f
 	if status.MetadataSource != "" {
 		values["metadata_source"] = status.MetadataSource
 	}
+	if status.Duration > 0 {
+		values["duration"] = status.Duration
+	}
+	if status.SkipMode != "" {
+		values["skip_mode"] = status.SkipMode
+		values["ad_fraction"] = status.AdFraction
+	}
 	if status.TranscriptSource != "" {
 		values["transcript_source"] = status.TranscriptSource
 	}
@@ -159,7 +167,7 @@ func (p *bilijump) stage(task *job, stage string) {
 	p.mu.Lock()
 	task.entry.Stage = stage
 	task.entry.StageStartedAt = time.Now()
-	snapshot := task.entry.taskStatus
+	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	p.logTask(log.InfoLevel, stageAction(stage), snapshot, nil)
 }
@@ -262,6 +270,8 @@ func (p *bilijump) logTaskCompletion(status taskStatus, ads []timeline.Segment) 
 		fields["step_elapsed"] = status.FinishedAt.Sub(status.StageStartedAt).Round(time.Millisecond).String()
 	}
 	switch status.State {
+	case stateSkipped:
+		message = "short video; recognition skipped"
 	case stateSuccess:
 		fields["ads"] = status.Ads
 		if status.Source == "cloud" {

@@ -36,10 +36,10 @@ func renderReport(state report) string {
 	if state.DanmakuWindowMS > 0 {
 		fmt.Fprintf(&out, "Danmaku window: pending recognition only; window=%s; prefix=%s; original boundaries retained\n", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.TaskTimeoutMS)*time.Millisecond)
 	}
-	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d\n",
-		state.Queued, state.Running, state.Cached, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie)
-	fmt.Fprintf(&out, "Since activation: started=%d succeeded=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d\n",
-		state.Totals.Started, state.Totals.Succeeded, state.Totals.Failed, state.Totals.Retries, state.Totals.NoSubtitle, state.Totals.MissingCookie, state.Totals.InvalidCookie, state.Totals.Injected)
+	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d skipped=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d\n",
+		state.Queued, state.Running, state.Cached, state.Skipped, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie)
+	fmt.Fprintf(&out, "Since activation: started=%d succeeded=%d skipped=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d\n",
+		state.Totals.Started, state.Totals.Succeeded, state.Totals.Skipped, state.Totals.Failed, state.Totals.Retries, state.Totals.NoSubtitle, state.Totals.MissingCookie, state.Totals.InvalidCookie, state.Totals.Injected)
 	if state.CloudCache.Enabled {
 		c := state.CloudCache
 		fmt.Fprintf(&out, "Cloud: hit=%d miss=%d read_fail=%d pending=%d saved=%d write_fail=%d writeback=%t\n", c.Hits, c.Misses, c.ReadFailed, c.Pending, c.Written, c.WriteFailed, c.Writeback)
@@ -52,6 +52,7 @@ func renderReport(state report) string {
 	for _, section := range []struct{ heading, body string }{
 		{"Request contexts:\n", renderRequestContexts(state.Tasks)},
 		{"Active:\n\n", renderActiveTasks(state.Tasks)},
+		{"Playback decisions:\n", renderPlaybackPolicies(state.Tasks)},
 		{"Danmaku:\n", renderDanmaku(state.Tasks)},
 		{"Errors:\n\n", renderTaskErrors(state.Tasks)},
 	} {
@@ -108,6 +109,9 @@ func renderTasks(tasks []taskReport) string {
 
 func taskStateLabel(task taskStatus, now time.Time) string {
 	state := task.State
+	if task.State == stateSkipped && task.Reason == "short_video" {
+		state += "/short_video"
+	}
 	if task.State == stateSuccess && task.Source == "cloud" {
 		state += "/cloud"
 	}
@@ -284,7 +288,7 @@ func renderTaskErrors(tasks []taskReport) string {
 	now := time.Now()
 	for _, task := range taskViews(tasks) {
 		hasError := task.Error != "" && task.State != stateNoSubtitle
-		if !hasError && task.CloudError == "" {
+		if !hasError && task.CloudError == "" && task.MetadataError == "" {
 			continue
 		}
 		if details.Len() > 0 {
@@ -324,8 +328,34 @@ func renderTaskErrors(tasks []taskReport) string {
 				details.WriteString("\nThe local recognition result is retained.")
 			}
 		}
+		if task.MetadataError != "" {
+			fmt.Fprintf(&details, "\nVideo duration unavailable: %s\nAdvertisement result retained; manual skipping until App metadata supplies the duration.", safeTitle(task.MetadataError))
+		}
 	}
 	return details.String()
+}
+
+func renderPlaybackPolicies(tasks []taskReport) string {
+	var lines []string
+	for _, task := range taskViews(tasks) {
+		if decision := playbackDescription(task.taskStatus); decision != "" {
+			lines = append(lines, task.identity+": "+decision)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func playbackDescription(task taskStatus) string {
+	switch task.SkipMode {
+	case skipShortVideo:
+		return fmt.Sprintf("short video (%gs < %ds); no recognition or skip cues", task.Duration, shortVideoSeconds)
+	case skipAdvertisement:
+		return fmt.Sprintf("possible ad video (%.1f%% coverage); manual skipping", task.AdFraction*100)
+	case skipUnknownDuration:
+		return "duration unknown; manual skipping"
+	default:
+		return ""
+	}
 }
 
 func renderCookies(s session.Status) string {

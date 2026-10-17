@@ -18,6 +18,10 @@ const recognitionPrompt = `Identify paid sponsorship and product promotion segme
 
 func (p *bilijump) identifyAds(ctx context.Context, client *http.Client, task *job, duration float64, subtitles []subtitle) ([]timeline.Segment, error) {
 	p.mu.Lock()
+	if shortVideo(task.entry.Duration) {
+		p.mu.Unlock()
+		return []timeline.Segment{}, nil
+	}
 	title := task.entry.Title // A View response may arrive during subtitle download.
 	p.mu.Unlock()
 	input, _ := json.Marshal(struct {

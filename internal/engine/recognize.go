@@ -12,6 +12,9 @@ import (
 
 func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job) ([]timeline.Segment, error) {
 	if input, ok := p.cachedTranscript(task); ok {
+		if p.taskIsShort(task) {
+			return []timeline.Segment{}, nil
+		}
 		p.stage(task, "transcript_cache")
 		return p.identifyAds(ctx, client, task, input.Duration, input.Subtitles)
 	}
@@ -19,7 +22,13 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job
 	if err != nil {
 		return nil, err
 	}
+	if p.taskIsShort(task) {
+		return []timeline.Segment{}, nil
+	}
 	subtitles, err := p.readSubtitles(ctx, client, task, metadata.Duration)
+	if p.taskIsShort(task) {
+		return []timeline.Segment{}, nil
+	}
 	if err != nil && p.conf.ASRProvider != "" && ctx.Err() == nil && canTranscribe(err) {
 		subtitles, err = p.transcribeAudio(ctx, client, task, metadata.Duration)
 	}

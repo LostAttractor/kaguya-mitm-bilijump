@@ -25,6 +25,9 @@ func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
 		if message != "" {
 			p.logTask(level, message, snapshot, nil)
 		}
+		if snapshot.State == stateSkipped {
+			p.saveCache()
+		}
 	}()
 	if p.stopped {
 		return nil
@@ -38,7 +41,8 @@ func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
 	if state := p.entries[key]; state != nil {
 		progress = state.danmaku
 		p.applyMetadataLocked(key, state)
-		newMetadata := state.failedAt("video_metadata") && timeline.ValidDuration(state.duration)
+		newMetadata := state.failedAt("video_metadata") && timeline.ValidDuration(state.Duration)
+		longerVideo := state.State == stateSkipped && !shortVideo(state.Duration)
 		if newMetadata && v.SubtitleURL == "" {
 			v.SubtitleURL = state.subtitleURL
 		}
@@ -46,7 +50,15 @@ func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
 		if newSubtitle && !state.finished() {
 			state.subtitleURL = v.SubtitleURL
 		}
-		if !state.finished() || now.Before(state.expires) && !(state.needsSubtitle() && newSubtitle) && !newMetadata {
+		needsDuration := state.State == stateSuccess && state.Source == "cache" && len(state.ads) > 0 && !timeline.ValidDuration(state.Duration) && !state.durationChecked
+		if needsDuration && now.Before(state.expires) {
+			select {
+			case p.queue <- job{key: key, video: v, cookie: cookie, entry: state, durationOnly: true}:
+				state.durationChecked = true
+			default:
+			}
+		}
+		if !state.finished() || now.Before(state.expires) && !(state.needsSubtitle() && newSubtitle) && !newMetadata && !longerVideo {
 			state.used = now
 			if state.BVID == "" {
 				state.BVID, state.AID, state.CID = v.BVID, v.Aid, v.CID
@@ -74,6 +86,17 @@ func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
 		state.cacheReady = make(chan struct{})
 	}
 	p.applyMetadataLocked(key, state)
+	if shortVideo(state.Duration) {
+		state.danmaku = progress
+		if progress != nil {
+			progress.owner = state
+		}
+		p.entries[key] = state
+		snapshot = p.finishTaskLocked(state, nil, nil, false)
+		close(state.done)
+		level, message = log.InfoLevel, "short video; recognition skipped"
+		return state
+	}
 	select {
 	case p.queue <- job{key: key, video: v, cookie: cookie, entry: state}:
 		state.danmaku = progress
@@ -81,10 +104,10 @@ func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
 			progress.owner = state
 		}
 		p.entries[key] = state
-		level, message, snapshot = log.InfoLevel, "recognition queued", state.taskStatus
+		level, message, snapshot = log.InfoLevel, "recognition queued", state.snapshot()
 		return state
 	default:
-		level, message, snapshot = log.WarnLevel, "queue full; recognition skipped", state.taskStatus
+		level, message, snapshot = log.WarnLevel, "queue full; recognition skipped", state.snapshot()
 		return nil
 	}
 }
@@ -136,6 +159,11 @@ func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
 func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	budget, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
 	defer cancel()
+	if task.durationOnly {
+		p.resolveResultDuration(budget, client, &task, task.entry.ads)
+		p.saveCache()
+		return
+	}
 	p.mu.Lock()
 	task.entry.State, task.entry.StartedAt = stateRunning, time.Now()
 	task.video.SubtitleURL = task.entry.subtitleURL
@@ -143,7 +171,7 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	if task.entry.Attempt > 1 {
 		p.totals.Retries++
 	}
-	snapshot := task.entry.taskStatus
+	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	p.logTask(log.InfoLevel, "recognition started", snapshot, log.Fields{"has_cookie": session.HasSession(task.cookie), "task_timeout": p.conf.TaskTimeout.String()})
 	ads, err := p.recognizeWithCache(budget, client, &task)

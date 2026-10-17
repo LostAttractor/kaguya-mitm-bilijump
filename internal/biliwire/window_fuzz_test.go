@@ -15,7 +15,7 @@ import (
 )
 
 func FuzzDanmakuWindow(f *testing.F) {
-	for _, payload := range [][]byte{nil, {0xff}, append(packedRules(0, 360000), windowElement(40000, "comment")...), append(AppendString(nil, 99, "unknown"), Airborne(200, 45000, 65000)...)} {
+	for _, payload := range [][]byte{nil, {0xff}, append(packedRules(0, 360000), windowElement(40000, "comment")...), append(AppendString(nil, 99, "unknown"), Airborne(200, 45000, 65000, AutomaticCueText)...)} {
 		f.Add(payload, uint64(120000))
 	}
 	f.Add([]byte(nil), uint64(5000))
@@ -34,7 +34,7 @@ func FuzzDanmakuWindow(f *testing.F) {
 		}
 		budget := membuffer.NewBudget(512 << 10)
 		response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(payload, false)))}
-		result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 65}}, budget)
+		result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 65}}, AutomaticCueText, budget)
 		raw, err := io.ReadAll(response.Body)
 		response.Body.Close()
 		if err != nil || budget.Status().Used != 0 {

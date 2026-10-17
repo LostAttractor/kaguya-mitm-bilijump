@@ -80,16 +80,21 @@ func (p *bilijump) recordMetadata(source, cookie string, v biliwire.Video, info 
 	}
 	info.expires = now.Add(min(10*time.Minute, p.conf.CacheTTL))
 	p.metadata[key] = info
-	retry := false
+	retry, persist := false, false
 	if state := p.entries[key]; state != nil {
+		previousDuration := state.Duration
 		p.applyMetadataLocked(key, state)
-		retry = state.failedAt("video_metadata")
+		retry = state.failedAt("video_metadata") || state.State == stateSkipped && !shortVideo(state.Duration)
+		persist = (state.State == stateSuccess || state.State == stateSkipped) && state.Duration != previousDuration
 	}
 	p.mu.Unlock()
 	// Newly observed metadata can recover a failed prerequisite without retrying
 	// the rejected endpoint, even while the instance's API cooldown is active.
 	if retry {
 		p.enqueue(source, cookie, v)
+	}
+	if persist {
+		p.saveCache()
 	}
 }
 
@@ -98,7 +103,8 @@ func (p *bilijump) applyMetadataLocked(key string, state *entry) {
 	if !ok || !time.Now().Before(info.expires) {
 		return
 	}
-	state.duration = info.Duration
+	state.Duration = info.Duration
+	state.MetadataSource, state.MetadataError = "playback", ""
 	if info.Title != "" && (state.Title == "" || !state.finished()) {
 		state.Title = info.Title
 	}
@@ -108,12 +114,13 @@ func (p *bilijump) playbackMetadata(task *job) (observedMetadata, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	state := task.entry
-	if !timeline.ValidDuration(state.duration) {
+	if !timeline.ValidDuration(state.Duration) {
 		return observedMetadata{}, false
 	}
-	state.MetadataSource = "playback"
-	p.api.MetadataReused++
-	return observedMetadata{Title: state.Title, Duration: state.duration}, true
+	if state.MetadataSource == "playback" {
+		p.api.MetadataReused++
+	}
+	return observedMetadata{Title: state.Title, Duration: state.Duration}, true
 }
 
 func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task *job) (observedMetadata, error) {
@@ -163,10 +170,21 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 	p.mu.Lock()
 	task.entry.AID = view.Data.Aid
 	task.entry.BVID = bvidForAid(view.Data.Aid)
-	task.entry.Title = safeTitle(view.Data.Title)
-	task.entry.MetadataSource = "web_api"
+	// An App response can supply a more precise duration while this request is
+	// in flight. Keep it, including across the short-video threshold.
+	if !timeline.ValidDuration(task.entry.Duration) {
+		task.entry.Title = safeTitle(view.Data.Title)
+		task.entry.MetadataSource = "web_api"
+		task.entry.Duration = duration
+	} else if task.entry.MetadataSource == "playback" {
+		p.api.MetadataReused++
+	}
+	if task.entry.Title == "" {
+		task.entry.Title = safeTitle(view.Data.Title)
+	}
+	task.entry.MetadataError = ""
+	task.metadata = &observedMetadata{Title: task.entry.Title, Duration: task.entry.Duration}
 	p.mu.Unlock()
-	task.metadata = &observedMetadata{Title: view.Data.Title, Duration: duration}
 	return *task.metadata, nil
 }
 

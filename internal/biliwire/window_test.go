@@ -134,7 +134,7 @@ func TestShortWindowFiltersAndInjectsAtomically(t *testing.T) {
 	for _, at := range []uint64{0, 29999, 30000, 60000} {
 		payload = append(payload, windowElement(at, "ordinary")...)
 	}
-	payload = append(payload, Airborne(200, 45000, 65000)...)
+	payload = append(payload, Airborne(200, 45000, 65000, AutomaticCueText)...)
 	for _, budgetSize := range []int64{1, 1 << 20} {
 		t.Run(map[bool]string{true: "budget failure", false: "rewrite"}[budgetSize == 1], func(t *testing.T) {
 			budget := membuffer.NewBudget(budgetSize)
@@ -145,7 +145,7 @@ func TestShortWindowFiltersAndInjectsAtomically(t *testing.T) {
 			if message == originalMessage || originalMessage.Window() != timeline.SegmentWindow(1) {
 				t.Fatal("prefix was not prepared")
 			}
-			result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 40}, {Start: 45, End: 65}}, budget)
+			result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 40}, {Start: 45, End: 65}}, AutomaticCueText, budget)
 			raw, err := io.ReadAll(response.Body)
 			response.Body.Close()
 			if err != nil || budget.Status().Used != 0 {

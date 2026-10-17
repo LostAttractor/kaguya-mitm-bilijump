@@ -333,7 +333,7 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 	p.log = log.NewEntry(logger)
 	e := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
 	progress := beginDanmakuForTest(t, p, e)
-	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(biliwire.Airborne(200, 302000, 420000), false)))}
+	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(biliwire.Airborne(200, 302000, 420000, biliwire.AutomaticCueText), false)))}
 	result := prepareDanmaku(response, 200, 1, nil)
 	response.Body.Close()
 	if result.Added != 0 || len(result.Cues) != 1 {
@@ -514,7 +514,7 @@ func prepareDanmaku(response *http.Response, cid, index uint64, ads []timeline.S
 	if message == nil {
 		return biliwire.DanmakuResult{}
 	}
-	return message.Inject(response, cid, ads, testBodyMemory)
+	return message.Inject(response, cid, ads, biliwire.AutomaticCueText, testBodyMemory)
 }
 
 func injectResponse(response *http.Response, cid, index uint64, ads []timeline.Segment) int {

@@ -249,11 +249,11 @@ func TestTranscriptCacheRejectsChangedPlaybackDuration(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	task := &job{key: "fixture", entry: &entry{AID: 100}}
 	p.cacheTranscript(task, 720, []subtitle{{10, 20, "sponsor promotion"}})
-	task.entry.duration = 720.125
+	task.entry.Duration = 720.125
 	if _, hit := p.cachedTranscript(task); !hit {
 		t.Fatal("whole-second and millisecond metadata invalidated the transcript")
 	}
-	task.entry.duration = 360
+	task.entry.Duration = 360
 	if _, hit := p.cachedTranscript(task); hit || p.transcripts.bytes != 0 {
 		t.Fatal("cached transcript was reused with a different playback timeline")
 	}

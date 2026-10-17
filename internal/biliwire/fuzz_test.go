@@ -15,7 +15,8 @@ import (
 func FuzzDanmakuPreservation(f *testing.F) {
 	for _, payload := range [][]byte{
 		{}, {0xff}, AppendString(nil, 99, "unknown"),
-		Airborne(200, 12000, 20000), AppendNumber(nil, 2, 1),
+		Airborne(200, 12000, 20000, AutomaticCueText), AppendNumber(nil, 2, 1),
+		Airborne(200, 12000, 20000, AdvertisementCueText), Airborne(200, 12000, 20000, ManualCueText),
 		AppendNumber(AppendNumber(nil, 2, 0), 2, 1),
 	} {
 		f.Add(payload, false)
@@ -41,7 +42,7 @@ func FuzzDanmakuPreservation(f *testing.F) {
 		}
 		var result DanmakuResult
 		if message := ParseDanmaku(decoded, timeline.SegmentWindow(1)); message != nil {
-			result = message.Inject(response, 200, []timeline.Segment{{Start: 10, End: 20}}, budget)
+			result = message.Inject(response, 200, []timeline.Segment{{Start: 10, End: 20}}, AutomaticCueText, budget)
 		}
 		got, err := io.ReadAll(response.Body)
 		response.Body.Close()
@@ -55,7 +56,7 @@ func FuzzDanmakuPreservation(f *testing.F) {
 			}
 		} else {
 			out, err := DecodeGRPC(got, response.Header)
-			if err != nil || !bytes.Equal(out, append(bytes.Clone(payload), Airborne(200, 12000, 20000)...)) {
+			if err != nil || !bytes.Equal(out, append(bytes.Clone(payload), Airborne(200, 12000, 20000, AutomaticCueText)...)) {
 				t.Fatal("injection changed original protobuf fields or added an unexpected cue")
 			}
 		}

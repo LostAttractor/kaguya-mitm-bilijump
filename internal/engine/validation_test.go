@@ -47,7 +47,7 @@ func TestUnsupportedResponsesRemainByteIdentical(t *testing.T) {
 			case "gzip-expansion":
 				raw = zipped(bytes.Repeat([]byte{42}, biliwire.MaxBody+100))
 			case "already-injected":
-				raw = frame(biliwire.Airborne(200, 12000, 20000), false)
+				raw = frame(biliwire.Airborne(200, 12000, 20000, biliwire.AutomaticCueText), false)
 				response.Header.Del("Content-Encoding")
 			}
 			response.Body = io.NopCloser(bytes.NewReader(raw))

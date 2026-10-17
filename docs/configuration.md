@@ -92,6 +92,18 @@ Supported gRPC endpoints accept uncompressed and gzip frames; gzip frames withou
 Data that explicitly declares another compression algorithm, corrupt frames and data over the size limit are left unchanged. Zero tasks does not necessarily mean the domains were not matched;
 no recognition task is created either when the request path, Content-Type or frame format is unsupported.
 
+## Recognition and skipping policy
+
+Recognition is skipped when the current part is **shorter than 120 seconds**; parts of 120 seconds or longer are processed normally. The threshold matches the [upstream browser extension](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/BilibiliAiSkip/content.js). For a known short video, the plugin does not query the cloud, download subtitles or audio, call transcription or recognition models, rewrite short segment tables or add skip instructions; when the duration is known only after querying metadata, further recognition stops once the duration is obtained. The status is `skipped` with reason `short_video`; it is not recorded as "recognized successfully, no ads found", and this inference is not written back to the cloud.
+
+Duration is taken preferably from the App's `PlayView / PlayViewUnite` playback duration for the current CID, the `View` part information, or the local cache. Multi-part videos use only the current part's duration. When the cloud has ads but no duration, Bilibili video info is queried once more; on failure, risk control, or query timeout, the ad intervals are kept and only the manual `疑似广告片段，点击跳过` action is offered, without treating the unknown fraction as low. Later App metadata can update the decision without re-recognition or repeated queries.
+
+The ad fraction is the total duration of the merged ad intervals divided by the current part's duration; overlaps are not counted twice, and portions outside the video are excluded from the fraction. When the fraction **reaches 80%**, all newly added ad instructions change to `该视频可能为广告视频，点击跳过`; clicking jumps to the end of the corresponding ad interval, keeping the normal content between intervals. Below 80%, automatic skipping continues. This policy applies equally to results from the local model, the cloud, and the disk cache.
+
+With `cache_file` configured, the known video duration is saved together with the ad intervals, so the fraction can be determined directly after a restart. When an old cache entry lacks a duration, a manual action is offered immediately and a single duration lookup is queued in the background; ads are not re-recognized, and the lookup does not rewrite the segment table of completed results. After a failed lookup, the entry is not queried again during this activation; App durations obtained later can still update the entry and be saved. Skip records for short videos are also saved locally, but are not uploaded to the cloud.
+
+These rules only govern responses not yet returned; old instructions already in the App cache cannot be revoked. Manual cues keep the `airborne` click action and use text that differs from the automatic marker; for client support, see [automatic and manual skipping](#automatic-and-manual-skipping).
+
 ## How danmaku loads when the model is slow
 
 With the default `wait_timeout: 0s`, danmaku responses do not wait for the model:
@@ -197,7 +209,7 @@ Tokens required by a self-hosted endpoint must be configured explicitly; endpoin
 
 The processing order is **local cache → cloud query by CID → subtitles or optional audio transcription → model recognition → writeback on success**:
 
-- A cloud hit needs no Bilibili video info, Cookie, subtitles or model configuration, and keeps the cloud model source and title. An empty `ads: []` is also a successful hit.
+- A cloud hit needs no subtitles or model configuration and keeps the cloud model source; an empty `ads: []` is also a successful hit. When there are ads, the video duration is needed to choose automatic or manual skipping; an existing duration is reused first, and if it is missing, Bilibili video info is queried once. A failed lookup does not discard the cloud result; manual skipping is used instead, see [recognition and skipping policy](#recognition-and-skipping-policy).
 - The query uses `SELECT data,model,title FROM bilijump WHERE cid = ? LIMIT 1`. The JSON in `result[0].results[0].data` is read, and timestamps may be numbers or numeric strings.
 - Only validated local recognition results are written back, including "no ads"; missing subtitles, Cookie problems and recognition failures are never written back. Cloud hits are not written back again either.
 - Writes use the upstream's nine columns: `aid,bid,cid,data,subtitle,title,type,model,tokens`. On a CID conflict, only `data,subtitle` are updated; the other columns keep their existing upstream values.
@@ -220,12 +232,14 @@ When disabled, it explicitly shows `Cloud: disabled (local recognition only)` an
 The first enablement switches the local cache context; replaying a video starts a query, without deleting the whole cache.
 Cloud read/write failures are not mixed into the failure/retry counts of successful recognition tasks. All these counts reset when the instance reloads.
 
-## Automatic skipping
+## Automatic and manual skipping
 
 When the plugin is enabled, it processes the Chronos resource descriptions in `bilibili.app.view.v1.View/ViewProgress` and
 `bilibili.app.viewunite.v1.View/ViewProgress` responses, replacing `md5` and `file` and removing the original `sign`.
 The client then downloads the modified Chronos and performs automatic skipping when it receives an `airborne` danmaku whose content is `空指部已就位`;
 this content is a fixed marker recognized by the client. No additional sgmodule needs to be loaded, nor does this JavaScript need to run inside dae.
+
+Manual mode keeps the same `airborne` target and click action but changes the content to `该视频可能为广告视频，点击跳过` or `疑似广告片段，点击跳过`. The automatic path of the pinned Chronos version matches only the fixed marker above, so these two cues do not skip on their own; only clicking a cue jumps to the end of the corresponding ad.
 
 Version mapping follows [Sparkle](https://github.com/kokoryh/Sparkle/blob/a4e25fb8befb8e91d20b131e92b5396507fc6b7a/src/script/bilibili/protobuf/handler.ts#L158),
 and resources are pinned to [Chronos commit 69a8996](https://github.com/kokoryh/chronos/tree/69a8996b1f1311b606021e3f194b0390280ab618).
@@ -286,7 +300,7 @@ The top of the status shows the configured ad recognition model, the total task 
 
 | Column | Meaning |
 | --- | --- |
-| `STATE` | Current stage or result; `success/cloud` means a shared cache hit, `(#2)` means the second attempt |
+| `STATE` | Current stage or result; `success/cloud` means a shared cache hit, `skipped/short_video` means recognition was skipped for a short video, `(#2)` means the second attempt |
 | `SUBTITLES` | `bilibili` is existing subtitles; `openai` / `cloudflare` is audio transcription, with the transcription model on the next line; `memory cache` means reused input; a direct cloud cache hit shows `not needed`, an unknown source shows `-` |
 | `MODEL` | Ad recognition model being requested or actually returned; a cloud hit shows the model in the record; `-` when unknown |
 | `ADS` | Ad intervals on the original video timeline; `none` means success with no ads, `-` means no successful result yet |
@@ -296,6 +310,8 @@ The top of the status shows the configured ad recognition model, the total task 
 Subtitle source, model, intervals and elapsed time all belong to the same attempt. The table is merged by BV/CID, showing running tasks first, then queued tasks, and otherwise the most recent attempt; a missing title can be filled in from other contexts. `Request contexts:`, `Active:` and `Errors:` keep the state and diagnostics of other contexts. Context numbers are valid only within the current report. Titles and models are truncated to 48 and 32 columns respectively in the table; details and JSON keep the full values.
 
 `Danmaku:` shows returned segments, the boundary returned contiguously from the first segment, the furthest observed boundary and each ad's delivery/catch-up status. `cue returned` and `best-effort cue returned` only prove that the action was written into a response; they cannot confirm client caching, playback position or skipping. For details, see [danmaku loading](#how-danmaku-loads-when-the-model-is-slow).
+
+`Playback decisions:` shows short-video skips and manual-skip decisions for a high ad fraction or unknown duration. Failed duration lookups are shown separately in diagnostics and are not counted as ad recognition failures.
 
 | Final state | Meaning and handling |
 | --- | --- |
@@ -311,15 +327,16 @@ JSON keeps raw seconds, not truncated to the text display precision. Main fields
 | Scope | Fields |
 | --- | --- |
 | Instance | `configured_model`, `task_timeout_ms`, `transcription: {enabled, provider, model}`, plus `cloud_cache`, `bilibili_api` and `cookies` statistics |
-| `tasks[]` | Video identifiers, title, `state`, `stage`, `reason`, `attempt`, time fields, `source` (`model/cloud`), `model`, `requested_model`, `segments` |
-| Subtitle input | `transcript_source`, `transcription_model`, `transcript_cached: true` on a hit; `metadata_source` is `playback/web_api/transcript_cache` |
+| `tasks[]` | Video identifiers, title, `state`, `stage`, `reason`, `attempt`, time fields, `source` (`model/cloud/cache`), `model`, `requested_model`, `segments` |
+| Skip policy | `duration` is the current part's length in seconds, `ad_fraction` is the ad fraction (0–1); `skip_mode` is `automatic`, `manual_advertisement`, `manual_unknown_duration`, or `short_video`; `metadata_error` records a failed duration lookup |
+| Subtitle input | `transcript_source`, `transcription_model`, `transcript_cached: true` on a hit; `metadata_source` is `playback/web_api/transcript_cache/local_cache` |
 | Danmaku delivery | `danmaku.returned_segments`, `returned_ranges`, `closed_segments`, `contiguous_through`, `furthest_through`, `last_response_at`, `ads`; suggestion states are `awaiting_segment/late_partial/late_unrecoverable/cue_returned/continuation_returned/coverage_unknown` |
 | Short danmaku windows | `danmaku_window_ms` is the fixed step, and `task_timeout_ms` also determines the prefix range; returned intervals are in the danmaku delivery fields; see [window details](#short-danmaku-windows) |
 | Multiple contexts | `tasks[].contexts[]` keeps full snapshots of each task; the first entry corresponds to the task selected for the table, and a single context does not repeat it |
 
-The report includes all queued/running videos and up to 20 recently completed videos. `Current` counts actual task entries and can exceed the number of merged table rows; `cached` includes tasks that successfully returned an empty ad list. Disk results store only the hash key, intervals and expiry time, so the source, model and recognition time cannot be restored; delivery status can still be shown after a new danmaku request arrives.
+The report includes all queued/running videos and up to 20 recently completed videos. `Current` counts actual task entries and can exceed the number of merged table rows; `cached` includes tasks that successfully returned an empty ad list, and `skipped` counts short videos separately. Disk results store the hash key, intervals, known duration and expiry time; their source is shown as `cache`, and the original recognition source, model and elapsed time cannot be restored; delivery status can still be shown after a new danmaku request arrives.
 
-`totals` accumulate from instance start and reset after a reload. `started/succeeded/failed/retries` count attempts actually started, succeeded and failed, and failure retries already started, respectively; missing subtitles and the two kinds of Cookie problems are counted separately. Text output uses `failed_attempts` to distinguish them from the number of current failed entries, and `cues_added` for JSON `injected`, which is not a skip count. Requests omitted during the API cooldown do not count as new failed attempts.
+`totals` accumulate from instance start and reset after a reload. `started/succeeded/failed/retries` count attempts actually started, succeeded and failed, and failure retries already started, respectively; `skipped` counts short-video skips in this activation, and missing subtitles and the two kinds of Cookie problems are counted separately. Text output uses `failed_attempts` to distinguish them from the number of current failed entries, and `cues_added` for JSON `injected`, which is not a skip count. Requests omitted during the API cooldown do not count as new failed attempts, and merely looking up the duration for an old cache entry does not count as a new round of recognition.
 
 In logs, `elapsed` is the task's elapsed time and `step_elapsed` is the last step's elapsed time; cloud writeback uses `write_elapsed` separately. Local model logs use `source=<model name>`, and cloud hits use `source=cloud model=<model name in the record>`; `requested_model` is added when the name returned by the API differs from the requested name. Diagnostics provide the service, status code, `hint` and retry time, and do not guess the rejection reason from HTTP 412.
 
@@ -327,4 +344,4 @@ In logs, `elapsed` is the task's elapsed time and `step_elapsed` is the last ste
 
 Fields follow a pinned version of the [Bilibili API archive](https://github.com/pskdje/bilibili-API-collect/tree/271b123a083698bf576101c21f534b3418768a43): [danmaku](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/community/service/dm/v1/dm.proto), [web player](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/docs/video/player.md), [playback info](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/app/playurl/v1/playurl.proto), [new playback info](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/app/playerunite/v1/playerunite.proto), [View](https://github.com/pskdje/bilibili-API-collect/blob/271b123a083698bf576101c21f534b3418768a43/grpc_api/bilibili/app/view/v1/view.proto).
 
-The archive is not guaranteed to cover the current client: video IDs are still read as 64-bit, and the airborne action extension fields follow the Surge script above. Title/part observation currently covers the old `View`, while the new `PlayViewUnite` provides the duration. The Chronos unknown-version fallback still needs client verification; for resource addresses and version mapping, see [automatic skipping](#automatic-skipping).
+The archive is not guaranteed to cover the current client: video IDs are still read as 64-bit, and the airborne action extension fields follow the Surge script above. Title/part observation currently covers the old `View`, while the new `PlayViewUnite` provides the duration. The Chronos unknown-version fallback still needs client verification; for resource addresses and version mapping, see [automatic and manual skipping](#automatic-and-manual-skipping).
