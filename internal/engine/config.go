@@ -17,53 +17,39 @@ import (
 )
 
 type config struct {
-	APIURL           string
-	APIKey           string
-	APIKeyEnv        string
-	Model            string
-	ASRProvider      string
-	ASRAPIURL        string
-	ASRAPIKey        string
-	ASRAPIKeyEnv     string
-	ASRModel         string
-	ASRMaxAudioBytes int
-	Cookie           string
-	CookieEnv        string
-	CaptureCookie    bool
-	PersistCookie    bool
-	CloudCache       bool
-	CloudWriteback   bool
-	CloudAPIURL      string
-	CloudAPIKey      string
-	CloudAPIKeyEnv   string
-	CloudTimeout     time.Duration
-	CacheFile        string
-	WaitTimeout      time.Duration
-	TaskTimeout      time.Duration
-	CacheTTL         time.Duration
-	RetryAfter       time.Duration
-	Workers          int
-	QueueSize        int
-	CacheEntries     int
+	APIURL           string        `mapstructure:"api_url"`
+	APIKey           string        `mapstructure:"api_key"`
+	APIKeyEnv        string        `mapstructure:"api_key_env"`
+	Model            string        `mapstructure:"model"`
+	ASRProvider      string        `mapstructure:"asr_provider"`
+	ASRAPIURL        string        `mapstructure:"asr_api_url"`
+	ASRAPIKey        string        `mapstructure:"asr_api_key"`
+	ASRAPIKeyEnv     string        `mapstructure:"asr_api_key_env"`
+	ASRModel         string        `mapstructure:"asr_model"`
+	ASRMaxAudioBytes int           `mapstructure:"asr_max_audio_bytes" default:"25165824"`
+	Cookie           string        `mapstructure:"cookie"`
+	CookieEnv        string        `mapstructure:"cookie_env"`
+	CaptureCookie    bool          `mapstructure:"capture_cookie" default:"true"`
+	PersistCookie    bool          `mapstructure:"persist_cookie" default:"true"`
+	CloudCache       bool          `mapstructure:"cloud_cache" default:"true"`
+	CloudWriteback   bool          `mapstructure:"cloud_writeback"`
+	CloudAPIURL      string        `mapstructure:"cloud_api_url" default:"https://api.cloudflare.com/client/v4/accounts/34c49ed8e1d2bd41c330fb65de4c5890/d1/database/c1ad567a-2375-49b4-83e2-d1de52a0902f/query"`
+	CloudAPIKey      string        `mapstructure:"cloud_api_key"`
+	CloudAPIKeyEnv   string        `mapstructure:"cloud_api_key_env"`
+	CloudTimeout     time.Duration `mapstructure:"cloud_timeout" default:"3s"`
+	CacheFile        string        `mapstructure:"cache_file"`
+	WaitTimeout      time.Duration `mapstructure:"wait_timeout"`
+	TaskTimeout      time.Duration `mapstructure:"task_timeout" default:"120s"`
+	CacheTTL         time.Duration `mapstructure:"cache_ttl" default:"24h"`
+	RetryAfter       time.Duration `mapstructure:"retry_after" default:"1m"`
+	Workers          int           `mapstructure:"workers" default:"2"`
+	QueueSize        int           `mapstructure:"queue_size" default:"32"`
+	CacheEntries     int           `mapstructure:"cache_entries" default:"512"`
 }
 
 func parseConfig(section *config_parser.Section) (config, error) {
-	c := config{CloudCache: true, CloudWriteback: false, CloudAPIURL: defaultCloudAPIURL, CloudTimeout: 3 * time.Second, CaptureCookie: true, PersistCookie: true, TaskTimeout: 120 * time.Second, CacheTTL: 24 * time.Hour, RetryAfter: time.Minute, Workers: 2, QueueSize: 32, CacheEntries: 512}
-	c.ASRMaxAudioBytes = 24 << 20
-	err := plugin.DecodeSettings(section, map[string]any{
-		"api_url": &c.APIURL, "api_key": &c.APIKey, "api_key_env": &c.APIKeyEnv, "model": &c.Model,
-		"asr_provider": &c.ASRProvider, "asr_api_url": &c.ASRAPIURL,
-		"asr_api_key": &c.ASRAPIKey, "asr_api_key_env": &c.ASRAPIKeyEnv,
-		"asr_model": &c.ASRModel, "asr_max_audio_bytes": &c.ASRMaxAudioBytes,
-		"cookie": &c.Cookie, "cookie_env": &c.CookieEnv, "capture_cookie": &c.CaptureCookie,
-		"persist_cookie": &c.PersistCookie,
-		"cloud_cache":    &c.CloudCache, "cloud_writeback": &c.CloudWriteback,
-		"cloud_api_url": &c.CloudAPIURL, "cloud_api_key": &c.CloudAPIKey, "cloud_api_key_env": &c.CloudAPIKeyEnv,
-		"cloud_timeout": &c.CloudTimeout,
-		"cache_file":    &c.CacheFile, "wait_timeout": &c.WaitTimeout, "task_timeout": &c.TaskTimeout,
-		"cache_ttl": &c.CacheTTL, "retry_after": &c.RetryAfter, "workers": &c.Workers,
-		"queue_size": &c.QueueSize, "cache_entries": &c.CacheEntries,
-	})
+	var c config
+	err := plugin.DecodeSettings(section, &c)
 	return c, err
 }
 
