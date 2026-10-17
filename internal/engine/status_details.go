@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package engine
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+func hasTaskError(task taskStatus) bool {
+	return task.Error != "" && task.State != stateNoSubtitle
+}
+
+// Group diagnostics by task/context so identities and provenance appear once.
+// Shared recovery advice and observation limits are printed once per report.
+func renderTaskDetails(tasks []taskReport) string {
+	views := taskViews(tasks)
+	hintCounts := make(map[string]int)
+	for _, task := range views {
+		if hasTaskError(task.taskStatus) {
+			hintCounts[taskRecoveryHint(task.taskStatus)]++
+		}
+	}
+	hintIDs := make(map[string]int)
+	var blocks, hints []string
+	var hasRetry, hasDanmaku bool
+	now := time.Now()
+	for _, task := range views {
+		hint := ""
+		if hasTaskError(task.taskStatus) {
+			hint = taskRecoveryHint(task.taskStatus)
+			if hint != "" && hintCounts[hint] > 1 {
+				id := hintIDs[hint]
+				if id == 0 {
+					id = len(hints) + 1
+					hintIDs[hint] = id
+					hints = append(hints, fmt.Sprintf("[%d] %s", id, hint))
+				}
+				hint = fmt.Sprintf("[%d]", id)
+			}
+			hasRetry = hasRetry || task.State == stateRetryWait
+		}
+		hasDanmaku = hasDanmaku || task.Danmaku != nil
+		if body := renderTaskDetail(task, hint, now); body != "" {
+			blocks = append(blocks, body)
+		}
+	}
+	if len(hints) > 0 {
+		blocks = append(blocks, "Actions:\n"+strings.Join(hints, "\n"))
+	}
+	if hasRetry {
+		blocks = append(blocks, "Retries require a new matching request. No automatic retry is scheduled.")
+	}
+	if hasDanmaku {
+		blocks = append(blocks, "Danmaku: observed responses only; client playback/cache and jump execution unconfirmed.")
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func renderTaskDetail(task taskView, hint string, now time.Time) string {
+	var lines []string
+	active := task.State == stateRunning
+	hasError := hasTaskError(task.taskStatus)
+	hasDiagnostic := active || hasError || task.CloudError != "" || task.MetadataError != ""
+	if active {
+		line := "Now: " + stageAction(task.Stage)
+		if !task.StageStartedAt.IsZero() {
+			line += fmt.Sprintf("; step=%.1fs", float64(task.StageElapsedMS)/1000)
+		}
+		if !task.StartedAt.IsZero() {
+			line += fmt.Sprintf("; total=%.1fs", float64(task.ElapsedMS)/1000)
+		}
+		lines = append(lines, line)
+	}
+	if hasDiagnostic {
+		if model := modelDescription(task.taskReport); model != "" {
+			lines = append(lines, "Model: "+model)
+		} else if hasError && task.Source == "" && task.Stage != "" && task.Stage != "model" {
+			lines = append(lines, "Model: not called")
+		}
+	}
+	if hasDiagnostic || task.grouped {
+		if transcript := transcriptDescription(task.taskStatus); transcript != "" {
+			lines = append(lines, "Subtitles: "+transcript)
+		}
+	}
+	if policy := playbackDescription(task.taskStatus); policy != "" {
+		lines = append(lines, "Playback: "+policy)
+	}
+	if dm := task.Danmaku; dm != nil {
+		lines = append(lines, danmakuDetail(dm)...)
+	}
+	if hasError {
+		prefix := "Failed while "
+		if task.Reason == "bilibili_cooldown" {
+			prefix = "Waiting before "
+		}
+		lines = append(lines, prefix+stageAction(task.Stage)+": "+taskErrorDetail(task.taskStatus))
+		if hint != "" {
+			lines = append(lines, "Action: "+hint)
+		}
+		if task.State == stateRetryWait {
+			if task.RetryAt.After(now) {
+				lines = append(lines, fmt.Sprintf("Next: new request after %s (remaining: %s)", task.RetryAt.Format(time.RFC3339), max(time.Second, task.RetryAt.Sub(now).Round(time.Second))))
+			} else {
+				lines = append(lines, "Next: cooldown ended; awaiting a new matching request")
+			}
+		}
+	}
+	if task.CloudError != "" {
+		line := "Cloud write failed: " + safeTitle(task.CloudError)
+		if task.State == stateSuccess {
+			line += "; local result retained"
+		}
+		lines = append(lines, line)
+	}
+	if task.MetadataError != "" {
+		lines = append(lines, "Duration unavailable: "+safeTitle(task.MetadataError)+"; ads retained; manual skipping until App duration arrives")
+	}
+	if len(lines) == 0 && !task.grouped {
+		return ""
+	}
+	heading := task.identity
+	if task.grouped {
+		heading += fmt.Sprintf(": %s (%s)", taskStateLabel(task.taskStatus, now), taskElapsed(task.taskStatus))
+	}
+	return strings.Join(append([]string{heading}, lines...), "\n")
+}
+
+func playbackDescription(task taskStatus) string {
+	switch task.SkipMode {
+	case skipShortVideo:
+		return fmt.Sprintf("short video (%gs < %ds); no recognition or skip cues", task.Duration, shortVideoSeconds)
+	case skipAdvertisement:
+		return fmt.Sprintf("possible ad video (%.1f%% coverage); manual skipping", task.AdFraction*100)
+	case skipUnknownDuration:
+		return "duration unknown; manual skipping"
+	default:
+		return ""
+	}
+}
+
+func danmakuDetail(dm *danmakuStatus) []string {
+	line := fmt.Sprintf("Danmaku: returned=%s; contiguous=%s", segmentNumbers(dm.ReturnedSegments), videoTimestamp(dm.ContiguousThrough))
+	if dm.FurthestThrough > dm.ContiguousThrough {
+		line += "; furthest=" + videoTimestamp(dm.FurthestThrough)
+	}
+	if len(dm.ClosedSegments) > 0 {
+		line += "; closed=" + segmentNumbers(dm.ClosedSegments)
+	}
+	lines := []string{line}
+	if dm.CoverageIncomplete {
+		lines = append(lines, "Coverage: observation limit exceeded")
+	}
+	for _, advice := range dm.Ads {
+		var message string
+		switch advice.State {
+		case "cue_returned":
+			message = "cue returned at " + videoTimestamp(advice.CueAt)
+		case "continuation_returned":
+			message = "best-effort cue returned at " + videoTimestamp(advice.CueAt) + "; earlier ad portion has no observed cue"
+		case "awaiting_segment":
+			message = fmt.Sprintf("waiting for segment %d; cue planned at %s", advice.Segment, videoTimestamp(advice.CueAt))
+		case "late_partial":
+			message = fmt.Sprintf("start interval returned without cue; best effort at %s if the remaining interval in segment %d is requested", videoTimestamp(advice.CueAt), advice.Segment)
+		case "late_unrecoverable":
+			message = "all overlapping segments returned without cue; seek manually or request fresh danmaku"
+		case "coverage_unknown":
+			message = "coverage incomplete; future delivery unknown"
+		}
+		lines = append(lines, fmt.Sprintf("Ad %s–%s: %s", videoTimestamp(advice.Ad.Start), videoTimestamp(advice.Ad.End), message))
+	}
+	return lines
+}

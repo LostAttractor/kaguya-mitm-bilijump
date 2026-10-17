@@ -17,6 +17,57 @@ import (
 	"github.com/daeuniverse/dae/component/plugin"
 )
 
+func TestTaskDetailsKeepDiagnosticsWithSharedAdvice(t *testing.T) {
+	failed := taskStatus{
+		BVID: "BV1example", CID: 200, State: stateRetryWait, Stage: "transcription", Reason: "timeout",
+		Error: "transcription: context deadline exceeded", RetryAt: time.Now().Add(time.Minute),
+		TranscriptSource: "cloudflare", TranscriptionModel: "@cf/openai/whisper-large-v3-turbo",
+	}
+	tasks := []taskReport{{
+		taskStatus: failed,
+		Contexts: []taskContext{
+			{taskStatus: failed},
+			{taskStatus: failed},
+			{
+				BVID: "BV1example", CID: 200, State: stateSuccess, Source: "cloud", Model: "cloud-model",
+				SkipMode: skipUnknownDuration, MetadataError: "HTTP status 412",
+				Danmaku: &danmakuStatus{
+					ReturnedSegments: []uint64{1}, ContiguousThrough: 360, FurthestThrough: 720, ClosedSegments: []uint64{2}, CoverageIncomplete: true,
+					Ads: []skipAdvice{{Ad: timeline.Segment{Start: 300, End: 420}, State: "continuation_returned", CueAt: 360}},
+				},
+			},
+		},
+	}}
+	output := renderTaskDetails(tasks)
+	for _, once := range []string{
+		"[context 1/3]", "[context 2/3]", "[context 3/3]",
+		taskRecoveryHint(failed), "No automatic retry is scheduled.",
+		"client playback/cache and jump execution unconfirmed",
+		"Model: cloud-model (from shared cache; no model call)",
+		"Playback: duration unknown; manual skipping",
+		"Danmaku: returned=1; contiguous=06:00; furthest=12:00; closed=2",
+		"Coverage: observation limit exceeded",
+		"Ad 05:00–07:00: best-effort cue returned at 06:00; earlier ad portion has no observed cue",
+		"Duration unavailable: HTTP status 412; ads retained; manual skipping until App duration arrives",
+	} {
+		if count := strings.Count(output, once); count != 1 {
+			t.Errorf("expected %q once, got %d:\n%s", once, count, output)
+		}
+	}
+	for _, perFailure := range []string{
+		"Action: [1]", "Subtitles: cloudflare / @cf/openai/whisper-large-v3-turbo",
+		"Failed while transcribing audio: context deadline exceeded", "Next: new request after",
+	} {
+		if count := strings.Count(output, perFailure); count != 2 {
+			t.Errorf("lost per-context %q: count=%d\n%s", perFailure, count, output)
+		}
+	}
+	if !strings.Contains(output, "Actions:\n[1] "+taskRecoveryHint(failed)) {
+		t.Fatal("shared advice reference does not resolve")
+	}
+	t.Log("\n" + output)
+}
+
 func TestReportGroupsConflictingVideoContexts(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	now := time.Now().Add(-time.Minute)
@@ -65,8 +116,8 @@ func TestReportGroupsConflictingVideoContexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Request contexts:\nBV13h8H64EGG cid=41073378100: #1 awaiting request (2.5s); #2 no_subtitle (1.4s)",
-		"BV13h8H64EGG cid=41073378100 [context 1/2]\nModel: not called\nFailed while fetching video info: HTTP status 412",
+		"BV13h8H64EGG cid=41073378100 [context 1/2]: awaiting request (2.5s)\nModel: not called\nFailed while fetching video info: HTTP status 412",
+		"BV13h8H64EGG cid=41073378100 [context 2/2]: no_subtitle (1.4s)",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q:\n%s", want, output.String())
@@ -131,10 +182,10 @@ func TestReportContextSelectionPreservesActiveWorkAndErrors(t *testing.T) {
 			if tc.first == tc.second && row.Model != "model-1" {
 				t.Fatal("latest active attempt was not selected")
 			}
-			if tc.first == stateRetryWait && (!strings.Contains(renderTaskErrors(snapshot.Tasks), "[context 2/2]") || row.Error != "" || row.Model != "model-1") {
+			if tc.first == stateRetryWait && (!strings.Contains(renderTaskDetails(snapshot.Tasks), "[context 2/2]") || row.Error != "" || row.Model != "model-1") {
 				t.Fatalf("other context's error hidden or assigned to successful task: %+v", row)
 			}
-			if got := strings.Count(renderActiveTasks(snapshot.Tasks), "Now:"); got != snapshot.Running {
+			if got := strings.Count(renderTaskDetails(snapshot.Tasks), "Now:"); got != snapshot.Running {
 				t.Fatalf("active context hidden: details=%d running=%d", got, snapshot.Running)
 			}
 		})

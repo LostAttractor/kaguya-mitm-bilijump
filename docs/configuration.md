@@ -296,29 +296,29 @@ dae plugins bilijump status --json               # Full task details
 
 The command queries the daemon through the local `/var/run/dae.sock`; it does not need `api_port` and does not start recognition tasks. `global.log_level: info` shows queueing, each processing stage, recognition results and danmaku injection. Logs and status include BV/CID, title, model and ad intervals, but not client IPs, Cookies, API keys, subtitle text or signed URLs.
 
-The top of the status shows the configured ad recognition model, the total task time limit and the `ASR:` transcription service/model; it shows `disabled` when transcription is not enabled. The configuration summary only indicates available capabilities; task stages and sources describe the processing path actually taken.
+The top of the status uses a separate `Task:` line for the total time limit of the whole recognition flow (excluding queueing time), `Recognition:` shows the ad recognition model, and `ASR:` shows the transcription service/model; it shows `disabled` when transcription is not enabled. The `prefix` of `Danmaku window:` indicates that `task_timeout` is reused as the short-segment coverage range. The configuration summary only indicates available capabilities; task stages and sources describe the processing path actually taken.
 
 | Column | Meaning |
 | --- | --- |
 | `STATE` | Current stage or result; `success/cloud` means a shared cache hit, `skipped/short_video` means recognition was skipped for a short video, `(#2)` means the second attempt |
-| `SUBTITLES` | `bilibili` is existing subtitles; `openai` / `cloudflare` is audio transcription, with the transcription model on the next line; `memory cache` means reused input; a direct cloud cache hit shows `not needed`, an unknown source shows `-` |
+| `SUBTITLES` | Source on a single line: `bilibili` is existing subtitles, `openai` / `cloudflare` is audio transcription, and the suffix `(cached)` means reused input; a direct cloud cache hit shows `not needed`, an unknown source shows `-`. The transcription model is shown in `ASR:` at the top; the model actually used by the task is kept in details and JSON |
 | `MODEL` | Ad recognition model being requested or actually returned; a cloud hit shows the model in the record; `-` when unknown |
 | `ADS` | Ad intervals on the original video timeline; `none` means success with no ads, `-` means no successful result yet |
-| `ELAPSED` | Elapsed time of the whole task; `Active:` also lists the current step and its elapsed time |
+| `ELAPSED` | Elapsed time of the whole task; `Now:` in `Details:` also lists the current step and its elapsed time |
 | `CONTEXTS` | Number of client/Cookie contexts when the same video has several |
 
-Subtitle source, model, intervals and elapsed time all belong to the same attempt. The table is merged by BV/CID, showing running tasks first, then queued tasks, and otherwise the most recent attempt; a missing title can be filled in from other contexts. `Request contexts:`, `Active:` and `Errors:` keep the state and diagnostics of other contexts. Context numbers are valid only within the current report. Titles and models are truncated to 48 and 32 columns respectively in the table; details and JSON keep the full values.
+Subtitle source, model, intervals and elapsed time all belong to the same attempt. The table is merged by BV/CID, showing running tasks first, then queued tasks, and otherwise the most recent attempt; a missing title can be filled in from other contexts. `Details:` groups stages, playback policy, danmaku delivery and errors by video and context, listing identity, model and subtitle source only once in each detail block; the state and elapsed time of other contexts are also kept. Repeated handling advice uses `Action: [n]` to reference `Actions:` at the end, so retry rules and client execution limits are explained only once. Context and advice numbers are valid only within the current report. All statistics and diagnostics are still shown by default. Titles and models are truncated to 48 and 32 columns respectively in the table; details and JSON keep the full values.
 
-`Danmaku:` shows returned segments, the boundary returned contiguously from the first segment, the furthest observed boundary and each ad's delivery/catch-up status. `cue returned` and `best-effort cue returned` only prove that the action was written into a response; they cannot confirm client caching, playback position or skipping. For details, see [danmaku loading](#how-danmaku-loads-when-the-model-is-slow).
+`Danmaku:` in details shows returned segments (`returned`), the boundary returned contiguously from the first segment (`contiguous`), the furthest observed boundary (`furthest`) and closed segments (`closed`); the following `Ad` lines list each ad's delivery/catch-up status. `cue returned` and `best-effort cue returned` only prove that the action was written into a response; they cannot confirm client caching, playback position or skipping. For details, see [danmaku loading](#how-danmaku-loads-when-the-model-is-slow).
 
-`Playback decisions:` shows short-video skips and manual-skip decisions for a high ad fraction or unknown duration. Failed duration lookups are shown separately in diagnostics and are not counted as ad recognition failures.
+`Playback:` in the details shows short-video skips and manual-skip decisions for a high ad fraction or unknown duration. Failed duration lookups are shown separately in diagnostics and are not counted as ad recognition failures.
 
 | Final state | Meaning and handling |
 | --- | --- |
 | `no_subtitle` | Access conditions are clear but no usable subtitles exist; a normal skip that does not count as a failure |
 | `missing_cookie` / `invalid_cookie` | Login credentials are missing or the server requires logging in again; provide or update the Cookie as prompted |
 | `retry_wait` | Retryable failures such as HTTP 412/429, 5xx and connection errors; after the cooldown, a new matching request is still required, with no automatic retry |
-| `failed` | Other failures such as authentication failures and invalid model results; `Errors:` shows the failed stage, reason and advice |
+| `failed` | Other failures such as authentication failures and invalid model results; `Details:` shows the failed stage, reason and advice |
 
 When ASR is enabled, unavailable subtitles first trigger an audio fallback attempt; the table above shows the final result. An empty response without access evidence is not inferred as no subtitles. `retry cooldown` means cooling down, and `awaiting request` means waiting for a new request. Cloud writeback failures are reported separately, and successful local results remain usable.
 

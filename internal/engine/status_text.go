@@ -17,24 +17,23 @@ import (
 
 func renderReport(state report) string {
 	var out strings.Builder
+	if state.TaskTimeoutMS > 0 {
+		fmt.Fprintf(&out, "Task: timeout=%s (whole workflow; excludes queue time)\n", time.Duration(state.TaskTimeoutMS)*time.Millisecond)
+	}
 	if state.TaskTimeoutMS > 0 || state.ConfiguredModel != "" {
 		model := safeTitle(state.ConfiguredModel)
 		if model == "" {
 			model = "not configured (cloud cache only)"
 		}
-		fmt.Fprintf(&out, "Recognition: configured model=%s", model)
-		if state.TaskTimeoutMS > 0 {
-			fmt.Fprintf(&out, "; task timeout=%s", time.Duration(state.TaskTimeoutMS)*time.Millisecond)
-		}
-		fmt.Fprintln(&out)
+		fmt.Fprintf(&out, "Recognition: configured model=%s\n", model)
 	}
 	if state.Transcription.Enabled {
-		fmt.Fprintf(&out, "ASR: provider=%s; model=%s (fallback when subtitles are unavailable)\n", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model))
+		fmt.Fprintf(&out, "ASR: provider=%s; model=%s (subtitle fallback)\n", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model))
 	} else {
 		fmt.Fprintln(&out, "ASR: disabled")
 	}
 	if state.DanmakuWindowMS > 0 {
-		fmt.Fprintf(&out, "Danmaku window: pending recognition only; window=%s; prefix=%s; original boundaries retained\n", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.TaskTimeoutMS)*time.Millisecond)
+		fmt.Fprintf(&out, "Danmaku window: window=%s; prefix=%s (task_timeout); pending only; original boundaries kept\n", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.TaskTimeoutMS)*time.Millisecond)
 	}
 	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d skipped=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d\n",
 		state.Queued, state.Running, state.Cached, state.Skipped, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie)
@@ -49,16 +48,8 @@ func renderReport(state report) string {
 	fmt.Fprintln(&out, renderBiliAPI(state.BilibiliAPI))
 	fmt.Fprintln(&out, renderCookies(state.Cookies))
 	fmt.Fprintf(&out, "\n%s\n", renderTasks(state.Tasks))
-	for _, section := range []struct{ heading, body string }{
-		{"Request contexts:\n", renderRequestContexts(state.Tasks)},
-		{"Active:\n\n", renderActiveTasks(state.Tasks)},
-		{"Playback decisions:\n", renderPlaybackPolicies(state.Tasks)},
-		{"Danmaku:\n", renderDanmaku(state.Tasks)},
-		{"Errors:\n\n", renderTaskErrors(state.Tasks)},
-	} {
-		if section.body != "" {
-			fmt.Fprintf(&out, "\n%s%s\n", section.heading, section.body)
-		}
+	if details := renderTaskDetails(state.Tasks); details != "" {
+		fmt.Fprintf(&out, "\nDetails:\n\n%s\n", details)
 	}
 	return out.String()
 }
@@ -101,8 +92,7 @@ func renderTasks(tasks []taskReport) string {
 		writer.AppendRow(append(row, state, elapsed, transcriptCell(task.taskStatus), model, ads, text.Snip(safeTitle(task.Title), 48, "…")))
 	}
 	if multiple {
-		return "Rows: one per BV/CID; running/queued first, otherwise latest attempt.\n" +
-			"CONTEXTS: separate client/Cookie contexts; Current counts tasks.\n\n" + writer.Render()
+		return "Rows: BV/CID (running > queued > latest); CONTEXTS: client/Cookie tasks, counted by Current.\n\n" + writer.Render()
 	}
 	return writer.Render()
 }
@@ -160,31 +150,12 @@ func taskElapsed(task taskStatus) string {
 	return fmt.Sprintf("%.1fs", float64(task.ElapsedMS)/1000)
 }
 
-func renderRequestContexts(tasks []taskReport) string {
-	var lines []string
-	now := time.Now()
-	for _, task := range tasks {
-		if len(task.Contexts) < 2 {
-			continue
-		}
-		var contexts []string
-		for i, context := range task.Contexts {
-			detail := fmt.Sprintf("#%d %s (%s)", i+1, taskStateLabel(context.taskStatus, now), taskElapsed(context.taskStatus))
-			if transcript := transcriptDescription(context.taskStatus); transcript != "" {
-				detail += " [subtitles: " + transcript + "]"
-			}
-			contexts = append(contexts, detail)
-		}
-		lines = append(lines, taskIdentity(task)+": "+strings.Join(contexts, "; "))
-	}
-	return strings.Join(lines, "\n")
-}
-
 // Expand grouped videos for diagnostics so another client's active work or
 // failure remains visible even when it is not the representative table row.
 type taskView struct {
 	taskReport
 	identity string
+	grouped  bool
 }
 
 func taskViews(tasks []taskReport) []taskView {
@@ -192,13 +163,14 @@ func taskViews(tasks []taskReport) []taskView {
 	for _, task := range tasks {
 		identity := taskIdentity(task)
 		if len(task.Contexts) < 2 {
-			views = append(views, taskView{task, identity})
+			views = append(views, taskView{taskReport: task, identity: identity})
 			continue
 		}
 		for i, context := range task.Contexts {
 			views = append(views, taskView{
-				taskReport{taskStatus: context.taskStatus, Segments: context.Segments, Danmaku: context.Danmaku},
-				fmt.Sprintf("%s [context %d/%d]", identity, i+1, len(task.Contexts)),
+				taskReport: taskReport{taskStatus: context.taskStatus, Segments: context.Segments, Danmaku: context.Danmaku},
+				identity:   fmt.Sprintf("%s [context %d/%d]", identity, i+1, len(task.Contexts)),
+				grouped:    true,
 			})
 		}
 	}
@@ -248,114 +220,10 @@ func transcriptCell(task taskStatus) string {
 		return "-"
 	}
 	cell := safeTitle(task.TranscriptSource)
-	if task.TranscriptionModel != "" {
-		cell += "\n" + text.Snip(safeTitle(task.TranscriptionModel), 32, "…")
-	}
 	if task.TranscriptCached {
-		cell += "\nmemory cache"
+		cell += " (cached)"
 	}
 	return cell
-}
-
-func renderActiveTasks(tasks []taskReport) string {
-	var details strings.Builder
-	for _, task := range taskViews(tasks) {
-		if task.State != stateRunning {
-			continue
-		}
-		if details.Len() > 0 {
-			details.WriteString("\n\n")
-		}
-		fmt.Fprintf(&details, "%s\nNow: %s", task.identity, stageAction(task.Stage))
-		if !task.StageStartedAt.IsZero() {
-			fmt.Fprintf(&details, "; %.1fs in this step", float64(task.StageElapsedMS)/1000)
-		}
-		if !task.StartedAt.IsZero() {
-			fmt.Fprintf(&details, "; %.1fs total", float64(task.ElapsedMS)/1000)
-		}
-		if model := modelDescription(task.taskReport); model != "" {
-			fmt.Fprintf(&details, "\nModel: %s", model)
-		}
-		if transcript := transcriptDescription(task.taskStatus); transcript != "" {
-			fmt.Fprintf(&details, "\nSubtitles: %s", transcript)
-		}
-	}
-	return details.String()
-}
-
-func renderTaskErrors(tasks []taskReport) string {
-	var details strings.Builder
-	now := time.Now()
-	for _, task := range taskViews(tasks) {
-		hasError := task.Error != "" && task.State != stateNoSubtitle
-		if !hasError && task.CloudError == "" && task.MetadataError == "" {
-			continue
-		}
-		if details.Len() > 0 {
-			details.WriteString("\n\n")
-		}
-		details.WriteString(task.identity)
-		if model := modelDescription(task.taskReport); model != "" {
-			fmt.Fprintf(&details, "\nModel: %s", model)
-		} else if hasError && task.Source == "" && task.Stage != "" && task.Stage != "model" {
-			details.WriteString("\nModel: not called")
-		}
-		if transcript := transcriptDescription(task.taskStatus); transcript != "" {
-			fmt.Fprintf(&details, "\nSubtitles: %s", transcript)
-		}
-		if hasError {
-			if task.Reason == "bilibili_cooldown" {
-				fmt.Fprintf(&details, "\nWaiting before %s: %s", stageAction(task.Stage), taskErrorDetail(task.taskStatus))
-			} else {
-				fmt.Fprintf(&details, "\nFailed while %s: %s", stageAction(task.Stage), taskErrorDetail(task.taskStatus))
-			}
-			if hint := taskRecoveryHint(task.taskStatus); hint != "" {
-				fmt.Fprintf(&details, "\nAction: %s", hint)
-			}
-			if task.State == stateRetryWait {
-				switch {
-				case task.RetryAt.After(now):
-					fmt.Fprintf(&details, "\nNext: retry on a new matching request after %s (cooldown remaining: %s).", task.RetryAt.Format(time.RFC3339), max(time.Second, task.RetryAt.Sub(now).Round(time.Second)))
-				default:
-					details.WriteString("\nNext: cooldown ended; waiting for a new matching request.")
-				}
-				details.WriteString(" No automatic retry is scheduled.")
-			}
-		}
-		if task.CloudError != "" {
-			fmt.Fprintf(&details, "\nCloud cache write failed: %s", safeTitle(task.CloudError))
-			if task.State == stateSuccess {
-				details.WriteString("\nThe local recognition result is retained.")
-			}
-		}
-		if task.MetadataError != "" {
-			fmt.Fprintf(&details, "\nVideo duration unavailable: %s\nAdvertisement result retained; manual skipping until App metadata supplies the duration.", safeTitle(task.MetadataError))
-		}
-	}
-	return details.String()
-}
-
-func renderPlaybackPolicies(tasks []taskReport) string {
-	var lines []string
-	for _, task := range taskViews(tasks) {
-		if decision := playbackDescription(task.taskStatus); decision != "" {
-			lines = append(lines, task.identity+": "+decision)
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-func playbackDescription(task taskStatus) string {
-	switch task.SkipMode {
-	case skipShortVideo:
-		return fmt.Sprintf("short video (%gs < %ds); no recognition or skip cues", task.Duration, shortVideoSeconds)
-	case skipAdvertisement:
-		return fmt.Sprintf("possible ad video (%.1f%% coverage); manual skipping", task.AdFraction*100)
-	case skipUnknownDuration:
-		return "duration unknown; manual skipping"
-	default:
-		return ""
-	}
 }
 
 func renderCookies(s session.Status) string {
@@ -387,49 +255,6 @@ func segmentNumbers(indices []uint64) string {
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, ",")
-}
-
-func renderDanmaku(tasks []taskReport) string {
-	var lines []string
-	for _, task := range taskViews(tasks) {
-		dm := task.Danmaku
-		if dm == nil {
-			continue
-		}
-		line := fmt.Sprintf("%s: returned segments=%s; contiguous through %s", task.identity, segmentNumbers(dm.ReturnedSegments), videoTimestamp(dm.ContiguousThrough))
-		if dm.FurthestThrough > dm.ContiguousThrough {
-			line += "; furthest boundary " + videoTimestamp(dm.FurthestThrough)
-		}
-		if len(dm.ClosedSegments) > 0 {
-			line += "; closed=" + segmentNumbers(dm.ClosedSegments)
-		}
-		lines = append(lines, line)
-		if dm.CoverageIncomplete {
-			lines = append(lines, task.identity+": response coverage exceeded the observation limit")
-		}
-		for _, advice := range dm.Ads {
-			var message string
-			switch advice.State {
-			case "cue_returned":
-				message = "cue returned at " + videoTimestamp(advice.CueAt) + "; client execution unconfirmed"
-			case "continuation_returned":
-				message = "best-effort cue returned at " + videoTimestamp(advice.CueAt) + "; earlier ad portion has no observed cue; client execution unconfirmed"
-			case "awaiting_segment":
-				message = fmt.Sprintf("waiting for segment %d; cue planned at %s", advice.Segment, videoTimestamp(advice.CueAt))
-			case "late_partial":
-				message = fmt.Sprintf("start interval already returned without a cue; best effort at %s if the remaining interval in segment %d is requested", videoTimestamp(advice.CueAt), advice.Segment)
-			case "late_unrecoverable":
-				message = "all overlapping segments already returned without a cue; seek manually or request fresh danmaku"
-			case "coverage_unknown":
-				message = "response coverage is incomplete; future delivery is unknown"
-			}
-			lines = append(lines, fmt.Sprintf("%s: ad %s–%s: %s", task.identity, videoTimestamp(advice.Ad.Start), videoTimestamp(advice.Ad.End), message))
-		}
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return "Observed responses only; client playback/cache and jump execution are unknown.\n" + strings.Join(lines, "\n")
 }
 
 // adTimeRanges uses the original video timeline, before airborne cue offsets.

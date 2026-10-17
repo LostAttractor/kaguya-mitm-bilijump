@@ -133,7 +133,7 @@ func TestStatusKeepsTranscriptSourcesWithinContexts(t *testing.T) {
 		t.Fatalf("subtitle source or cache hit crossed request contexts: %+v", snapshot.Tasks)
 	}
 	output := runStatusCommand(t, snapshot, false)
-	for _, want := range []string{"SUBTITLES", "not needed", "[subtitles: bilibili]", "[subtitles: openai / whisper-1 (memory cache)]"} {
+	for _, want := range []string{"SUBTITLES", "not needed", "Subtitles: bilibili", "Subtitles: openai / whisper-1 (memory cache)"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("missing %q:\n%s", want, output)
 		}
@@ -141,7 +141,7 @@ func TestStatusKeepsTranscriptSourcesWithinContexts(t *testing.T) {
 	// The selected table row uses native subtitles; cached ASR remains confined
 	// to its own context. A single cached task must show its cache hit in the row.
 	cached := snapshot.Tasks[0].Contexts[1]
-	if output := renderTasks([]taskReport{{taskStatus: cached.taskStatus}}); !strings.Contains(output, "memory cache") || !strings.Contains(output, "whisper-1") {
-		t.Fatalf("table hid cached ASR input:\n%s", output)
+	if output := renderTasks([]taskReport{{taskStatus: cached.taskStatus}}); !strings.Contains(output, "openai (cached)") || strings.Contains(output, "whisper-1") || strings.Count(strings.TrimSpace(output), "\n") != 1 {
+		t.Fatalf("table did not keep cached ASR input on one row:\n%s", output)
 	}
 }

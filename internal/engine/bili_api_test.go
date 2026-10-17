@@ -154,7 +154,7 @@ func TestBiliCooldownDiagnostics(t *testing.T) {
 		}
 	}
 	task := taskReport{State: stateRetryWait, Reason: "bilibili_cooldown", Stage: "video_metadata", Error: "video_metadata: additional Bilibili API requests paused after HTTP status 412", RetryAt: until}
-	output = renderTaskErrors([]taskReport{task})
+	output = renderTaskDetails([]taskReport{task})
 	if strings.Contains(output, "Failed while") || !strings.Contains(output, "Waiting before fetching video info") || !strings.Contains(output, "No automatic retry is scheduled") {
 		t.Fatalf("misleading suppressed-request diagnostic: %s", output)
 	}

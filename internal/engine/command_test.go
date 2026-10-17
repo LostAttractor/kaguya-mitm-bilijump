@@ -71,14 +71,16 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 	got := output.String()
 	for _, want := range []string{
 		"01:23–01:45", "05:10.125–05:30.5", "23.1s", "none", "HTTP status 412", "retry cooldown (#2)", "awaiting request", "calling model", "…",
-		"Recognition: configured model=configured-alias; task timeout=2m0s", "failed_attempts=2", "MODEL", "success/cloud", "cached-model",
+		"Task: timeout=2m0s (whole workflow; excludes queue time)\nRecognition: configured model=configured-alias\n",
+		"failed_attempts=2", "MODEL", "success/cloud", "cached-model",
 		"\nCloud: disabled (local recognition only)\n",
-		"\n\nActive:\n\nBV1SEt269EZC cid=41609922715\nNow: calling the model to identify ads; 30.0s in this step; 35.5s total\nModel: configured-alias",
-		"\n\nErrors:\n\nBV1bHtd6CESR cid=41544516634\nModel: resolved-model (requested: configured-alias)\nCloud cache write failed: HTTP status 503\nThe local recognition result is retained.",
+		"\n\nBV1SEt269EZC cid=41609922715\nNow: calling the model to identify ads; step=30.0s; total=35.5s\nModel: configured-alias",
+		"\n\nDetails:\n\nBV1bHtd6CESR cid=41544516634\nModel: resolved-model (requested: configured-alias)\nCloud write failed: HTTP status 503; local result retained",
 		"\n\nBV1Akbw6WECj cid=41651735379\nModel: not called\nFailed while fetching video info: HTTP status 412",
-		"Action: Check Bilibili API access", "Next: retry on a new matching request after", "cooldown remaining:",
+		"Action: Check Bilibili API access", "Next: new request after", "remaining:",
 		"\n\nBV1WKbP6dEuA cid=41660319245\nModel: not called\nFailed while fetching video info: HTTP request failed",
-		"Next: cooldown ended; waiting for a new matching request. No automatic retry is scheduled.",
+		"Next: cooldown ended; awaiting a new matching request",
+		"Retries require a new matching request. No automatic retry is scheduled.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
