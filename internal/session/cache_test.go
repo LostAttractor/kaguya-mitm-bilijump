@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/daeuniverse/dae/component/plugin"
 )
 
 func TestCookieSelectionPreservesLogin(t *testing.T) {
@@ -27,7 +29,7 @@ func TestCookieSelectionPreservesLogin(t *testing.T) {
 		{"replace entire login", login, "SESSDATA=fallback", []string{"SESSDATA=new-session; DedeUserID=2"}, "SESSDATA=new-session; DedeUserID=2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := New(true, tc.configured, nil, nil)
+			c := newTestCache(t, true, tc.configured, nil, nil)
 			if tc.captured != "" {
 				selectTestCookie(c, "client", tc.captured)
 			}
@@ -55,7 +57,7 @@ func TestCookieExplicitInvalidation(t *testing.T) {
 		{"previous account unknown", "SESSDATA=old", "DedeUserID=2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := New(true, "", nil, nil)
+			c := newTestCache(t, true, "", nil, nil)
 			selectTestCookie(c, "client", tc.previous)
 			if HasSession(selectTestCookie(c, "client", tc.current)) || HasSession(selectTestCookie(c, "client")) {
 				t.Fatal("reused login after explicit invalidation")
@@ -68,12 +70,12 @@ func TestCookieExplicitInvalidation(t *testing.T) {
 }
 
 func TestCookieCaptureBoundaries(t *testing.T) {
-	c := New(false, "SESSDATA=fixed", nil, nil)
-	if got := selectTestCookie(c, "client", "SESSDATA=captured"); got != "SESSDATA=fixed" || len(c.sessions) != 0 {
+	c := newTestCache(t, false, "SESSDATA=fixed", nil, nil)
+	if got := selectTestCookie(c, "client", "SESSDATA=captured"); got != "SESSDATA=fixed" || len(c.state.sessions) != 0 {
 		t.Fatal("captured cookies while capture is disabled")
 	}
-	c = New(true, "", nil, nil)
-	if !HasSession(selectTestCookie(c, "", "SESSDATA=request-only")) || HasSession(selectTestCookie(c, "")) || len(c.sessions) != 0 {
+	c = newTestCache(t, true, "", nil, nil)
+	if !HasSession(selectTestCookie(c, "", "SESSDATA=request-only")) || HasSession(selectTestCookie(c, "")) || len(c.state.sessions) != 0 {
 		t.Fatal("unknown source retained a reusable login")
 	}
 	selectTestCookie(c, "192.0.2.1", "SESSDATA=ipv4")
@@ -83,13 +85,13 @@ func TestCookieCaptureBoundaries(t *testing.T) {
 }
 
 func TestCookieCacheExpiryAndCapacity(t *testing.T) {
-	c := New(true, "", nil, nil)
+	c := newTestCache(t, true, "", nil, nil)
 	seen := time.Now().Add(-cookieTTL / 2)
-	c.sessions["client"] = credential{Cookie: "SESSDATA=session", Seen: seen}
-	if !HasSession(selectTestCookie(c, "client", "buvid3=device")) || !c.sessions["client"].Seen.Equal(seen) {
+	c.state.sessions["client"] = credential{Cookie: "SESSDATA=session", Seen: seen}
+	if !HasSession(selectTestCookie(c, "client", "buvid3=device")) || !c.state.sessions["client"].Seen.Equal(seen) {
 		t.Fatal("device traffic renewed the login lifetime")
 	}
-	c.sessions["client"] = credential{Cookie: "SESSDATA=session", Seen: time.Now().Add(-cookieTTL - time.Second)}
+	c.state.sessions["client"] = credential{Cookie: "SESSDATA=session", Seen: time.Now().Add(-cookieTTL - time.Second)}
 	if c.Report(time.Now()).CachedSessions != 0 {
 		t.Fatal("report counted expired credentials as available")
 	}
@@ -97,20 +99,30 @@ func TestCookieCacheExpiryAndCapacity(t *testing.T) {
 		t.Fatal("expired login remained available")
 	}
 	for i := range cookieLimit {
-		c.sessions[fmt.Sprint(i)] = credential{Cookie: "SESSDATA=session", Seen: seen.Add(time.Duration(i) * time.Second)}
+		c.state.sessions[fmt.Sprint(i)] = credential{Cookie: "SESSDATA=session", Seen: seen.Add(time.Duration(i) * time.Second)}
 	}
 	selectTestCookie(c, "1", "SESSDATA=updated")
-	if len(c.sessions) != cookieLimit || c.sessions["0"].Cookie == "" {
+	if len(c.state.sessions) != cookieLimit || c.state.sessions["0"].Cookie == "" {
 		t.Fatal("refreshing a full cache evicted another client")
 	}
 	selectTestCookie(c, "new", "SESSDATA=new")
-	if len(c.sessions) != cookieLimit || c.sessions["0"].Cookie != "" || c.sessions["1"].Cookie != "SESSDATA=updated" {
+	if len(c.state.sessions) != cookieLimit || c.state.sessions["0"].Cookie != "" || c.state.sessions["1"].Cookie != "SESSDATA=updated" {
 		t.Fatal("bounded cache did not evict the oldest login")
 	}
 	c.Close()
-	if len(c.sessions) != 0 || c.Report(time.Now()).CachedSessions != 0 {
+	if len(c.state.sessions) != 0 || c.Report(time.Now()).CachedSessions != 0 {
 		t.Fatal("shutdown retained captured credentials")
 	}
+}
+
+func newTestCache(t *testing.T, capture bool, configured string, storage plugin.Storage, shared plugin.SharedStates) *Cache {
+	t.Helper()
+	c, err := New(t.Context(), capture, configured, storage, shared, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return c
 }
 
 func selectTestCookie(c *Cache, source string, headers ...string) string {

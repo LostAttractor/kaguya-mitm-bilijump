@@ -4,6 +4,9 @@
 package session
 
 import (
+	"context"
+	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -26,23 +29,33 @@ type credential struct {
 	Seen   time.Time `json:"seen"` // Last nonempty SESSDATA observation, not use.
 }
 
-// Cache owns selection and persistence independently of recognition tasks.
-// Configuration is immutable. mu guards runtime state; disk writes take writeMu
-// before mu and release mu during I/O. A nil sessions map marks a closed cache.
+// Cache owns immutable configuration and per-instance selection diagnostics.
+// state.mu also guards stats and closed, so closing an instance cannot race capture.
 type Cache struct {
 	capture    bool
 	configured string
-	storage    plugin.Storage
 	log        *log.Entry
+	state      *state
+	stats      Status
+	closed     bool
+	close      func()
+}
 
-	mu       sync.Mutex
-	sessions map[string]credential
-	stats    Status
-	loaded   bool
-	revision uint64
-	saved    uint64
-	saveErr  error
-	writeMu  sync.Mutex
+// state outlives individual plugin generations. Writes take writeMu before mu
+// and release mu during I/O. Only a successful final Close clears sessions.
+type state struct {
+	storage plugin.Storage
+
+	mu                sync.Mutex
+	sessions          map[string]credential
+	loaded            bool
+	revision          uint64
+	saved             uint64
+	saveErr           error
+	expired           uint64
+	restoredSessions  int
+	persistenceErrors uint64
+	writeMu           sync.Mutex
 }
 
 // Status contains aggregate diagnostics without credentials or client addresses.
@@ -62,10 +75,44 @@ type Status struct {
 	PersistenceErrors  uint64 `json:"persistence_errors"`
 }
 
-// New creates an isolated credential cache. Storage may be nil to disable persistence.
-// Loading is deferred until use, so host preparation cannot observe stale state.
-func New(capture bool, configured string, storage plugin.Storage, logger *log.Entry) *Cache {
-	return &Cache{capture: capture, configured: configured, storage: storage, log: logger, sessions: make(map[string]credential)}
+// New borrows persistent credentials without doing I/O or starting workers.
+// Disabled capture/persistence never borrows another generation's credentials.
+// Without shared, the cache owns a private resource.
+func New(ctx context.Context, capture bool, configured string, storage plugin.Storage, shared plugin.SharedStates, logger *log.Entry) (*Cache, error) {
+	if !capture {
+		storage = nil
+	}
+	build := func() (io.Closer, error) {
+		return &state{storage: storage, sessions: make(map[string]credential)}, nil
+	}
+	var resource io.Closer
+	var release func() error
+	if storage != nil && shared != nil {
+		var err error
+		resource, release, err = shared.Acquire(ctx, "cookies", build)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		resource, _ = build()
+		release = resource.Close
+	}
+	s, ok := resource.(*state)
+	if !ok {
+		_ = release()
+		return nil, errors.New("incompatible shared Cookie state")
+	}
+	c := &Cache{capture: capture, configured: configured, log: logger, state: s}
+	c.close = sync.OnceFunc(func() {
+		s.mu.Lock()
+		c.closed = true
+		s.mu.Unlock()
+		// Cookie storage is optional; a failed final save must not fail host retirement.
+		if err := release(); err != nil {
+			c.warn("cannot save Cookie state")
+		}
+	})
+	return c, nil
 }
 
 // Sanitize retains supported Bilibili credentials in a stable order.
@@ -103,46 +150,52 @@ func (c *Cache) SelectFor(source string, r *http.Request) string {
 			current = Sanitize(raw)
 		}
 	}
-	c.mu.Lock()
-	restoreFailed := c.loadLocked()
+	s := c.state
+	s.mu.Lock()
+	restoreFailed := false
 	defer func() {
-		c.mu.Unlock()
+		s.mu.Unlock()
 		if restoreFailed {
 			c.warn("cannot restore Cookie state; using memory state")
 		}
 	}()
 	if c.capture {
+		if !c.closed {
+			restoreFailed = s.loadLocked()
+		}
 		now := time.Now()
-		c.expireLocked(now)
+		if !c.closed {
+			s.expireLocked(now)
+		}
 		if HasSession(current) {
 			// Workers stop before admitted HTTP requests finish draining. Keep
-			// observing their final login state until Close flushes the cache.
-			if source != "" && c.sessions != nil {
-				if _, exists := c.sessions[source]; !exists && len(c.sessions) >= cookieLimit {
+			// observing their final login state until Close releases this lease.
+			if source != "" && !c.closed {
+				if _, exists := s.sessions[source]; !exists && len(s.sessions) >= cookieLimit {
 					oldest := ""
-					for key, session := range c.sessions {
-						if oldest == "" || session.Seen.Before(c.sessions[oldest].Seen) {
+					for key, session := range s.sessions {
+						if oldest == "" || session.Seen.Before(s.sessions[oldest].Seen) {
 							oldest = key
 						}
 					}
-					delete(c.sessions, oldest)
+					delete(s.sessions, oldest)
 				}
-				c.sessions[source] = credential{Cookie: current, Seen: now}
-				c.revision++
+				s.sessions[source] = credential{Cookie: current, Seen: now}
+				s.revision++
 			}
 			c.stats.FromRequest++
 			return current
 		}
-		if cached, ok := c.sessions[source]; source != "" && ok {
+		if cached, ok := s.sessions[source]; !c.closed && source != "" && ok {
 			// A device-only request is not logout. Explicit clearing or an
 			// account change must, however, stop reusing the previous login.
 			_, cleared := cookieValue(current, "SESSDATA")
 			account, identified := cookieValue(current, "DedeUserID")
 			previous, _ := cookieValue(cached.Cookie, "DedeUserID")
 			if cleared || identified && (account == "" || account != previous) {
-				delete(c.sessions, source)
+				delete(s.sessions, source)
 				c.stats.Invalidated++
-				c.revision++
+				s.revision++
 			} else {
 				c.stats.FromCache++
 				return cached.Cookie
@@ -162,27 +215,32 @@ func (c *Cache) SelectFor(source string, r *http.Request) string {
 
 // Report only selectable entries, without mutating or restoring the cache.
 func (c *Cache) Report(now time.Time) Status {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.state.mu.Lock()
+	defer c.state.mu.Unlock()
 	s := c.stats
 	s.CaptureEnabled = c.capture
 	s.ConfiguredSession = HasSession(c.configured)
-	s.PersistenceEnabled = c.storage != nil
-	s.PersistencePending = s.PersistenceEnabled && c.revision != c.saved
-	for _, session := range c.sessions {
-		if now.Sub(session.Seen) <= cookieTTL {
-			s.CachedSessions++
+	s.PersistenceEnabled = c.state.storage != nil
+	s.PersistencePending = s.PersistenceEnabled && c.state.revision != c.state.saved
+	s.Expired = c.state.expired
+	s.RestoredSessions = c.state.restoredSessions
+	s.PersistenceErrors = c.state.persistenceErrors
+	if !c.closed {
+		for _, session := range c.state.sessions {
+			if now.Sub(session.Seen) <= cookieTTL {
+				s.CachedSessions++
+			}
 		}
 	}
 	return s
 }
 
-func (c *Cache) expireLocked(now time.Time) {
-	for source, session := range c.sessions {
+func (s *state) expireLocked(now time.Time) {
+	for source, session := range s.sessions {
 		if now.Sub(session.Seen) > cookieTTL {
-			delete(c.sessions, source)
-			c.stats.Expired++
-			c.revision++
+			delete(s.sessions, source)
+			s.expired++
+			s.revision++
 		}
 	}
 }

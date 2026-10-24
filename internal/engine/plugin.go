@@ -43,7 +43,7 @@ func Configure(spec plugin.Spec) (plugin.Factory, error) {
 		if local.CacheFile != "" && !filepath.IsAbs(local.CacheFile) {
 			local.CacheFile = filepath.Join(services.BaseDir, local.CacheFile)
 		}
-		return newPlugin(local, services.Logger, services.BodyMemory, services.Storage), nil
+		return newPlugin(ctx, local, services)
 	}, nil
 }
 
@@ -75,20 +75,24 @@ type bilijump struct {
 	chronosWarnings []chronosWarning
 }
 
-func newPlugin(conf config, logger *log.Entry, budget *membuffer.Budget, storage plugin.Storage) *bilijump {
+func newPlugin(ctx context.Context, conf config, services plugin.Services) (*bilijump, error) {
+	storage := services.Storage
 	if !conf.CaptureCookie || !conf.PersistCookie {
 		storage = nil
 	}
+	cookies, err := session.New(ctx, conf.CaptureCookie, conf.Cookie, storage, services.SharedStates, services.Logger)
+	if err != nil {
+		return nil, err
+	}
 	p := &bilijump{
-		conf: conf, log: logger, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
-		cookies: session.New(conf.CaptureCookie, conf.Cookie, storage, logger),
-		budget:  budget,
+		conf: conf, log: services.Logger, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
+		cookies: cookies, budget: services.BodyMemory,
 	}
 	p.apiGate = make(chan struct{}, 1)
 	p.metadata = make(map[string]observedMetadata)
 	p.cloud = cloudStatus{Enabled: conf.CloudCache, Writeback: conf.CloudCache && conf.CloudWriteback}
 	p.loadCache()
-	return p
+	return p, nil
 }
 
 // Close flushes credentials after the host stops workers and drains requests.

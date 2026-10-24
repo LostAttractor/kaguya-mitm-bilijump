@@ -20,59 +20,62 @@ type cookieSnapshot struct {
 	Sessions map[string]credential `json:"sessions"`
 }
 
-// Caller holds mu. Preparation deliberately does not read mutable runtime state:
-// the old instance can still capture or invalidate cookies during preparation.
+// Caller holds mu. Preparation deliberately does not read mutable runtime state.
 // The return value requests a restore diagnostic after the caller unlocks.
-func (c *Cache) loadLocked() bool {
-	if c.loaded || c.sessions == nil {
+func (s *state) loadLocked() bool {
+	if s.loaded || s.sessions == nil {
 		return false
 	}
-	c.loaded = true
-	if c.storage == nil {
+	s.loaded = true
+	if s.storage == nil {
 		return false
 	}
-	raw, err := c.storage.Get(cookieStorageKey)
+	raw, err := s.storage.Get(cookieStorageKey)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
 	var snapshot cookieSnapshot
 	if err != nil || json.Unmarshal(raw, &snapshot) != nil || snapshot.Version != 1 || len(snapshot.Sessions) > cookieLimit {
-		c.stats.PersistenceErrors++
+		s.persistenceErrors++
 		// Replace unknown disk state on the next successful save. Otherwise a
 		// logout while memory is empty could leave an old login to restore later.
-		c.revision++
+		s.revision++
 		return true
 	}
 	now := time.Now()
 	for source, session := range snapshot.Sessions {
 		addr, err := netip.ParseAddr(source)
 		if err != nil || addr.String() != source || len(session.Cookie) > maxCookieSize || strings.ContainsAny(session.Cookie, "\r\n") || session.Seen.IsZero() || session.Seen.After(now) || now.Sub(session.Seen) > cookieTTL {
-			c.revision++
+			s.revision++
 			continue
 		}
 		session.Cookie = Sanitize(session.Cookie)
 		if !HasSession(session.Cookie) {
-			c.revision++
+			s.revision++
 			continue
 		}
-		c.sessions[source] = session
-		c.stats.RestoredSessions++
+		s.sessions[source] = session
+		s.restoredSessions++
 	}
 	return false
 }
 
-// Run restores persisted sessions and coalesces writes until cancellation.
-func (c *Cache) Run(ctx context.Context) {
-	c.mu.Lock()
-	restoreFailed := c.loadLocked()
-	c.mu.Unlock()
+// Load restores the shared resource once, only after an instance is activated.
+func (c *Cache) Load() {
+	c.state.mu.Lock()
+	restoreFailed := c.capture && !c.closed && c.state.loadLocked()
+	c.state.mu.Unlock()
 	if restoreFailed {
 		c.warn("cannot restore Cookie state; using memory state")
 	}
-	// Coalesce updates and retry failed writes without adding disk I/O to every
-	// captured request. Close flushes after the host has drained all requests.
+}
+
+// Run restores persisted sessions and coalesces writes until cancellation.
+func (c *Cache) Run(ctx context.Context) {
+	c.Load()
+	// Close flushes after the host has drained all requests and released all leases.
 	var ticks <-chan time.Time
-	if c.storage != nil {
+	if c.state.storage != nil {
 		ticks = time.Tick(time.Second)
 	}
 	for {
@@ -85,71 +88,80 @@ func (c *Cache) Run(ctx context.Context) {
 	}
 }
 
-// Flush saves pending changes while allowing request capture to continue.
+// Flush saves pending shared changes while allowing request capture to continue.
 func (c *Cache) Flush() error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	return c.flushLocked()
+	s := c.state
+	s.writeMu.Lock()
+	s.mu.Lock()
+	closed, err := c.closed, s.saveErr
+	s.mu.Unlock()
+	firstFailure := false
+	if !closed {
+		err, firstFailure = s.flushLocked()
+	}
+	s.writeMu.Unlock()
+	if firstFailure {
+		c.warn("cannot save Cookie state")
+	}
+	return err
 }
 
 // Caller holds writeMu. Snapshot under mu, but never hold mu during a
 // write. A newer capture remains dirty and is included in the next snapshot.
-func (c *Cache) flushLocked() error {
-	c.mu.Lock()
-	if c.storage == nil || !c.loaded || c.sessions == nil {
-		err := c.saveErr
-		c.mu.Unlock()
-		return err
+func (s *state) flushLocked() (err error, firstFailure bool) {
+	s.mu.Lock()
+	if s.storage == nil || !s.loaded || s.sessions == nil {
+		err := s.saveErr
+		s.mu.Unlock()
+		return err, false
 	}
-	c.expireLocked(time.Now())
-	revision := c.revision
-	if revision == c.saved {
-		c.mu.Unlock()
-		return nil
+	s.expireLocked(time.Now())
+	revision := s.revision
+	if revision == s.saved {
+		s.mu.Unlock()
+		return nil, false
 	}
-	snapshot := cookieSnapshot{Version: 1, Sessions: maps.Clone(c.sessions)}
-	c.mu.Unlock()
+	snapshot := cookieSnapshot{Version: 1, Sessions: maps.Clone(s.sessions)}
+	s.mu.Unlock()
 
-	var err error
 	if len(snapshot.Sessions) == 0 {
-		err = c.storage.Delete(cookieStorageKey)
+		err = s.storage.Delete(cookieStorageKey)
 	} else {
 		var raw []byte
 		raw, err = json.Marshal(snapshot)
 		if err == nil {
-			err = c.storage.Put(cookieStorageKey, raw)
+			err = s.storage.Put(cookieStorageKey, raw)
 		}
 	}
-	c.mu.Lock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
-		c.stats.PersistenceErrors++
-		firstFailure := c.saveErr == nil
-		// Storage errors may include data supplied by an alternate implementation.
-		// Never expose those errors through host logs or status reports.
-		c.saveErr = errors.New("cannot save Cookie state")
-		err = c.saveErr
-		c.mu.Unlock()
-		if firstFailure {
-			c.warn("cannot save Cookie state")
-		}
-		return err
+		s.persistenceErrors++
+		firstFailure = s.saveErr == nil
+		// Alternate storage implementations may include credentials in errors.
+		s.saveErr = errors.New("cannot save Cookie state")
+		return s.saveErr, firstFailure
 	}
-	c.saved, c.saveErr = revision, nil
-	c.mu.Unlock()
-	return nil
+	s.saved, s.saveErr = revision, nil
+	return nil, false
 }
 
-// Close flushes and releases sessions after the host has joined workers and requests.
-// Unused preparations have not loaded state, so they cannot overwrite the active instance.
-func (c *Cache) Close() {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	// Persistence failures are already logged and counted. They must not turn
-	// optional Cookie storage into a fatal host-retirement error during reload.
-	_ = c.flushLocked()
-	c.mu.Lock()
-	c.sessions = nil
-	c.mu.Unlock()
+// Close releases this instance's lease without clearing another instance's login.
+// Persistence failures stay nonfatal to host retirement and are reported separately.
+func (c *Cache) Close() { c.close() }
+
+// Close is called by the pool only after the last lease is released. A failed
+// save leaves the complete dirty resource reusable, including logout tombstones.
+func (s *state) Close() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err, _ := s.flushLocked(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sessions = nil
+	s.mu.Unlock()
+	return nil
 }
 
 func (c *Cache) warn(message string) {

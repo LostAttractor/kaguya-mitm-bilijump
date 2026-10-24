@@ -56,7 +56,10 @@ func newTestPlugin(t *testing.T, conf config) *bilijump {
 	if err := conf.validate(); err != nil {
 		t.Fatal(err)
 	}
-	p := newPlugin(conf, nil, testBodyMemory, nil)
+	p, err := newPlugin(t.Context(), conf, plugin.Services{BodyMemory: testBodyMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = p.Close() })
 	return p
 }

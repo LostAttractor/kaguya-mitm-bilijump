@@ -43,7 +43,11 @@ func TestLogHooksCanReadStatus(t *testing.T) {
 			logger.SetOutput(io.Discard)
 			logger.AddHook(hook)
 			p.log = log.NewEntry(logger)
-			p.cookies = session.New(true, "", storage, p.log)
+			var err error
+			p.cookies, err = session.New(t.Context(), true, "", storage, nil, p.log)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if action == "cookie save" {
 				selectTestCookie(p, "192.0.2.1", "SESSDATA=fixture")
 			}
