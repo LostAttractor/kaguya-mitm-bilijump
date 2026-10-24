@@ -3,7 +3,6 @@
 package session
 
 import (
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"io/fs"
@@ -67,24 +66,6 @@ func (c *Cache) Load() {
 	c.state.mu.Unlock()
 	if restoreFailed {
 		c.warn("cannot restore Cookie state; using memory state")
-	}
-}
-
-// Run restores persisted sessions and coalesces writes until cancellation.
-func (c *Cache) Run(ctx context.Context) {
-	c.Load()
-	// Close flushes after the host has drained all requests and released all leases.
-	var ticks <-chan time.Time
-	if c.state.storage != nil {
-		ticks = time.Tick(time.Second)
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticks:
-			_ = c.Flush()
-		}
 	}
 }
 

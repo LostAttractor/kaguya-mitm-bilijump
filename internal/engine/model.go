@@ -66,9 +66,15 @@ func (p *bilijump) identifyAds(ctx context.Context, client *http.Client, task *j
 	if len(completion.Choices) != 1 || completion.Choices[0].Finish != "" && completion.Choices[0].Finish != "stop" {
 		return nil, errors.New("model returned an incomplete completion")
 	}
-	ads, err := timeline.Parse(completion.Choices[0].Message.Content, duration)
-	if err == nil && completion.Usage.TotalTokens != nil && *completion.Usage.TotalTokens >= 0 {
+	ads, err := timeline.Parse(completion.Choices[0].Message.Content, timeline.MaxVideoSeconds)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAdvertisementDuration(ads, duration); err != nil {
+		return nil, err
+	}
+	if completion.Usage.TotalTokens != nil && *completion.Usage.TotalTokens >= 0 {
 		task.tokens = completion.Usage.TotalTokens
 	}
-	return ads, err
+	return ads, nil
 }

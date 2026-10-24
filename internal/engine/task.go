@@ -23,10 +23,16 @@ type entry struct {
 	used            time.Time
 	subtitleURL     string
 	durationChecked bool // A cached result gets at most one metadata lookup per activation.
+	result          *resultRecord
+	durationFailure *durationRequirement
 	danmaku         *danmakuProgress
 }
 
 func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
+
+func (e *entry) canRecoverDuration() bool {
+	return (e.State == stateFailed || e.State == stateRetryWait) && e.durationFailure != nil && e.durationFailure.satisfied(e.Duration)
+}
 
 // Caller holds p.mu. Wake first responses once a cloud miss permits local
 // recognition, or after a terminal result (including a cloud hit) is published.
@@ -61,11 +67,11 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	// Metadata can change while recognition is running. Publish only intervals
 	// valid for the latest duration; short videos still follow the skip policy.
 	if err == nil && !shortVideo(state.Duration) {
-		if validationErr := timeline.Validate(ads, state.Duration); validationErr != nil {
-			err = &failure{kind: "invalid_response", message: "advertisement result does not fit the current video timeline: " + validationErr.Error()}
-			ads = nil
+		if validationErr := validateAdvertisementDuration(ads, state.Duration); validationErr != nil {
+			err, ads = validationErr, nil
 		}
 	}
+	state.durationFailure = nil
 	state.ads, state.Ads = ads, len(ads)
 	state.FinishedAt = time.Now()
 	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
@@ -80,7 +86,7 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	default:
 		state.State, state.Reason, state.Error = stateFailed, "recognition_error", err.Error()
 		if detail, ok := errors.AsType[*failure](err); ok {
-			state.Reason = detail.kind
+			state.Reason, state.durationFailure = detail.kind, detail.duration
 			if detail.retryable {
 				state.State = stateRetryWait
 				state.RetryAt = detail.retryAt

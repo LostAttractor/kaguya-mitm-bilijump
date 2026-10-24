@@ -29,8 +29,11 @@ func cacheDanmakuAds(t *testing.T, p *bilijump, source, cookie string, cid uint6
 		t.Fatal("missing task")
 	}
 	p.mu.Lock()
-	e.State, e.ads = stateSuccess, ads
-	e.FinishedAt, e.expires = time.Now(), time.Now().Add(time.Hour)
+	e.State, e.ads, e.Ads = stateSuccess, ads, len(ads)
+	e.FinishedAt = time.Now()
+	e.expires = e.FinishedAt.Add(p.conf.CacheTTL)
+	p.rememberResultLocked(p.taskKey(source, cookie, biliwire.Video{Aid: 100, CID: cid}), e)
+	e.finishCacheLookup()
 	close(e.done)
 	p.mu.Unlock()
 	return e

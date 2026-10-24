@@ -65,8 +65,8 @@ func TestCloudDurationValidationKeepsOnlyLocalCues(t *testing.T) {
 					if state.State != stateSuccess || state.Source != "model" || models.Load() != 1 || len(cues) != 1 || cues[0].End != 20000 {
 						t.Fatalf("invalid cloud row did not fall back locally: %+v cues=%v models=%d", state.snapshot(), cues, models.Load())
 					}
-				} else if state.State != stateFailed || state.Reason != "invalid_response" || state.Ads != 0 || len(cues) != 0 || models.Load() != 0 {
-					t.Fatalf("cloud-only invalid row became success or a cue: %+v cues=%v", state.snapshot(), cues)
+				} else if state.State != stateFailed || state.Reason != "invalid_response" || state.Ads != 0 || len(cues) != 0 || models.Load() != 0 || !state.durationFailure.satisfied(720) {
+					t.Fatalf("cloud-only invalid row lost duration evidence or became a cue: %+v cues=%v", state.snapshot(), cues)
 				}
 				stop()
 			})
@@ -101,6 +101,9 @@ func TestModelCompletionRevalidatesLatestDuration(t *testing.T) {
 			}
 			if state.State != wantState || state.Reason != wantReason || state.Ads != 0 || state.CloudWrite != "" || got.Totals.Succeeded != 0 || got.CloudCache.Pending != 0 {
 				t.Fatalf("completion trusted stale duration: %+v", got)
+			}
+			if state.durationFailure.satisfied(720) == shortVideo(duration) {
+				t.Fatalf("completion classified duration recovery incorrectly: %+v", state.durationFailure)
 			}
 			if hasCue(t, callMobile(t, p, dmRequest(t.Context(), 200, 1), nil)) {
 				t.Fatal("invalid model result generated a skip cue")

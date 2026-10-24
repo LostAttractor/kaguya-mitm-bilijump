@@ -70,7 +70,7 @@ type bilijump struct {
 	budget       *membuffer.Budget
 	queue        chan job
 	stopped      bool
-	persistMu    sync.Mutex
+	results      *resultCacheLease
 	// Protected by mu; only recent version/edition fallback warnings are kept.
 	chronosWarnings []chronosWarning
 }
@@ -84,25 +84,32 @@ func newPlugin(ctx context.Context, conf config, services plugin.Services) (*bil
 	if err != nil {
 		return nil, err
 	}
+	results, err := openResultCache(ctx, conf.CacheFile, services.SharedStates, services.Logger, conf.CacheEntries, conf.CacheTTL)
+	if err != nil {
+		cookies.Close()
+		return nil, err
+	}
 	p := &bilijump{
 		conf: conf, log: services.Logger, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
-		cookies: cookies, budget: services.BodyMemory,
+		cookies: cookies, results: results, budget: services.BodyMemory,
 	}
 	p.apiGate = make(chan struct{}, 1)
 	p.metadata = make(map[string]observedMetadata)
 	p.cloud = cloudStatus{Enabled: conf.CloudCache, Writeback: conf.CloudCache && conf.CloudWriteback}
-	p.loadCache()
 	return p, nil
 }
 
-// Close flushes credentials after the host stops workers and drains requests.
+// Close releases state leases after the host stops workers and drains requests.
 func (p *bilijump) Close() error {
 	p.mu.Lock()
 	p.stopped = true
 	p.transcripts = transcriptCache{}
 	p.danmakuCache.clear()
 	p.mu.Unlock()
-	p.cookies.Close()
+	var states sync.WaitGroup
+	states.Go(p.cookies.Close)
+	states.Go(func() { _ = p.results.Close() })
+	states.Wait()
 	return nil
 }
 

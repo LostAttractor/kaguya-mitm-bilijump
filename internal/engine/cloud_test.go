@@ -127,7 +127,10 @@ func TestCloudHitsReuseDurationAndSkipSubtitlesAndModel(t *testing.T) {
 			if p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200}) != state || queries.Load() != 1 {
 				t.Fatal("local hit repeated cloud work")
 			}
-			stop() // Join disk persistence too.
+			stop()
+			if err := p.Close(); err != nil {
+				t.Fatal(err)
+			}
 			restored := newTestPlugin(t, c).enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 			if restored.State != stateSuccess || !reflect.DeepEqual(restored.ads, state.ads) {
 				t.Fatal("cloud result was not persisted locally")

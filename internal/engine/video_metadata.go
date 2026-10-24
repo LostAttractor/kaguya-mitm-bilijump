@@ -22,6 +22,7 @@ const mobileViewPath = "/bilibili.app.view.v1.View/View"
 type observedMetadata struct {
 	Title    string
 	Duration float64
+	sequence uint64
 	expires  time.Time
 }
 
@@ -78,23 +79,23 @@ func (p *bilijump) recordMetadata(source, cookie string, v biliwire.Video, info 
 		}
 		delete(p.metadata, oldest)
 	}
+	info.sequence = p.results.observation()
 	info.expires = now.Add(min(10*time.Minute, p.conf.CacheTTL))
 	p.metadata[key] = info
-	retry, persist := false, false
+	retry := false
 	if state := p.entries[key]; state != nil {
 		previousDuration := state.Duration
 		p.applyMetadataLocked(key, state)
-		retry = state.failedAt("video_metadata") || state.State == stateSkipped && !shortVideo(state.Duration)
-		persist = (state.State == stateSuccess || state.State == stateSkipped) && state.Duration != previousDuration
+		retry = state.failedAt("video_metadata") || state.State == stateSkipped && !shortVideo(state.Duration) || state.canRecoverDuration()
+		if state.Duration != previousDuration {
+			p.updateResultLocked(state)
+		}
 	}
 	p.mu.Unlock()
 	// Newly observed metadata can recover a failed prerequisite without retrying
 	// the rejected endpoint, even while the instance's API cooldown is active.
 	if retry {
 		p.enqueue(source, cookie, v)
-	}
-	if persist {
-		p.saveCache()
 	}
 }
 
@@ -103,8 +104,11 @@ func (p *bilijump) applyMetadataLocked(key string, state *entry) {
 	if !ok || !time.Now().Before(info.expires) {
 		return
 	}
-	state.Duration = info.Duration
-	state.MetadataSource, state.MetadataError = "playback", ""
+	// Private observations must not overwrite a result published by a newer generation.
+	if state.result == nil || info.sequence > state.result.sequence {
+		state.Duration = info.Duration
+		state.MetadataSource, state.MetadataError = "playback", ""
+	}
 	if info.Title != "" && (state.Title == "" || !state.finished()) {
 		state.Title = info.Title
 	}

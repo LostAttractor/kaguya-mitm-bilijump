@@ -34,6 +34,7 @@ type failure struct {
 	retryable bool
 	message   string
 	retryAt   time.Time
+	duration  *durationRequirement
 }
 
 func (e *failure) Error() string { return e.message }

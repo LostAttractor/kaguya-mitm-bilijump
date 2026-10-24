@@ -74,10 +74,14 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info
 	}
 	snapshot := active.snapshot()
 	var ads []timeline.Segment
+	delivery := active.result
 	if policy.content != "" && r.Context().Err() == nil {
 		ads = progress.pendingAds(active.ads, message.Window())
 	}
 	p.mu.Unlock()
+	if delivery != nil && !delivery.Valid() {
+		ads = nil
+	}
 	result := message.Inject(response, info.video.CID, ads, policy.content, p.budget)
 	if result.Added > 0 {
 		p.mu.Lock()

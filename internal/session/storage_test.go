@@ -13,10 +13,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/component/pluginhost"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -83,48 +83,14 @@ func (s *memoryStorage) Delete(key string) error {
 	return nil
 }
 
-// Model the host contract: last-release failures retain a reusable resource.
-type testSharedStates struct {
-	mu       sync.Mutex
-	resource io.Closer
-	refs     int
+type observedStates struct {
+	pluginhost.StatePool
 	acquires int
-	builds   int
-	lastErr  error
 }
 
-func (p *testSharedStates) Acquire(ctx context.Context, key string, build func() (io.Closer, error)) (io.Closer, func() error, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	if key != "cookies" {
-		return nil, nil, errors.New("unexpected shared state key")
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *observedStates) Acquire(ctx context.Context, key string, build func() (io.Closer, error)) (io.Closer, func() error, error) {
 	p.acquires++
-	if p.resource == nil {
-		var err error
-		p.resource, err = build()
-		if err != nil {
-			return nil, nil, err
-		}
-		p.builds++
-	}
-	p.refs++
-	return p.resource, sync.OnceValue(func() error {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.refs--
-		if p.refs != 0 {
-			return nil
-		}
-		p.lastErr = p.resource.Close()
-		if p.lastErr == nil {
-			p.resource = nil
-		}
-		return p.lastErr
-	}), nil
+	return p.StatePool.Acquire(ctx, key, build)
 }
 
 type observedStorage struct {
@@ -162,7 +128,7 @@ func TestSharedCookieInvalidationAcrossGenerations(t *testing.T) {
 	for _, change := range []string{"SESSDATA=", "DedeUserID=2", "SESSDATA=new; DedeUserID=2"} {
 		t.Run(change, func(t *testing.T) {
 			storage := &observedStorage{Storage: new(memoryStorage)}
-			pool := new(testSharedStates)
+			pool := new(pluginhost.StatePool)
 			first := newTestCache(t, true, "", storage, pool)
 			selectTestCookie(first, "192.0.2.1", "SESSDATA=old; DedeUserID=1")
 			if err := first.Flush(); err != nil {
@@ -188,7 +154,7 @@ func TestSharedCookieInvalidationAcrossGenerations(t *testing.T) {
 			if HasSession(selectTestCookie(first, "192.0.2.1")) {
 				t.Fatal("new-generation logout left the old generation logged in")
 			}
-			if storage.gets.Load() != 1 || pool.builds != 1 {
+			if storage.gets.Load() != 1 {
 				t.Fatal("each generation restored its own stale snapshot")
 			}
 		})
@@ -197,7 +163,7 @@ func TestSharedCookieInvalidationAcrossGenerations(t *testing.T) {
 
 func TestSharedCookieConfigurationAndSelectionStatsStayLocal(t *testing.T) {
 	storage := &observedStorage{Storage: new(memoryStorage)}
-	pool := new(testSharedStates)
+	pool := new(pluginhost.StatePool)
 	first := newTestCache(t, true, "SESSDATA=first-config", storage, pool)
 	next := newTestCache(t, true, "SESSDATA=next-config", storage, pool)
 	selectTestCookie(first, "192.0.2.1", "SESSDATA=captured")
@@ -219,7 +185,7 @@ func TestSharedCookiePreparationDoesNoIO(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unused", true: "active-dirty"}[active], func(t *testing.T) {
 			storage := &observedStorage{Storage: new(memoryStorage)}
-			pool := new(testSharedStates)
+			pool := new(pluginhost.StatePool)
 			if active {
 				first := newTestCache(t, true, "", storage, pool)
 				selectTestCookie(first, "192.0.2.1", "SESSDATA=active")
@@ -242,13 +208,13 @@ func TestSharedCookiePreparationDoesNoIO(t *testing.T) {
 
 func TestSharedCookieCloseOnlyReleasesItsLease(t *testing.T) {
 	storage := &observedStorage{Storage: new(memoryStorage)}
-	pool := new(testSharedStates)
+	pool := new(pluginhost.StatePool)
 	first := newTestCache(t, true, "", storage, pool)
 	selectTestCookie(first, "192.0.2.1", "SESSDATA=initial")
 	next := newTestCache(t, true, "", storage, pool)
 	first.Close()
 	first.Close()
-	if storage.puts.Load() != 0 || pool.refs != 1 {
+	if storage.puts.Load() != 0 {
 		t.Fatal("retiring one generation closed the shared resource")
 	}
 	if got := selectTestCookie(next, "192.0.2.1"); got != "SESSDATA=initial" {
@@ -270,18 +236,18 @@ func TestSharedCookieCloseOnlyReleasesItsLease(t *testing.T) {
 		t.Fatal("closed cache captured or invalidated another generation's credentials")
 	}
 	next.Close()
-	if pool.resource != nil || storage.gets.Load() != 1 || storage.puts.Load() != 1 {
-		t.Fatal("last lease did not save and remove the shared resource exactly once")
+	if storage.gets.Load() != 1 || storage.puts.Load() != 1 {
+		t.Fatal("last lease did not save the shared resource exactly once")
 	}
 	restarted := newTestCache(t, true, "", storage, pool)
-	if got := selectTestCookie(restarted, "192.0.2.1"); got != "SESSDATA=latest" {
-		t.Fatalf("last lease saved stale credentials: %q", got)
+	if got := selectTestCookie(restarted, "192.0.2.1"); got != "SESSDATA=latest" || storage.gets.Load() != 2 {
+		t.Fatalf("last lease did not release and persist the latest credentials: %q, reads=%d", got, storage.gets.Load())
 	}
 }
 
 func TestSharedCookieDisabledCaptureAndPersistenceAreIsolated(t *testing.T) {
 	storage := &observedStorage{Storage: new(memoryStorage)}
-	pool := new(testSharedStates)
+	pool := new(observedStates)
 	active := newTestCache(t, true, "", storage, pool)
 	selectTestCookie(active, "192.0.2.1", "SESSDATA=active")
 	for _, capture := range []bool{false, true} {
@@ -312,7 +278,7 @@ func TestSharedCookieFailedCloseRetainsLatestState(t *testing.T) {
 	for _, change := range []string{"SESSDATA=", "DedeUserID=2", "SESSDATA=new-private-session; DedeUserID=2"} {
 		t.Run(change, func(t *testing.T) {
 			storage := &observedStorage{Storage: new(memoryStorage)}
-			pool := new(testSharedStates)
+			pool := new(pluginhost.StatePool)
 			var logs bytes.Buffer
 			logger := log.New()
 			logger.SetOutput(&logs)
@@ -328,8 +294,9 @@ func TestSharedCookieFailedCloseRetainsLatestState(t *testing.T) {
 			selectTestCookie(first, "192.0.2.1", change)
 			storage.fail.Store(true)
 			first.Close()
-			if pool.refs != 0 || pool.resource == nil || pool.lastErr == nil {
-				t.Fatal("failed final Close discarded the reusable resource")
+			saveErr := first.Flush()
+			if saveErr == nil {
+				t.Fatal("failed final Close lost the persistence error")
 			}
 			if s := first.Report(time.Now()); !s.PersistencePending || s.PersistenceErrors != 1 || s.CachedSessions != 0 {
 				t.Fatalf("closed instance lost failure diagnostics or exposed shared sessions: %+v", s)
@@ -342,14 +309,11 @@ func TestSharedCookieFailedCloseRetainsLatestState(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, secret := range []string{"private-session", "192.0.2.1"} {
-				if strings.Contains(logs.String(), secret) || strings.Contains(pool.lastErr.Error(), secret) || bytes.Contains(detail, []byte(secret)) {
+				if strings.Contains(logs.String(), secret) || strings.Contains(saveErr.Error(), secret) || bytes.Contains(detail, []byte(secret)) {
 					t.Fatal("persistence diagnostics exposed credentials or client addresses")
 				}
 			}
 			next := newTestCache(t, true, "", storage, pool)
-			if next.state != first.state || next.state.sessions == nil || pool.builds != 1 {
-				t.Fatal("retry rebuilt or cleared a failed resource")
-			}
 			want := ""
 			if HasSession(change) {
 				want = Sanitize(change)
@@ -365,12 +329,9 @@ func TestSharedCookieFailedCloseRetainsLatestState(t *testing.T) {
 				t.Fatalf("successful retry lost persistence diagnostics: %+v", s)
 			}
 			next.Close()
-			if pool.resource != nil {
-				t.Fatal("successful retry did not release the resource")
-			}
-			restarted := newTestCache(t, true, "", storage, nil)
-			if got := selectTestCookie(restarted, "192.0.2.1"); got != want {
-				t.Fatalf("restart resurrected superseded credentials: %q, want %q", got, want)
+			restarted := newTestCache(t, true, "", storage, pool)
+			if got := selectTestCookie(restarted, "192.0.2.1"); got != want || storage.gets.Load() != 2 {
+				t.Fatalf("restart did not restore persisted credentials: %q, want %q, reads=%d", got, want, storage.gets.Load())
 			}
 		})
 	}
@@ -386,7 +347,7 @@ func TestSharedCookieFlushSerializesRevisionsAcrossGenerations(t *testing.T) {
 				close(entered)
 				<-resume
 			})}
-			pool := new(testSharedStates)
+			pool := new(pluginhost.StatePool)
 			first := newTestCache(t, true, "", storage, pool)
 			next := newTestCache(t, true, "", storage, pool)
 			selectTestCookie(first, "192.0.2.1", "SESSDATA=initial")
@@ -435,7 +396,7 @@ func TestSharedCookieFlushSerializesRevisionsAcrossGenerations(t *testing.T) {
 
 func TestSharedCookieConcurrentCaptureAndClose(t *testing.T) {
 	storage := &observedStorage{Storage: new(memoryStorage)}
-	pool := new(testSharedStates)
+	pool := new(pluginhost.StatePool)
 	first := newTestCache(t, true, "", storage, pool)
 	next := newTestCache(t, true, "", storage, pool)
 	var wg sync.WaitGroup
@@ -462,39 +423,46 @@ func TestSharedCookieConcurrentCaptureAndClose(t *testing.T) {
 	}
 }
 
-func TestSharedCookieRunLoadsOnceAndCoalescesWrites(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		storage := &observedStorage{Storage: new(memoryStorage)}
-		pool := new(testSharedStates)
-		first := newTestCache(t, true, "", storage, pool)
-		next := newTestCache(t, true, "", storage, pool)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go first.Run(ctx)
-		go next.Run(ctx)
-		synctest.Wait()
-		if storage.gets.Load() != 1 {
-			t.Fatal("concurrent activation restored more than once")
-		}
-		selectTestCookie(first, "192.0.2.1", "SESSDATA=captured")
-		time.Sleep(time.Second)
-		synctest.Wait()
-		if storage.puts.Load() != 1 || next.Report(time.Now()).PersistencePending {
-			t.Fatal("concurrent maintenance wrote duplicate snapshots or left pending changes")
-		}
-		cancel()
-		synctest.Wait()
-	})
+func TestSharedCookieLoadsOnceAndFlushesSharedChanges(t *testing.T) {
+	storage := &observedStorage{Storage: new(memoryStorage)}
+	pool := new(pluginhost.StatePool)
+	first := newTestCache(t, true, "", storage, pool)
+	next := newTestCache(t, true, "", storage, pool)
+	var calls sync.WaitGroup
+	calls.Go(first.Load)
+	calls.Go(next.Load)
+	calls.Wait()
+	if storage.gets.Load() != 1 {
+		t.Fatal("concurrent activation restored more than once")
+	}
+	selectTestCookie(first, "192.0.2.1", "SESSDATA=captured")
+	for _, cache := range []*Cache{first, next} {
+		calls.Go(func() {
+			if err := cache.Flush(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	calls.Wait()
+	if storage.puts.Load() != 1 || next.Report(time.Now()).PersistencePending {
+		t.Fatal("concurrent flush wrote duplicate snapshots or left pending changes")
+	}
 }
 
 func TestSharedCookieAcquireFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	storage := &observedStorage{Storage: new(memoryStorage)}
-	pool := new(testSharedStates)
+	pool := new(pluginhost.StatePool)
 	c, err := New(ctx, true, "", storage, pool, nil)
-	if !errors.Is(err, context.Canceled) || c != nil || pool.refs != 0 || pool.builds != 0 || storage.gets.Load() != 0 {
-		t.Fatalf("failed acquisition retained a lease or touched storage: %v", err)
+	if !errors.Is(err, context.Canceled) || c != nil || storage.gets.Load() != 0 || storage.puts.Load() != 0 || storage.deletes.Load() != 0 {
+		t.Fatalf("failed acquisition returned a cache or touched storage: %v", err)
+	}
+	retried := newTestCache(t, true, "", storage, pool)
+	selectTestCookie(retried, "192.0.2.1", "SESSDATA=retry")
+	retried.Close()
+	if storage.gets.Load() != 1 || storage.puts.Load() != 1 {
+		t.Fatal("failed acquisition retained a lease and prevented final persistence")
 	}
 }
 

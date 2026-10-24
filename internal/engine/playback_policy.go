@@ -44,6 +44,9 @@ type playbackPolicy struct {
 // Caller holds p.mu. Ads have been normalized and merged at their input boundary.
 // Derive delivery policy from the current duration, including late App metadata.
 func (e *entry) playbackPolicy() playbackPolicy {
+	if e.result != nil && !e.result.Valid() {
+		return playbackPolicy{mode: skipInvalidResult}
+	}
 	if shortVideo(e.Duration) {
 		return playbackPolicy{mode: skipShortVideo}
 	}

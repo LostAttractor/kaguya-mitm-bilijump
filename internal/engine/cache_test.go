@@ -33,20 +33,24 @@ func TestCacheRequiresExplicitValidIntervals(t *testing.T) {
 			conf := testConfig(t)
 			conf.CacheFile = filepath.Join(t.TempDir(), "cache.json")
 			key := strings.Repeat("a", 64)
-			raw := fmt.Sprintf(`{%q:{"ads":%s,"expires":%q}}`, key, test.ads, time.Now().Add(time.Hour).Format(time.RFC3339Nano))
+			raw := fmt.Sprintf(`{%q:{"ads":%s,"completed_at":%q,"expires":%q}}`, key, test.ads, time.Now().Format(time.RFC3339Nano), time.Now().Add(time.Hour).Format(time.RFC3339Nano))
 			if err := os.WriteFile(conf.CacheFile, []byte(raw), 0600); err != nil {
 				t.Fatal(err)
 			}
 			p := newTestPlugin(t, conf)
-			state := p.entries[key]
+			if p.results.state.loaded {
+				t.Fatal("construction read mutable result state")
+			}
+			p.results.load()
+			ref := p.results.lookup(key, time.Now())
 			if test.want == nil {
-				if state != nil {
-					t.Fatalf("invalid cached intervals became a successful result: %+v", state.ads)
+				if ref != nil {
+					t.Fatalf("invalid cached intervals became a successful result: %+v", ref.Result().Ads)
 				}
 				return
 			}
-			if state == nil || !state.finished() || state.State != stateSuccess || state.Ads != len(test.want) || !reflect.DeepEqual(state.ads, test.want) {
-				t.Fatalf("cached intervals = %+v, want %v", state, test.want)
+			if ref == nil || !reflect.DeepEqual(ref.Result().Ads, test.want) {
+				t.Fatalf("cached result = %+v, want intervals %v", ref, test.want)
 			}
 		})
 	}

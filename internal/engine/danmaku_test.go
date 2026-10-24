@@ -408,7 +408,8 @@ func TestDanmakuDiskCacheResultIsVisibleAfterRequest(t *testing.T) {
 	v := biliwire.Video{Aid: 100, CID: 200}
 	p := newTestPlugin(t, conf)
 	key := p.taskKey("192.0.2.1", "", v)
-	raw, _ := json.Marshal(map[string]cachedResult{key: {Ads: []timeline.Segment{{Start: 300, End: 420}}, Expires: time.Now().Add(time.Hour)}})
+	now := time.Now()
+	raw, _ := json.Marshal(map[string]cachedResult{key: {Ads: []timeline.Segment{{Start: 300, End: 420}}, CompletedAt: now, Expires: now.Add(time.Hour)}})
 	if err := os.WriteFile(conf.CacheFile, raw, 0600); err != nil {
 		t.Fatal(err)
 	}

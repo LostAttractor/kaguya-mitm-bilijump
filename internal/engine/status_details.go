@@ -137,7 +137,7 @@ func playbackDescription(task taskStatus) string {
 	case skipUnknownDuration:
 		return "duration unknown; manual skipping"
 	case skipInvalidResult:
-		return "advertisement intervals do not fit the current video timeline; no skip cues"
+		return "result is invalidated or does not fit the current video timeline; no skip cues"
 	default:
 		return ""
 	}

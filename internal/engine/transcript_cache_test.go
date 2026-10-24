@@ -223,10 +223,11 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 			t.Fatal("transcript cache crossed credential or video boundaries")
 		}
 	}
-	p.saveCache()
-	raw, err := os.ReadFile(c.CacheFile)
-	if err != nil || strings.Contains(string(raw), "private transcript") || string(raw) != "{}" {
-		t.Fatalf("transcripts reached the persistent result cache: %s, %v", raw, err)
+	if err := p.results.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(c.CacheFile); !os.IsNotExist(err) {
+		t.Fatalf("transcript-only state created a persistent result cache: %s, %v", raw, err)
 	}
 	fresh := newTestPlugin(t, c)
 	if _, hit := fresh.cachedTranscript(task); hit {

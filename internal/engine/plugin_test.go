@@ -370,6 +370,9 @@ func TestCookieIsolationAndPersistentResults(t *testing.T) {
 		t.Error("cookies crossed client boundaries")
 	}
 	seenMu.Unlock()
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(conf.CacheFile)
 	if err != nil {
 		t.Fatal(err)

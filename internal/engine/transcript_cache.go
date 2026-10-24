@@ -124,6 +124,7 @@ func (p *bilijump) cachedTranscript(task *job) (transcriptInput, bool) {
 	if !timeline.ValidDuration(state.Duration) {
 		state.Duration = input.Duration
 	}
+	input.Duration = state.Duration
 	if state.Title == "" {
 		state.Title = input.Title
 	}

@@ -111,10 +111,11 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 			ads = p.resolveResultDuration(ctx, client, task, ads)
 		}
 		p.mu.Lock()
-		if hit && !shortVideo(task.entry.Duration) && timeline.Validate(ads, task.entry.Duration) != nil {
-			hit = false
-			err = &failure{kind: "invalid_response", message: "shared cache intervals do not fit the current video timeline"}
-			task.entry.Stage, task.entry.StageStartedAt = "cloud_cache", time.Now()
+		if hit && !shortVideo(task.entry.Duration) {
+			if err = validateAdvertisementDuration(ads, task.entry.Duration); err != nil {
+				hit = false
+				task.entry.Stage, task.entry.StageStartedAt = "cloud_cache", time.Now()
+			}
 		}
 		switch {
 		case err != nil:
@@ -165,17 +166,6 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 		p.mu.Unlock()
 		return
 	}
-	// Completion and writeback are separate: late metadata can invalidate an
-	// otherwise successful result without an HTTP write ever being attempted.
-	if shortVideo(task.entry.Duration) || timeline.Validate(ads, task.entry.Duration) != nil {
-		task.entry.CloudWrite = skipInvalidResult
-		if shortVideo(task.entry.Duration) {
-			task.entry.CloudWrite = skipShortVideo
-		}
-		p.cloud.Pending--
-		p.mu.Unlock()
-		return
-	}
 	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	type cloudAd struct {
@@ -201,6 +191,18 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 	if snapshot.TranscriptSource == "openai" || snapshot.TranscriptSource == "cloudflare" {
 		recognitionType = "音频"
 	}
+	// Validate after preparation and logging, which may overlap revocation.
+	p.mu.Lock()
+	if task.entry.result != nil && !task.entry.result.Valid() || shortVideo(task.entry.Duration) || timeline.Validate(ads, task.entry.Duration) != nil {
+		task.entry.CloudWrite = skipInvalidResult
+		if shortVideo(task.entry.Duration) {
+			task.entry.CloudWrite = skipShortVideo
+		}
+		p.cloud.Pending--
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
 	_, err := p.queryCloud(ctx, client, cloudUpsertSQL, []any{
 		strconv.FormatUint(snapshot.AID, 10), snapshot.BVID, strconv.FormatUint(snapshot.CID, 10),
 		string(data), "", snapshot.Title, recognitionType, snapshot.Model, task.tokens,

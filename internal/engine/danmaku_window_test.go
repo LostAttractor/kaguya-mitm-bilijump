@@ -326,7 +326,9 @@ func TestDanmakuReadyResultKeepsServerTable(t *testing.T) {
 				state.Source = source
 			}
 			if source == "disk" {
-				p.saveCache()
+				if err := p.results.Flush(); err != nil {
+					t.Fatal(err)
+				}
 				p = newTestPlugin(t, conf)
 			}
 			if source == "failed" {

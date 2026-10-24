@@ -68,6 +68,9 @@ func TestKnownShortVideoSkipsQueueAndPreservesDanmaku(t *testing.T) {
 	if !strings.Contains(renderReport(status), "skipped/short_video") {
 		t.Fatal("short-video decision missing from status")
 	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
 	restored := newTestPlugin(t, c)
 	if e := restored.enqueue("192.0.2.1", "", v); e.State != stateSkipped || e.Duration != 119.999 || len(restored.queue) != 0 {
 		t.Fatalf("short-video duration not restored: %+v", e.snapshot())
@@ -244,13 +247,14 @@ func TestCloudDurationLookupAndManualFallback(t *testing.T) {
 	}
 }
 
-func TestOldDiskResultGetsOneDurationLookupWithoutBlockingDelivery(t *testing.T) {
+func TestCachedResultGetsOneDurationLookupWithoutBlockingDelivery(t *testing.T) {
 	c := testConfig(t)
 	c.CacheFile = filepath.Join(t.TempDir(), "cache.json")
 	p := newTestPlugin(t, c)
 	v := biliwire.Video{Aid: 100, CID: 200}
 	key := p.taskKey("192.0.2.1", "", v)
-	raw := fmt.Sprintf(`{%q:{"ads":[{"start_time":0,"end_time":600}],"expires":%q}}`, key, time.Now().Add(time.Hour).Format(time.RFC3339Nano))
+	now := time.Now()
+	raw := fmt.Sprintf(`{%q:{"ads":[{"start_time":0,"end_time":600}],"completed_at":%q,"expires":%q}}`, key, now.Format(time.RFC3339Nano), now.Add(time.Hour).Format(time.RFC3339Nano))
 	if err := os.WriteFile(c.CacheFile, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +281,9 @@ func TestOldDiskResultGetsOneDurationLookupWithoutBlockingDelivery(t *testing.T)
 	p.runTask(t.Context(), client, <-p.queue)
 	if len(p.queue) != 0 || p.enqueue("192.0.2.1", "", v) != state || state.Duration != 720 {
 		t.Fatal("duration enrichment failed or queued another lookup")
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
 	}
 	restored := newTestPlugin(t, c)
 	entry := restored.enqueue("192.0.2.1", "", v)
