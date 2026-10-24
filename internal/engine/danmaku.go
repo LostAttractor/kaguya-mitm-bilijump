@@ -68,6 +68,9 @@ func (p *bilijump) beginDanmaku(key string) *danmakuProgress {
 // that ad, including retries and out-of-order requests. Windows containing the
 // original ad start remain eligible after seeking or reloading.
 func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timeline.Window) []timeline.Segment {
+	if progress.owner.playbackPolicy().content == "" {
+		return nil
+	}
 	if progress.owner.danmaku != progress || window.Start == 0 {
 		return ads
 	}
@@ -138,7 +141,7 @@ func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 			}
 		}
 	}
-	if e.State == stateSuccess && !shortVideo(e.Duration) {
+	if e.playbackPolicy().content != "" {
 		for _, ad := range e.ads {
 			status.Ads = append(status.Ads, progress.advice(ad))
 		}

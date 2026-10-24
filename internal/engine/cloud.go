@@ -107,13 +107,24 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 	if p.conf.CloudCache {
 		p.stage(task, "cloud_cache")
 		ads, row, hit, err := p.lookupCloud(ctx, client, task.video.CID)
+		if hit {
+			ads = p.resolveResultDuration(ctx, client, task, ads)
+		}
 		p.mu.Lock()
+		if hit && !shortVideo(task.entry.Duration) && timeline.Validate(ads, task.entry.Duration) != nil {
+			hit = false
+			err = &failure{kind: "invalid_response", message: "shared cache intervals do not fit the current video timeline"}
+			task.entry.Stage, task.entry.StageStartedAt = "cloud_cache", time.Now()
+		}
 		switch {
 		case err != nil:
 			p.cloud.ReadFailed++
 		case hit:
 			p.cloud.Hits++
-			task.entry.Source, task.entry.Model, task.entry.Title = "cloud", row.Model, row.Title
+			task.entry.Source, task.entry.Model = "cloud", row.Model
+			if task.entry.Title == "" {
+				task.entry.Title = row.Title
+			}
 		default:
 			p.cloud.Misses++
 		}
@@ -123,7 +134,7 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 		snapshot := task.entry.snapshot()
 		p.mu.Unlock()
 		if hit {
-			return p.resolveResultDuration(ctx, client, task, ads), nil
+			return ads, nil
 		}
 		if ctx.Err() != nil {
 			return nil, requestFailure("cloud_cache", ctx.Err(), "")
@@ -150,6 +161,21 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 // cancellation stops the write; no detached goroutine or retry loop is needed.
 func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *job, ads []timeline.Segment) {
 	p.mu.Lock()
+	if task.entry.CloudWrite != "pending" {
+		p.mu.Unlock()
+		return
+	}
+	// Completion and writeback are separate: late metadata can invalidate an
+	// otherwise successful result without an HTTP write ever being attempted.
+	if shortVideo(task.entry.Duration) || timeline.Validate(ads, task.entry.Duration) != nil {
+		task.entry.CloudWrite = skipInvalidResult
+		if shortVideo(task.entry.Duration) {
+			task.entry.CloudWrite = skipShortVideo
+		}
+		p.cloud.Pending--
+		p.mu.Unlock()
+		return
+	}
 	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	type cloudAd struct {

@@ -74,7 +74,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info
 	}
 	snapshot := active.snapshot()
 	var ads []timeline.Segment
-	if active.State == stateSuccess && policy.mode != skipShortVideo && r.Context().Err() == nil {
+	if policy.content != "" && r.Context().Err() == nil {
 		ads = progress.pendingAds(active.ads, message.Window())
 	}
 	p.mu.Unlock()

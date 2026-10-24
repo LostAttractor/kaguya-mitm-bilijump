@@ -136,6 +136,8 @@ func playbackDescription(task taskStatus) string {
 		return fmt.Sprintf("possible ad video (%.1f%% coverage); manual skipping", task.AdFraction*100)
 	case skipUnknownDuration:
 		return "duration unknown; manual skipping"
+	case skipInvalidResult:
+		return "advertisement intervals do not fit the current video timeline; no skip cues"
 	default:
 		return ""
 	}

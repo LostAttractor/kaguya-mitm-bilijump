@@ -228,6 +228,8 @@ func taskRecoveryHint(task taskStatus) string {
 		return "Check connectivity to the " + stageService(task.Stage) + " through dae's selected outbound."
 	case task.Reason == "cache_miss":
 		return "Configure api_url and model to recognize videos missing from the shared cache."
+	case task.Stage == "cloud_cache" && task.Reason == "invalid_response":
+		return "Shared-cache intervals do not fit this video. Configure api_url and model for local recognition."
 	case task.Stage == "model" && (task.Reason == "invalid_response" || task.Reason == "recognition_error"):
 		return "Check that the model API returns a complete response with valid advertisement time ranges."
 	default:

@@ -57,15 +57,27 @@ func Parse(content string, duration float64) ([]Segment, error) {
 	return Normalize(result.Ads, duration)
 }
 
-// Normalize validates and merges the caller-owned slice in place.
-func Normalize(ads []Segment, duration float64) ([]Segment, error) {
+// Validate checks intervals without modifying the slice. Unknown durations use
+// the supported maximum; known durations reject rather than truncate intervals.
+func Validate(ads []Segment, duration float64) error {
 	if ads == nil || len(ads) > MaxSegments {
-		return nil, errors.New("expected a bounded ads array")
+		return errors.New("expected a bounded ads array")
+	}
+	if !ValidDuration(duration) {
+		duration = MaxVideoSeconds
 	}
 	for _, ad := range ads {
 		if !(ad.Start >= 0 && ad.End > ad.Start && ad.End <= duration) {
-			return nil, errors.New("invalid advertisement interval")
+			return errors.New("invalid advertisement interval")
 		}
+	}
+	return nil
+}
+
+// Normalize validates and merges the caller-owned slice in place.
+func Normalize(ads []Segment, duration float64) ([]Segment, error) {
+	if err := Validate(ads, duration); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(ads, func(a, b Segment) int { return cmp.Compare(a.Start, b.Start) })
 	merged := ads[:0]

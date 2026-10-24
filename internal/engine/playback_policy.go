@@ -22,6 +22,7 @@ const (
 	skipAdvertisement   = "manual_advertisement"
 	skipUnknownDuration = "manual_unknown_duration"
 	skipShortVideo      = "short_video"
+	skipInvalidResult   = "invalid_result"
 )
 
 func shortVideo(duration float64) bool {
@@ -49,12 +50,15 @@ func (e *entry) playbackPolicy() playbackPolicy {
 	if e.State != stateSuccess || len(e.ads) == 0 {
 		return playbackPolicy{}
 	}
+	if timeline.Validate(e.ads, e.Duration) != nil {
+		return playbackPolicy{mode: skipInvalidResult}
+	}
 	if !timeline.ValidDuration(e.Duration) {
 		return playbackPolicy{mode: skipUnknownDuration, content: biliwire.ManualCueText}
 	}
 	var covered float64
 	for _, ad := range e.ads {
-		covered += min(ad.End, e.Duration) - min(ad.Start, e.Duration)
+		covered += ad.End - ad.Start
 	}
 	fraction := covered / e.Duration
 	if fraction >= advertisementVideoFraction {
@@ -84,14 +88,10 @@ func (p *bilijump) resolveResultDuration(ctx context.Context, client *http.Clien
 	if err != nil {
 		task.entry.MetadataError = err.Error()
 	}
-	isShort := shortVideo(task.entry.Duration)
 	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	if err != nil {
 		p.logTask(log.WarnLevel, "video duration unavailable; retaining advertisement result for manual skipping", snapshot, log.Fields{"error": err.Error()})
-	}
-	if isShort {
-		return []timeline.Segment{}
 	}
 	return ads
 }

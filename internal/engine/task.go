@@ -58,6 +58,14 @@ func (e *entry) needsSubtitle() bool {
 
 // Caller holds p.mu. Completion state and counters change together.
 func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err error, canceled bool) taskStatus {
+	// Metadata can change while recognition is running. Publish only intervals
+	// valid for the latest duration; short videos still follow the skip policy.
+	if err == nil && !shortVideo(state.Duration) {
+		if validationErr := timeline.Validate(ads, state.Duration); validationErr != nil {
+			err = &failure{kind: "invalid_response", message: "advertisement result does not fit the current video timeline: " + validationErr.Error()}
+			ads = nil
+		}
+	}
 	state.ads, state.Ads = ads, len(ads)
 	state.FinishedAt = time.Now()
 	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
