@@ -90,7 +90,7 @@ func TestPlaybackMetadataAvoidsRejectedWebLookup(t *testing.T) {
 			if len(p.queue) != 0 {
 				t.Fatal("observing View enqueued unplayed pages")
 			}
-			observePlaybackForTest(t, p, path, 720000)
+			observePlaybackForTest(t, p, path, fixtureDuration*1000)
 			observeMobileSubtitle(t, p)
 			var apiCalls, models atomic.Int32
 			client := fixtureClient(t, func(*http.Request) (*http.Response, error) {
@@ -183,7 +183,7 @@ func TestLatePlaybackMetadataRescues412(t *testing.T) {
 					t.Fatal("fixture did not fail with 412")
 				}
 			}
-			observePlaybackForTest(t, p, playViewPath, 720000)
+			observePlaybackForTest(t, p, playViewPath, fixtureDuration*1000)
 			if when == "in-flight" {
 				close(release)
 			}

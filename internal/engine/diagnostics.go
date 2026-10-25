@@ -17,9 +17,11 @@ import (
 )
 
 const (
+	stateObserved      = "awaiting_danmaku"
 	stateQueued        = "queued"
 	stateRunning       = "running"
 	stateSuccess       = "success"
+	statePartial       = "partial"
 	stateSkipped       = "skipped"
 	stateNoSubtitle    = "no_subtitle"
 	stateMissingCookie = "missing_cookie"
@@ -212,7 +214,9 @@ func taskRecoveryHint(task taskStatus) string {
 	case task.Stage == "transcription" && task.Reason == "invalid_response":
 		return "The transcription API must return segment or word timestamps in seconds. Plain text is insufficient."
 	case task.Reason == "audio_too_large":
-		return "Audio exceeds asr_max_audio_bytes; automatic audio splitting is not supported."
+		return "Audio range reads or the WAV segment exceed asr_max_audio_bytes; a six-minute WAV needs about 11 MiB. Whole-track fallback is disabled."
+	case task.Reason == "context_budget_exhausted":
+		return "The available transcript cannot establish the advertisement boundary within the permitted context ranges; this target will not automatically request more context."
 	case task.Reason == "bilibili_cooldown":
 		return "Extra Bilibili API requests are paused for this instance. Playback metadata and shared-cache results remain usable."
 	case task.Reason == "rate_limited":
@@ -224,7 +228,7 @@ func taskRecoveryHint(task taskStatus) string {
 	case task.Reason == "subtitle_auth":
 		return "The signed subtitle URL may have expired. Reopen the video to obtain fresh subtitle metadata."
 	case task.Reason == "timeout":
-		return "Check " + stageService(task.Stage) + " latency and task_timeout; the timeout covers the entire task."
+		return "Check " + stageService(task.Stage) + " latency; cloud_timeout bounds shared queries, task_timeout separately bounds subtitle preparation, each audio segment and each model call."
 	case task.Reason == "request_error":
 		return "Check connectivity to the " + stageService(task.Stage) + " through dae's selected outbound."
 	case task.Reason == "cache_miss":
@@ -256,7 +260,7 @@ func stageAction(stage string) string {
 	case "audio_metadata":
 		return "fetching audio info"
 	case "audio_download":
-		return "downloading audio"
+		return "fetching and slicing audio"
 	case "transcription":
 		return "transcribing audio"
 	case "model":
@@ -285,6 +289,10 @@ func (p *bilijump) logTaskCompletion(status taskStatus, ads []timeline.Segment) 
 		} else {
 			fields["ranges"] = strings.Join(adTimeRanges(ads), ",")
 		}
+	case statePartial:
+		message = "recognition block completed"
+		fields["start_ms"], fields["end_ms"] = status.RecognitionWindow.Start, status.RecognitionWindow.End
+		fields["ads"] = status.Ads
 	case stateCanceled:
 		message = "recognition canceled"
 	case stateNoSubtitle:

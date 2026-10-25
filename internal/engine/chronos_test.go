@@ -268,7 +268,7 @@ func TestAirborneAutomaticSkipContract(t *testing.T) {
 				values[n], _ = protowire.ConsumeVarint(v)
 			}
 		})
-		for n, want := range map[protowire.Number]uint64{2: 12000, 3: 5, 13: 1310724, 25: 1, 26: 200, 27: 1} {
+		for n, want := range map[protowire.Number]uint64{2: 12000, 3: 5, 4: 50, 13: 1310724, 25: 1, 26: 200, 27: 1} {
 			if values[n] != want {
 				t.Errorf("cue field %d = %d, want %d", n, values[n], want)
 			}

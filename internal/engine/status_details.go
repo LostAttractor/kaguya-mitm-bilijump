@@ -85,6 +85,35 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 			lines = append(lines, "Subtitles: "+transcript)
 		}
 	}
+	if task.State == stateObserved {
+		lines = append(lines, "Waiting for a danmaku request; no recognition queued")
+	}
+	if window := task.RecognitionWindow; window.Valid() {
+		lines = append(lines, fmt.Sprintf("Recognition window: %s–%s", videoTimestamp(float64(window.Start)/1000), videoTimestamp(float64(window.End)/1000)))
+	}
+	if len(task.TranscriptWindows) > 0 {
+		lines = append(lines, "Cached transcript coverage: "+strings.Join(adTimeRanges(task.TranscriptWindows), ", "))
+	}
+	for _, window := range task.ReadyWindows {
+		lines = append(lines, fmt.Sprintf("Ready window: %s–%s; target only", videoTimestamp(float64(window.Start)/1000), videoTimestamp(float64(window.End)/1000)))
+	}
+	if usage := task.Usage; usage != nil {
+		var counts []string
+		for _, count := range []struct {
+			name  string
+			value *int64
+		}{{"input", usage.InputTokens}, {"output", usage.OutputTokens}, {"cached", usage.CachedTokens}, {"total", usage.TotalTokens}} {
+			if count.value != nil {
+				counts = append(counts, fmt.Sprintf("%s=%d", count.name, *count.value))
+			}
+		}
+		lines = append(lines, "Model tokens: "+strings.Join(counts, "; "))
+	}
+	for _, ad := range task.Segments {
+		if ad.Summary != "" {
+			lines = append(lines, fmt.Sprintf("Ad %s–%s: %s", videoTimestamp(ad.Start), videoTimestamp(ad.End), ad.Summary))
+		}
+	}
 	if policy := playbackDescription(task.taskStatus); policy != "" {
 		lines = append(lines, "Playback: "+policy)
 	}
@@ -134,6 +163,8 @@ func playbackDescription(task taskStatus) string {
 		return fmt.Sprintf("short video (%gs < %ds); no recognition or skip cues", task.Duration, shortVideoSeconds)
 	case skipAdvertisement:
 		return fmt.Sprintf("possible ad video (%.1f%% coverage); manual skipping", task.AdFraction*100)
+	case skipPartialResult:
+		return "target only; whole-video ad coverage unknown; manual skipping"
 	case skipUnknownDuration:
 		return "duration unknown; manual skipping"
 	case skipInvalidResult:

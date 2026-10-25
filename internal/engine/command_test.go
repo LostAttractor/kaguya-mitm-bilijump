@@ -71,8 +71,8 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 	got := output.String()
 	for _, want := range []string{
 		"01:23–01:45", "05:10.125–05:30.5", "23.1s", "none", "HTTP status 412", "retry cooldown (#2)", "awaiting request", "calling model", "…",
-		"Task: timeout=2m0s (whole workflow; excludes queue time)\nRecognition: configured model=configured-alias\n",
-		"failed_attempts=2", "MODEL", "success/cloud", "cached-model",
+		"Task: timeout=2m0s per subtitle preparation/audio segment/model request (excludes queue time)\nRecognition: configured model=configured-alias\n",
+		"partial=0 awaiting_danmaku=0", "failed_attempts=2", "MODEL", "success/cloud", "cached-model",
 		"\nCloud: disabled (local recognition only)\n",
 		"\n\nBV1SEt269EZC cid=41609922715\nNow: calling the model to identify ads; step=30.0s; total=35.5s\nModel: configured-alias",
 		"\n\nDetails:\n\nBV1bHtd6CESR cid=41544516634\nModel: resolved-model (requested: configured-alias)\nCloud write failed: HTTP status 503; local result retained",

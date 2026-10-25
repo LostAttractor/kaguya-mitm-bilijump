@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -121,27 +122,30 @@ func TestShortVideoMetadataBoundary(t *testing.T) {
 func TestAdvertisementVideoUsesManualCues(t *testing.T) {
 	for _, tc := range []struct {
 		name, result, text, mode string
+		cues                     int // Normalized intervals starting in the first danmaku segment.
 	}{
-		{"below threshold", `{"ads":[{"start_time":0,"end_time":575.999}]}`, biliwire.AutomaticCueText, skipAutomatic},
-		{"exact threshold", `{"ads":[{"start_time":0,"end_time":576}]}`, biliwire.AdvertisementCueText, skipAdvertisement},
-		{"whole video", `{"ads":[{"start_time":0,"end_time":720}]}`, biliwire.AdvertisementCueText, skipAdvertisement},
-		{"merged overlap", `{"ads":[{"start_time":0,"end_time":300},{"start_time":100,"end_time":400}]}`, biliwire.AutomaticCueText, skipAutomatic},
-		{"separate intervals", `{"ads":[{"start_time":0,"end_time":288},{"start_time":432,"end_time":720}]}`, biliwire.AdvertisementCueText, skipAdvertisement},
+		{"below threshold", `{"ads":[{"start_time":0,"end_time":287.999}]}`, biliwire.AutomaticCueText, skipAutomatic, 1},
+		{"exact threshold", `{"ads":[{"start_time":0,"end_time":288}]}`, biliwire.AdvertisementCueText, skipAdvertisement, 1},
+		{"whole video", `{"ads":[{"start_time":0,"end_time":360}]}`, biliwire.AdvertisementCueText, skipAdvertisement, 1},
+		{"merged overlap", `{"ads":[{"start_time":0,"end_time":150},{"start_time":50,"end_time":200}]}`, biliwire.AutomaticCueText, skipAutomatic, 1},
+		{"separate intervals", `{"ads":[{"start_time":0,"end_time":144},{"start_time":216,"end_time":360}]}`, biliwire.AdvertisementCueText, skipAdvertisement, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newTestPlugin(t, testConfig(t))
+			// The longest video that one block still covers completely.
+			p.recordMetadata("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Duration: 360})
 			startWorker(t, p, fixtureClient(t, func(*http.Request) (*http.Response, error) {
 				return modelResponse(tc.result), nil
 			}, nil))
 			state := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 			await(t, state.done)
 			status := p.Report().(report).Tasks[0]
-			if status.State != stateSuccess || status.Duration != 720 || status.SkipMode != tc.mode {
+			if status.State != stateSuccess || status.Duration != 360 || status.SkipMode != tc.mode {
 				t.Fatalf("wrong playback decision: %+v", status)
 			}
 			texts := cueTexts(t, callMobile(t, p, dmRequest(t.Context(), 200, 1), nil))
-			if !reflect.DeepEqual(texts, []string{tc.text}) {
-				t.Fatalf("cue text=%v want=%q", texts, tc.text)
+			if !reflect.DeepEqual(texts, slices.Repeat([]string{tc.text}, tc.cues)) {
+				t.Fatalf("cue text=%v want %d of %q", texts, tc.cues, tc.text)
 			}
 		})
 	}

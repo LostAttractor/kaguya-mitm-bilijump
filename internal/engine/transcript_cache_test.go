@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
@@ -32,6 +34,10 @@ func (f *transcriptFixture) client(t *testing.T, c config, model func(*http.Requ
 			f.video.Add(1)
 		}
 	})
+	var audio []byte
+	if c.ASRProvider != "" {
+		audio = fixtureM4A(t, fixtureDuration)
+	}
 	original := client.Transport
 	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
@@ -45,7 +51,7 @@ func (f *transcriptFixture) client(t *testing.T, c config, model func(*http.Requ
 			return audioMetadataFixture(), nil
 		case r.URL.Hostname() == "audio.bilivideo.com":
 			f.downloads.Add(1)
-			return rawASRResponse(string(fixtureAudio)), nil
+			return serveAudioRange(r, audio), nil
 		case r.URL.Hostname() == "aisubtitle.hdslb.com":
 			f.downloads.Add(1)
 		case r.URL.Hostname() == "asr.test":
@@ -66,10 +72,11 @@ func TestLLMRetryReusesTranscriptWithoutPrerequisiteRequests(t *testing.T) {
 		for _, failure := range []string{"503", "429", "timeout", "body-timeout"} {
 			t.Run(provider+"/"+failure, func(t *testing.T) {
 				c := testConfig(t)
+				c.TaskTimeout = 200 * time.Millisecond
 				if provider != "subtitles" {
 					c = asrTestConfig(t, provider)
+					c.TaskTimeout = 2 * time.Second
 				}
-				c.TaskTimeout = 200 * time.Millisecond
 				p := newTestPlugin(t, c)
 				var calls atomic.Int32
 				var firstInput []byte
@@ -115,6 +122,10 @@ func TestLLMRetryReusesTranscriptWithoutPrerequisiteRequests(t *testing.T) {
 				if first.State != stateRetryWait || first.Stage != "model" {
 					t.Fatalf("expected retriable model failure: %+v", first.taskStatus)
 				}
+				downloads := fixture.downloads.Load()
+				if downloads == 0 {
+					t.Fatal("first attempt did not obtain a transcript")
+				}
 				if p.enqueue("client", "SESSDATA=fixture", v) != first {
 					t.Fatal("transcript caching bypassed LLM retry backoff")
 				}
@@ -137,7 +148,7 @@ func TestLLMRetryReusesTranscriptWithoutPrerequisiteRequests(t *testing.T) {
 				if retry.State != stateSuccess || retry.Attempt != 2 || !retry.TranscriptCached || retry.MetadataSource != "transcript_cache" || !reflect.DeepEqual(retry.ads, []timeline.Segment{{Start: 10, End: 20}}) {
 					t.Fatalf("retry did not use cached input: %+v", retry.taskStatus)
 				}
-				if calls.Load() != 2 || fixture.video.Load() != 1 || fixture.subtitles.Load() != 1 || fixture.downloads.Load() != 1 {
+				if calls.Load() != 2 || fixture.video.Load() != 1 || fixture.subtitles.Load() != 1 || fixture.downloads.Load() != downloads {
 					t.Fatalf("repeated prerequisites: model=%d video=%d subtitles=%d downloads=%d", calls.Load(), fixture.video.Load(), fixture.subtitles.Load(), fixture.downloads.Load())
 				}
 				if provider != "subtitles" && (fixture.audio.Load() != 1 || fixture.asr.Load() != 1 || retry.TranscriptSource != provider || retry.TranscriptionModel != p.conf.ASRModel) {
@@ -180,8 +191,8 @@ func TestTranscriptCacheBoundsRetainedBytes(t *testing.T) {
 	var cache transcriptCache
 	now := time.Now()
 	for i := range maxTranscriptCacheBytes/maxTranscript + 1 {
-		data := transcriptInput{Subtitles: []subtitle{{0, 1, ""}}}
-		data.Subtitles[0].Content = strings.Repeat("a", maxTranscript-data.size())
+		data := transcriptInput{Parts: []transcriptPart{{Window: timeline.Segment{End: 1}, Subtitles: []subtitle{{0, 1, ""}}}}}
+		data.Parts[0].Subtitles[0].Content = strings.Repeat("a", maxTranscript-data.size())
 		cache.put(strconv.Itoa(i), data, now.Add(time.Duration(i)*time.Second), time.Hour, 512)
 		if cache.bytes > maxTranscriptCacheBytes {
 			t.Fatal("transcript cache exceeded its byte budget")
@@ -190,7 +201,7 @@ func TestTranscriptCacheBoundsRetainedBytes(t *testing.T) {
 	if _, ok := cache.entries["0"]; ok || cache.bytes != maxTranscriptCacheBytes {
 		t.Fatal("byte pressure did not evict the oldest entry")
 	}
-	cache.put("oversize", transcriptInput{Title: strings.Repeat("a", maxTranscript)}, now, time.Hour, 512)
+	cache.put("oversize", transcriptInput{Title: strings.Repeat("a", maxTranscriptCacheBytes)}, now, time.Hour, 512)
 	if _, ok := cache.entries["oversize"]; ok {
 		t.Fatal("oversized transcript was cached")
 	}
@@ -204,14 +215,16 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 	key := p.taskKey("client", "SESSDATA=fixture", v)
 	task := &job{key: key, video: v, entry: &entry{AID: 100, BVID: bvidForAid(100), Title: "fixture title", TranscriptSource: "openai", TranscriptionModel: "whisper-1"}}
 	lines := []subtitle{{10, 20, "private transcript"}}
-	p.cacheTranscript(task, 720, lines)
+	part := transcriptPart{Window: timeline.Segment{End: 362}, Subtitles: lines}
+	input := transcriptInput{AID: 100, BVID: bvidForAid(100), Title: task.entry.Title, Duration: 720, TranscriptSource: "openai", TranscriptionModel: "whisper-1"}
+	p.cacheTranscript(task, input, part)
 	lines[0].Content = "changed after caching"
 	input, hit := p.cachedTranscript(task)
-	if !hit || input.Subtitles[0].Content != "private transcript" {
+	if !hit || input.Parts[0].Subtitles[0].Content != "private transcript" {
 		t.Fatal("cache did not own an immutable subtitle snapshot")
 	}
-	input.Subtitles[0].Content = "changed after reading"
-	if input, hit := p.cachedTranscript(task); !hit || input.Subtitles[0].Content != "private transcript" {
+	input.Parts[0].Subtitles[0].Content = "changed after reading"
+	if input, hit := p.cachedTranscript(task); !hit || input.Parts[0].Subtitles[0].Content != "private transcript" {
 		t.Fatal("a caller could mutate the cached transcript")
 	}
 	for _, other := range []string{
@@ -240,7 +253,7 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	p.cacheTranscript(task, 720, lines)
+	p.cacheTranscript(task, input, part)
 	if len(p.transcripts.entries) != 0 || p.transcripts.bytes != 0 {
 		t.Fatal("closed plugin retained or accepted cached transcripts")
 	}
@@ -249,7 +262,7 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 func TestTranscriptCacheRejectsChangedPlaybackDuration(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	task := &job{key: "fixture", entry: &entry{AID: 100}}
-	p.cacheTranscript(task, 720, []subtitle{{10, 20, "sponsor promotion"}})
+	p.cacheTranscript(task, transcriptInput{AID: 100, Duration: 720, TranscriptSource: "bilibili"}, transcriptPart{Window: timeline.Segment{End: 720}, Subtitles: []subtitle{{10, 20, "sponsor promotion"}}})
 	task.entry.Duration = 720.125
 	if _, hit := p.cachedTranscript(task); !hit {
 		t.Fatal("whole-second and millisecond metadata invalidated the transcript")
@@ -257,5 +270,139 @@ func TestTranscriptCacheRejectsChangedPlaybackDuration(t *testing.T) {
 	task.entry.Duration = 360
 	if _, hit := p.cachedTranscript(task); hit || p.transcripts.bytes != 0 {
 		t.Fatal("cached transcript was reused with a different playback timeline")
+	}
+}
+
+func TestTranscriptPartsPreserveCoverageGapsAndAcquisitionOrder(t *testing.T) {
+	p := newTestPlugin(t, asrTestConfig(t, "openai"))
+	task := &job{key: "fixture", entry: &entry{Duration: 1800}}
+	input := transcriptInput{Duration: 1800, TranscriptSource: "openai"}
+	parts := []transcriptPart{
+		{Window: timeline.Segment{Start: 718, End: 1082}, Subtitles: []subtitle{{730, 740, "later acquired first"}}},
+		{Window: timeline.Segment{End: 362}, Subtitles: []subtitle{{10, 20, "earlier acquired second"}}},
+	}
+	for _, part := range parts {
+		input.Parts = append(input.Parts, part)
+		p.cacheTranscript(task, input, part)
+	}
+	cached, ok := p.cachedTranscript(task)
+	if !ok || !reflect.DeepEqual(cached.Parts, parts) {
+		t.Fatalf("acquisition order or coverage changed: %+v", cached.Parts)
+	}
+	if missing := cached.missing(timeline.Segment{End: 1082}); !slices.Equal(missing, []timeline.Segment{{Start: 362, End: 718}}) {
+		t.Fatalf("unknown gap became transcribed audio: %+v", missing)
+	}
+	if missing := cached.missing(timeline.Segment{Start: 100, End: 200}); len(missing) != 0 {
+		t.Fatalf("silence within a validated slice was treated as a gap: %+v", missing)
+	}
+}
+
+func TestTranscriptAppendDoesNotRenewOrReviveOldParts(t *testing.T) {
+	for _, disappearance := range []string{"expired", "evicted"} {
+		t.Run(disappearance, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := asrTestConfig(t, "openai")
+				c.CacheTTL = time.Minute
+				p := newTestPlugin(t, c)
+				task := &job{key: "fixture", entry: &entry{Duration: 1800}}
+				first := transcriptPart{Window: timeline.Segment{End: 362}, Subtitles: []subtitle{{10, 20, "first private speech"}}}
+				input := transcriptInput{Duration: 1800, TranscriptSource: "openai", Parts: []transcriptPart{first}}
+				p.cacheTranscript(task, input, first)
+				expires := p.transcripts.entries[task.key].expires
+				time.Sleep(time.Second)
+				second := transcriptPart{Window: timeline.Segment{Start: 358, End: 722}, Subtitles: []subtitle{{370, 380, "second private speech"}}}
+				input.Parts = append(input.Parts, second)
+				p.cacheTranscript(task, input, second)
+				if entry := p.transcripts.entries[task.key]; entry.expires != expires || len(entry.input.Parts) != 2 {
+					t.Fatal("append renewed TTL or lost live context")
+				}
+				if disappearance == "expired" {
+					time.Sleep(time.Minute)
+				} else {
+					p.transcripts.put("another video", transcriptInput{Title: "other"}, time.Now(), time.Minute, 1)
+				}
+				last := transcriptPart{Window: timeline.Segment{Start: 1078, End: 1442}, Subtitles: []subtitle{{1090, 1100, "new private speech"}}}
+				input.Parts = append(input.Parts, last) // 在途快照仍带着已经失效的两片。
+				p.cacheTranscript(task, input, last)
+				cached, ok := p.cachedTranscript(task)
+				if !ok || !reflect.DeepEqual(cached.Parts, []transcriptPart{last}) {
+					t.Fatalf("in-flight append revived disappeared input: %+v", cached.Parts)
+				}
+			})
+		})
+	}
+}
+
+func TestTranscriptStatusCoverageExpiresWithoutExposingText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newTestPlugin(t, asrTestConfig(t, "openai"))
+		p.conf.CacheTTL = time.Second
+		state := &entry{AID: 100, CID: 200, Duration: 1800, State: stateRunning, TranscriptSource: "openai"}
+		task := &job{key: "fixture", entry: state}
+		p.entries[task.key] = state
+		parts := []transcriptPart{
+			{Window: timeline.Segment{Start: 718, End: 1082}, Subtitles: []subtitle{{730, 740, "private cached transcript"}}},
+			{Window: timeline.Segment{End: 362}, Subtitles: []subtitle{{10, 20, "private cached transcript"}}},
+		}
+		for _, part := range parts {
+			p.cacheTranscript(task, transcriptInput{Duration: 1800, TranscriptSource: "openai"}, part)
+		}
+		snapshot := p.Report().(report)
+		want := []timeline.Segment{parts[0].Window, parts[1].Window}
+		if len(snapshot.Tasks) != 1 || !slices.Equal(snapshot.Tasks[0].TranscriptWindows, want) {
+			t.Fatalf("status lost exact acquisition-order coverage: %+v", snapshot.Tasks)
+		}
+		text, raw := runStatusCommand(t, snapshot, false), runStatusCommand(t, snapshot, true)
+		if !strings.Contains(text, "Cached transcript coverage:") || !strings.Contains(raw, `"transcript_windows"`) || strings.Contains(text+raw, "private cached transcript") {
+			t.Fatalf("status coverage missing or exposed transcript: %s", text)
+		}
+		snapshot.Tasks[0].TranscriptWindows[0].Start = 0
+		if p.transcripts.entries[task.key].input.Parts[0].Window.Start != 718 {
+			t.Fatal("status mutated cached coverage")
+		}
+		time.Sleep(time.Second)
+		expired := p.Report().(report)
+		if len(expired.Tasks) != 1 || len(expired.Tasks[0].TranscriptWindows) != 0 || strings.Contains(runStatusCommand(t, expired, false), "Cached transcript coverage:") {
+			t.Fatalf("expired cached coverage remained visible: %+v", expired.Tasks)
+		}
+	})
+}
+
+func TestFreshNativeSubtitlesReplacePartialASR(t *testing.T) {
+	c := asrTestConfig(t, "openai")
+	c.CacheFile = filepath.Join(t.TempDir(), "results.json")
+	p := newTestPlugin(t, c)
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	p.recordMetadata("client", "", v, observedMetadata{Duration: 1800})
+	seedASRTranscript(p, key, 1800, transcriptPart{Window: timeline.Segment{End: 362}, Subtitles: []subtitle{{10, 20, "ASR speech"}}})
+	var calls int
+	client := fixtureClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		input := requestModelInput(t, r)
+		if calls == 1 {
+			if input.Source != "openai" || input.Target != (timeline.Segment{End: 360}) {
+				t.Error("initial cached ASR lost its partial target")
+			}
+			return modelResponse(`{"ads":[{"start_time":10,"end_time":20}]}`), nil
+		}
+		if input.Source != "bilibili" || input.Target != (timeline.Segment{End: 1800}) || len(input.Parts) != 0 {
+			t.Error("fresh native subtitles did not replace partial ASR input")
+		}
+		return modelResponse(`{"ads":[{"start_time":10,"end_time":20},{"start_time":1400,"end_time":1410}]}`), nil
+	}, nil)
+	withSubtitleTrack(client, 1800)
+	first := p.enqueueKey(key, "", v, 0)
+	p.runTask(t.Context(), client, <-p.queue)
+	if first.State != statePartial || len(p.queue) != 0 || p.results.lookup(key, time.Now()) != nil {
+		t.Fatal("initial ASR block became a complete result")
+	}
+	v.SubtitleURL = "https://aisubtitle.hdslb.com/fresh.json"
+	p.observeVideo("client", "", v)
+	state := p.enqueueKey(key, "", v, 720000)
+	p.runTask(t.Context(), client, <-p.queue)
+	cached := p.transcripts.entries[key].input
+	if calls != 2 || state.State != stateSuccess || state.TranscriptSource != "bilibili" || len(state.advertisements()) != 2 || cached.TranscriptSource != "bilibili" || len(cached.Parts) != 1 || cached.Parts[0].Window != (timeline.Segment{End: 1800}) || p.results.lookup(key, time.Now()) == nil {
+		t.Fatalf("native replacement did not yield a full result: state=%+v input=%+v", state.snapshot(), cached)
 	}
 }

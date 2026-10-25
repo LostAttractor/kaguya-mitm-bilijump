@@ -205,6 +205,6 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	}
 	v.SubtitleURL, err = player.subtitleURL(cookie)
 	if err == nil {
-		p.enqueue(source, cookie, v)
+		p.observeVideo(source, cookie, v)
 	}
 }

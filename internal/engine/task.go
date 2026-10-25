@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,10 @@ type entry struct {
 	expires         time.Time
 	used            time.Time
 	subtitleURL     string
-	durationChecked bool // A cached result gets at most one metadata lookup per activation.
+	position        uint64 // 冻结本次识别目标后不再改变。
+	demand          timeline.Window
+	blocks          []recognitionResult // At most current and next; immutable ads, independent expiry.
+	durationChecked bool                // A cached result gets at most one metadata lookup per activation.
 	result          *resultRecord
 	durationFailure *durationRequirement
 	danmaku         *danmakuProgress
@@ -48,14 +52,13 @@ type job struct {
 	video        biliwire.Video
 	cookie       string
 	entry        *entry
-	tokens       *int64
 	metadata     *observedMetadata
 	durationOnly bool // Enrich a completed disk result without rerunning recognition.
 }
 
 // Recovery is derived from the terminal outcome and stage, not mirrored flags.
 func (e *entry) failedAt(stage string) bool {
-	return e.finished() && e.State != stateSuccess && e.State != stateSkipped && e.Stage == stage
+	return e.finished() && e.State != stateSuccess && e.State != statePartial && e.State != stateSkipped && e.State != stateObserved && e.Stage == stage
 }
 
 func (e *entry) needsSubtitle() bool {
@@ -64,21 +67,50 @@ func (e *entry) needsSubtitle() bool {
 
 // Caller holds p.mu. Completion state and counters change together.
 func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err error, canceled bool) taskStatus {
+	now := time.Now()
+	blockExpiry := now.Add(p.conf.CacheTTL)
+	if window := state.RecognitionWindow; window.Valid() {
+		for _, block := range state.blocks {
+			if !now.Before(block.expires) {
+				continue
+			}
+			for _, ad := range block.ads {
+				if ad.Start < float64(window.Start)/1000 && ad.End > float64(window.Start)/1000 {
+					ads = append(slices.Clip(ads), ad)
+					if block.expires.Before(blockExpiry) {
+						blockExpiry = block.expires
+					}
+				}
+			}
+		}
+		if ads != nil {
+			var mergeErr error
+			ads, mergeErr = timeline.Normalize(ads, timeline.MaxVideoSeconds)
+			if mergeErr != nil {
+				err = mergeErr
+			}
+		}
+	}
 	// Metadata can change while recognition is running. Publish only intervals
 	// valid for the latest duration; short videos still follow the skip policy.
-	if err == nil && !shortVideo(state.Duration) {
+	if (err == nil || ads != nil) && !shortVideo(state.Duration) {
 		if validationErr := validateAdvertisementDuration(ads, state.Duration); validationErr != nil {
-			err, ads = validationErr, nil
+			ads = nil
+			if err == nil {
+				err = validationErr
+			}
 		}
 	}
 	state.durationFailure = nil
 	state.ads, state.Ads = ads, len(ads)
-	state.FinishedAt = time.Now()
+	state.FinishedAt = now
 	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
 	switch {
 	case err == nil && shortVideo(state.Duration):
 		state.State, state.Reason = stateSkipped, "short_video"
 		state.ads, state.Ads = []timeline.Segment{}, 0
+	case err == nil && state.RecognitionWindow.Valid() && (state.RecognitionWindow.Start != 0 || float64(state.RecognitionWindow.End)/1000 < state.Duration):
+		state.State = statePartial
 	case err == nil:
 		state.State = stateSuccess
 	case canceled:
@@ -101,9 +133,16 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 			}
 		}
 	}
+	if state.State == stateSuccess || state.State == stateSkipped {
+		state.blocks = nil
+	} else if state.RecognitionWindow.Valid() {
+		state.recordRecognition(ads, blockExpiry, err == nil)
+	}
 	switch state.State {
 	case stateSkipped:
 		p.totals.Skipped++
+	case statePartial:
+		p.totals.Partial++
 	case stateSuccess:
 		p.totals.Succeeded++
 		if state.Source == "model" && p.conf.CloudCache && p.conf.CloudWriteback {

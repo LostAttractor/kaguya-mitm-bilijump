@@ -9,6 +9,36 @@ import (
 	"example.com/dae-mitm-bilijump/internal/timeline"
 )
 
+func FuzzAdvertisementTimeline(f *testing.F) {
+	for _, content := range []string{
+		`{"ads":[]}`, `{"ads":[{"start_time":0,"end_time":1}]}`,
+		`{"ads":[{"start_time":"10","end_time":"20"},{"start_time":15,"end_time":30}]}`,
+		`{"ads":[{"start_time":null,"end_time":20}]}`,
+		`{"ads":[],"need_context":"after"}`, `{"ads":[],"need_context":null}`, `{"ads":[],"need_context":true}`,
+	} {
+		f.Add(content)
+	}
+	f.Fuzz(func(t *testing.T, content string) {
+		if len(content) > 4<<20 {
+			t.Skip()
+		}
+		ads, _, err := parseRecognitionResponse(content)
+		if err != nil {
+			return
+		}
+		if ads == nil || len(ads) > timeline.MaxSegments {
+			t.Fatal("successful result must contain a bounded ads array")
+		}
+		previous := -1.0
+		for _, ad := range ads {
+			if !(ad.Start >= 0 && ad.Start > previous && ad.End > ad.Start && ad.End <= timeline.MaxVideoSeconds) {
+				t.Fatalf("result is not a sorted, merged video timeline: %+v", ads)
+			}
+			previous = ad.End
+		}
+	})
+}
+
 func FuzzCueSegmentBounds(f *testing.F) {
 	for _, ad := range []timeline.Segment{{Start: 0, End: 20}, {Start: 300, End: 420}, {Start: 359, End: 360.002}, {Start: 10.0001, End: 10.0002}, {Start: math.Nextafter(360, 0), End: 370}, {Start: 86399, End: 86400}} {
 		for _, index := range []uint64{1, 2, 240} {

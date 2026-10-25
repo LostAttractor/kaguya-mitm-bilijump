@@ -18,7 +18,7 @@ import (
 func renderReport(state report) string {
 	var out strings.Builder
 	if state.TaskTimeoutMS > 0 {
-		fmt.Fprintf(&out, "Task: timeout=%s (whole workflow; excludes queue time)\n", time.Duration(state.TaskTimeoutMS)*time.Millisecond)
+		fmt.Fprintf(&out, "Task: timeout=%s per subtitle preparation/audio segment/model request (excludes queue time)\n", time.Duration(state.TaskTimeoutMS)*time.Millisecond)
 	}
 	if state.TaskTimeoutMS > 0 || state.ConfiguredModel != "" {
 		model := safeTitle(state.ConfiguredModel)
@@ -28,17 +28,17 @@ func renderReport(state report) string {
 		fmt.Fprintf(&out, "Recognition: configured model=%s\n", model)
 	}
 	if state.Transcription.Enabled {
-		fmt.Fprintf(&out, "ASR: provider=%s; model=%s (subtitle fallback)\n", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model))
+		fmt.Fprintf(&out, "ASR: provider=%s; model=%s (on-demand audio segments; requires ffmpeg)\n", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model))
 	} else {
 		fmt.Fprintln(&out, "ASR: disabled")
 	}
 	if state.DanmakuWindowMS > 0 {
-		fmt.Fprintf(&out, "Danmaku window: window=%s; prefix=%s (task_timeout); pending only; original boundaries kept\n", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.TaskTimeoutMS)*time.Millisecond)
+		fmt.Fprintf(&out, "Danmaku window: window=%s; prefix=%s; pending only; original boundaries kept\n", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.DanmakuPrefixMS)*time.Millisecond)
 	}
-	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d skipped=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d\n",
-		state.Queued, state.Running, state.Cached, state.Skipped, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie)
-	fmt.Fprintf(&out, "Since activation: started=%d succeeded=%d skipped=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d\n",
-		state.Totals.Started, state.Totals.Succeeded, state.Totals.Skipped, state.Totals.Failed, state.Totals.Retries, state.Totals.NoSubtitle, state.Totals.MissingCookie, state.Totals.InvalidCookie, state.Totals.Injected)
+	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d skipped=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d partial=%d awaiting_danmaku=%d\n",
+		state.Queued, state.Running, state.Cached, state.Skipped, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie, state.Partial, state.Observed)
+	fmt.Fprintf(&out, "Since activation: started=%d succeeded=%d skipped=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d partial=%d\n",
+		state.Totals.Started, state.Totals.Succeeded, state.Totals.Skipped, state.Totals.Failed, state.Totals.Retries, state.Totals.NoSubtitle, state.Totals.MissingCookie, state.Totals.InvalidCookie, state.Totals.Injected, state.Totals.Partial)
 	if state.CloudCache.Enabled {
 		c := state.CloudCache
 		fmt.Fprintf(&out, "Cloud: hit=%d miss=%d read_fail=%d pending=%d saved=%d write_fail=%d writeback=%t\n", c.Hits, c.Misses, c.ReadFailed, c.Pending, c.Written, c.WriteFailed, c.Writeback)
@@ -73,8 +73,11 @@ func renderTasks(tasks []taskReport) string {
 	for _, task := range tasks {
 		state := taskStateLabel(task.taskStatus, now)
 		ads := "-"
-		if task.State == stateSuccess {
+		if task.State == stateSuccess || task.State == statePartial || len(task.Segments) > 0 {
 			ads = "none"
+			if task.State == statePartial {
+				ads = "none in target"
+			}
 			if len(task.Segments) > 0 {
 				// One interval per line keeps additional ads from widening the table.
 				ads = strings.Join(adTimeRanges(task.Segments), "\n")
@@ -120,7 +123,7 @@ func taskStateLabel(task taskStatus, now time.Time) string {
 		case "audio_metadata":
 			state = "fetching audio info"
 		case "audio_download":
-			state = "downloading audio"
+			state = "fetching and slicing audio"
 		case "transcription":
 			state = "transcribing audio"
 		case "transcript_cache":

@@ -3,8 +3,7 @@
 package engine
 
 import (
-	"bytes"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"testing"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
 func TestAudioURLAndTrackSelection(t *testing.T) {
@@ -35,48 +33,6 @@ func TestAudioURLAndTrackSelection(t *testing.T) {
 	}
 	if got := selectAudio(tracks); got != "https://audio.bilivideo.cn/low" {
 		t.Fatalf("incorrect audio track: %s", got)
-	}
-}
-
-func TestAudioDownloadLimitsAndBudgetRelease(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		advertised int64
-		body       []byte
-		budget     int64
-		reason     string
-	}{
-		{"advertised overflow", 1025, fixtureAudio, 1 << 20, "audio_too_large"},
-		{"streaming overflow", -1, bytes.Repeat([]byte{'a'}, 1025), 1 << 20, "audio_too_large"},
-		{"empty", 0, nil, 1 << 20, "invalid_response"},
-		{"not M4A", -1, []byte("private error message"), 1 << 20, "invalid_response"},
-		{"budget exhausted", -1, fixtureAudio, 8, "request_error"},
-		{"valid", -1, fixtureAudio, 1 << 20, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := asrTestConfig(t, "openai")
-			c.ASRMaxAudioBytes = 1024
-			p := newTestPlugin(t, c)
-			p.budget = membuffer.NewBudget(tc.budget)
-			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: 200, ContentLength: tc.advertised, Body: io.NopCloser(bytes.NewReader(tc.body))}, nil
-			})}
-			view, err := p.downloadAudio(t.Context(), client, "https://audio.bilivideo.com/fixture")
-			if tc.reason == "" {
-				if err != nil || !bytes.Equal(view.Bytes(), fixtureAudio) {
-					t.Fatalf("audio download: %v", err)
-				}
-			} else {
-				f, ok := errors.AsType[*failure](requestFailure("audio_download", err, ""))
-				if !ok || f.kind != tc.reason || strings.Contains(err.Error(), "private") {
-					t.Fatalf("download failure: %v", err)
-				}
-			}
-			view.Close()
-			if p.budget.Status().Used != 0 {
-				t.Fatal("download did not release body memory")
-			}
-		})
 	}
 }
 
@@ -135,6 +91,7 @@ func TestAudioMetadataRejectsWrongVideoAndPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	timelength := fmt.Sprintf(`"timelength":%d`, fixtureDuration*1000)
 	// Every case keeps a usable audio track. Otherwise a later "no audio"
 	// failure would hide broken identifier, preview or duration validation.
 	for _, tc := range []struct {
@@ -145,18 +102,18 @@ func TestAudioMetadataRejectsWrongVideoAndPreview(t *testing.T) {
 		{"wrong AID", `"aid":100`, `"aid":101`, false},
 		{"wrong CID", `"cid":200`, `"cid":201`, false},
 		{"preview", `"dash":`, `"is_preview":1,"dash":`, false},
-		{"wrong duration", `"timelength":720000`, `"timelength":30000`, false},
-		{"zero duration", `"timelength":720000`, `"timelength":0`, false},
-		{"negative duration", `"timelength":720000`, `"timelength":-1`, false},
-		{"valid", `"timelength":720000`, `"timelength":720000`, true},
-		{"omitted duration", `"timelength":720000,`, ``, true},
+		{"wrong duration", timelength, `"timelength":30000`, false},
+		{"zero duration", timelength, `"timelength":0`, false},
+		{"negative duration", timelength, `"timelength":-1`, false},
+		{"valid", timelength, timelength, true},
+		{"omitted duration", timelength + ",", ``, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := strings.Replace(string(raw), tc.from, tc.to, 1)
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			task := &job{video: biliwire.Video{Aid: 100, CID: 200}, entry: &entry{AID: 100, CID: 200}}
 			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return rawASRResponse(response), nil })}
-			if _, err := p.audioURL(t.Context(), client, task, 720); (err == nil) != tc.ok {
+			if _, err := p.audioURL(t.Context(), client, task, fixtureDuration); (err == nil) != tc.ok {
 				t.Errorf("metadata validation: err=%v want success=%t", err, tc.ok)
 			}
 		})

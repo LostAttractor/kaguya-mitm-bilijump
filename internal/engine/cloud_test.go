@@ -92,7 +92,13 @@ func waitCloudWrites(t *testing.T, p *bilijump) report {
 }
 
 func TestCloudHitsReuseDurationAndSkipSubtitlesAndModel(t *testing.T) {
-	for _, data := range []string{`{"ads":[{"start_time":"10.125","end_time":"20"}],"msg":"广告"}`, `{"ads":[],"msg":"无广告"}`} {
+	// 旧的共享缓存行没有 ad_content, 命中后摘要为空; 带摘要的行会随结果缓存落盘并还原。
+	for _, tc := range []struct{ data, summary string }{
+		{`{"ads":[{"start_time":"10.125","end_time":"20"}],"msg":"广告"}`, ""},
+		{`{"ads":[{"start_time":"10.125","end_time":"20","ad_content":" 推广某款耳机，\n介绍降噪 "}],"msg":"广告"}`, "推广某款耳机， 介绍降噪"},
+		{`{"ads":[],"msg":"无广告"}`, ""},
+	} {
+		data := tc.data
 		t.Run(data, func(t *testing.T) {
 			c := cloudTestConfig(t)
 			c.APIURL, c.APIKey, c.Model = "", "", "" // Cloud-only mode, as in Surge.
@@ -118,6 +124,9 @@ func TestCloudHitsReuseDurationAndSkipSubtitlesAndModel(t *testing.T) {
 			}
 			if !strings.Contains(renderTasks(got.Tasks), "success/cloud") {
 				t.Fatal("text status hides cloud source")
+			}
+			if len(state.ads) > 0 && state.ads[0].Summary != tc.summary || len(got.Tasks[0].Segments) > 0 && got.Tasks[0].Segments[0].Summary != tc.summary {
+				t.Fatalf("cloud summary lost: ads=%+v segments=%+v", state.ads, got.Tasks[0].Segments)
 			}
 			request := dmRequest(context.Background(), 200, 1)
 			cue := hasCue(t, callMobile(t, p, request, nil))
@@ -191,7 +200,7 @@ func TestDefaultCloudUsesUpstreamResult(t *testing.T) {
 			await(t, state.done)
 			stop()
 			got := p.Report().(report)
-			if queries.Load() != 1 || got.CloudCache.Hits != 1 || got.CloudCache.Written != 0 || state.Source != "cloud" || state.Model != "gemini-2.5-flash" || !reflect.DeepEqual(state.ads, []timeline.Segment{{Start: 255.28, End: 358.289}}) {
+			if queries.Load() != 1 || got.CloudCache.Hits != 1 || got.CloudCache.Written != 0 || state.Source != "cloud" || state.Model != "gemini-2.5-flash" || !reflect.DeepEqual(state.ads, []timeline.Segment{{Start: 255.28, End: 358.289, Summary: "详细介绍吉普小金锤往复式剃须刀的特点、优惠价格、购买方式及售后保障，并鼓励用户评论领取优惠券购买。"}}) {
 				t.Fatalf("default cloud result was not used: %+v", got)
 			}
 			response := dmResponse()
@@ -212,7 +221,13 @@ func TestDefaultCloudUsesUpstreamResult(t *testing.T) {
 }
 
 func TestCloudMissWritesCompatibleResultsAfterPublishingSuccess(t *testing.T) {
-	for _, data := range []string{`{"ads":[{"start_time":10,"end_time":20}]}`, `{"ads":[]}`} {
+	// 模型给出的摘要写入共享结果的 ad_content; 没有摘要时写空字符串。
+	for _, tc := range []struct{ data, summary string }{
+		{`{"ads":[{"start_time":10,"end_time":20,"ad_content":"推广某款耳机"}]}`, "推广某款耳机"},
+		{`{"ads":[{"start_time":10,"end_time":20}]}`, ""},
+		{`{"ads":[]}`, ""},
+	} {
+		data := tc.data
 		t.Run(data, func(t *testing.T) {
 			c := cloudTestConfig(t)
 			p := newTestPlugin(t, c)
@@ -244,6 +259,11 @@ func TestCloudMissWritesCompatibleResultsAfterPublishingSuccess(t *testing.T) {
 				}
 				if json.Unmarshal([]byte(raw), &result) != nil || result.Ads == nil || result.Msg == "" {
 					t.Errorf("browser-incompatible result: %s", raw)
+				}
+				for _, ad := range result.Ads {
+					if ad.Summary != tc.summary || !strings.Contains(raw, `"ad_content":`+fmt.Sprintf("%q", tc.summary)) {
+						t.Errorf("shared result lost the summary: %s", raw)
+					}
 				}
 				close(entered)
 				select {

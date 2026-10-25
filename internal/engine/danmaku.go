@@ -142,7 +142,7 @@ func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 		}
 	}
 	if e.playbackPolicy().content != "" {
-		for _, ad := range e.ads {
+		for _, ad := range e.advertisements() {
 			status.Ads = append(status.Ads, progress.advice(ad))
 		}
 	}

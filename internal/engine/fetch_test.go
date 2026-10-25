@@ -37,6 +37,9 @@ func TestResponseReadFailuresRemainRetriable(t *testing.T) {
 			t.Run(api+"/"+cause.Error(), func(t *testing.T) {
 				body := &failingBody{err: cause}
 				client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					if api == "audio" {
+						return &http.Response{StatusCode: http.StatusPartialContent, Header: http.Header{"Content-Range": {"bytes 0-0/8"}}, ContentLength: 1, Body: body}, nil
+					}
 					return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
 				})}
 				p := newTestPlugin(t, asrTestConfig(t, "openai"))
@@ -48,7 +51,7 @@ func TestResponseReadFailuresRemainRetriable(t *testing.T) {
 				case "transcription":
 					_, err = transcribeFixture(t, p, t.Context(), client)
 				case "audio":
-					_, err = p.downloadAudio(t.Context(), client, "https://audio.bilivideo.com/fixture.m4a")
+					_, err = p.audioSource(client, "https://audio.bilivideo.com/fixture.m4a").fetch(t.Context(), 0, 0)
 				}
 				if err == nil || !body.closed {
 					t.Fatalf("read failure or body close lost: err=%v closed=%v", err, body.closed)

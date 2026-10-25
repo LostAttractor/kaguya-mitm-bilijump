@@ -9,26 +9,35 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
 	MaxSegments     = 128
 	MaxVideoSeconds = 24 * 60 * 60
+	// MaxSummaryRunes 是单个广告区间摘要的字符上限。
+	MaxSummaryRunes = 160
+	// summarySeparator 连接合并区间的不同摘要片段。
+	summarySeparator = "；"
 )
 
 // Segment is an advertisement interval in seconds on the original video timeline.
 type Segment struct {
-	Start float64 `json:"start_time"`
-	End   float64 `json:"end_time"`
+	Start   float64 `json:"start_time"`
+	End     float64 `json:"end_time"`
+	Summary string  `json:"ad_content,omitempty"`
 }
 
 // Both model responses and persisted results require explicit timestamps.
 // json.Number accepts numeric seconds and quoted numbers without turning a
 // missing or null field into a valid zero-second start.
+// 摘要只是附加信息: 缺失、null 或非字符串都按空摘要处理, 不废掉有效广告。
 func (s *Segment) UnmarshalJSON(data []byte) error {
 	var value struct {
-		Start json.Number `json:"start_time"`
-		End   json.Number `json:"end_time"`
+		Start   json.Number     `json:"start_time"`
+		End     json.Number     `json:"end_time"`
+		Summary json.RawMessage `json:"ad_content"`
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
@@ -38,23 +47,41 @@ func (s *Segment) UnmarshalJSON(data []byte) error {
 	if startErr != nil || endErr != nil {
 		return errors.New("advertisement timestamps must be numeric seconds")
 	}
-	*s = Segment{start, end}
+	var summary string
+	_ = json.Unmarshal(value.Summary, &summary)
+	*s = Segment{Start: start, End: end, Summary: joinSummary(summary)}
 	return nil
 }
 
-// Parse decodes a model response and normalizes its intervals to the video duration.
-func Parse(content string, duration float64) ([]Segment, error) {
-	content = strings.TrimSpace(content)
-	if after, ok := strings.CutPrefix(content, "```json\n"); ok && strings.HasSuffix(after, "```") {
-		content = strings.TrimSpace(strings.TrimSuffix(after, "```"))
+// joinSummary 规整并合并摘要: 空白折叠、去除控制字符, 按中文分号拆成片段后按首次出现去重。
+// 总长超过上限时丢弃后续片段, 超长的单个片段截断, 所以对已合并的摘要重复调用结果不变。
+func joinSummary(texts ...string) string {
+	var parts []string
+	for _, text := range texts {
+		text = strings.Map(func(r rune) rune {
+			switch {
+			case unicode.IsSpace(r):
+				return ' '
+			case unicode.IsControl(r):
+				return -1
+			}
+			return r
+		}, text)
+		for part := range strings.SplitSeq(text, summarySeparator) {
+			part = strings.Join(strings.Fields(part), " ")
+			if runes := []rune(part); len(runes) > MaxSummaryRunes {
+				part = strings.TrimSpace(string(runes[:MaxSummaryRunes]))
+			}
+			if part == "" || slices.Contains(parts, part) {
+				continue
+			}
+			if utf8.RuneCountInString(strings.Join(append(parts, part), summarySeparator)) > MaxSummaryRunes {
+				return strings.Join(parts, summarySeparator)
+			}
+			parts = append(parts, part)
+		}
 	}
-	var result struct {
-		Ads []Segment `json:"ads"`
-	}
-	if json.Unmarshal([]byte(content), &result) != nil {
-		return nil, errors.New("model did not return a valid ads array")
-	}
-	return Normalize(result.Ads, duration)
+	return strings.Join(parts, summarySeparator)
 }
 
 // Validate checks intervals without modifying the slice. Unknown durations use
@@ -75,15 +102,22 @@ func Validate(ads []Segment, duration float64) error {
 }
 
 // Normalize validates and merges the caller-owned slice in place.
+// 排序键覆盖全部字段, 输入排列不同也得到相同的区间与摘要顺序。
 func Normalize(ads []Segment, duration float64) ([]Segment, error) {
 	if err := Validate(ads, duration); err != nil {
 		return nil, err
 	}
-	slices.SortFunc(ads, func(a, b Segment) int { return cmp.Compare(a.Start, b.Start) })
+	for i := range ads {
+		ads[i].Summary = joinSummary(ads[i].Summary)
+	}
+	slices.SortFunc(ads, func(a, b Segment) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End), strings.Compare(a.Summary, b.Summary))
+	})
 	merged := ads[:0]
 	for _, ad := range ads {
 		if n := len(merged); n > 0 && ad.Start <= merged[n-1].End {
 			merged[n-1].End = max(merged[n-1].End, ad.End)
+			merged[n-1].Summary = joinSummary(merged[n-1].Summary, ad.Summary)
 		} else {
 			merged = append(merged, ad)
 		}

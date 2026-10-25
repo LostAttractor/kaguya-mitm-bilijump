@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
@@ -23,6 +24,7 @@ const (
 	skipUnknownDuration = "manual_unknown_duration"
 	skipShortVideo      = "short_video"
 	skipInvalidResult   = "invalid_result"
+	skipPartialResult   = "manual_partial"
 )
 
 func shortVideo(duration float64) bool {
@@ -50,17 +52,21 @@ func (e *entry) playbackPolicy() playbackPolicy {
 	if shortVideo(e.Duration) {
 		return playbackPolicy{mode: skipShortVideo}
 	}
-	if e.State != stateSuccess || len(e.ads) == 0 {
+	ads := e.advertisements()
+	if e.State != stateSuccess && len(e.blocks) == 0 || len(ads) == 0 {
 		return playbackPolicy{}
 	}
-	if timeline.Validate(e.ads, e.Duration) != nil {
+	if timeline.Validate(ads, e.Duration) != nil {
 		return playbackPolicy{mode: skipInvalidResult}
+	}
+	if e.State != stateSuccess {
+		return playbackPolicy{mode: skipPartialResult, content: biliwire.ManualCueText}
 	}
 	if !timeline.ValidDuration(e.Duration) {
 		return playbackPolicy{mode: skipUnknownDuration, content: biliwire.ManualCueText}
 	}
 	var covered float64
-	for _, ad := range e.ads {
+	for _, ad := range ads {
 		covered += ad.End - ad.Start
 	}
 	fraction := covered / e.Duration
@@ -73,6 +79,14 @@ func (e *entry) playbackPolicy() playbackPolicy {
 // Caller holds p.mu. Reporting and response construction use the same policy.
 func (e *entry) snapshot() taskStatus {
 	status := e.taskStatus
+	if len(e.blocks) > 0 {
+		status.Ads = len(e.advertisements())
+		for _, block := range e.blocks {
+			if block.complete && time.Now().Before(block.expires) && timeline.Validate(block.ads, e.Duration) == nil {
+				status.ReadyWindows = append(status.ReadyWindows, block.window)
+			}
+		}
+	}
 	policy := e.playbackPolicy()
 	status.SkipMode, status.AdFraction = policy.mode, policy.fraction
 	return status
@@ -82,6 +96,8 @@ func (e *entry) snapshot() taskStatus {
 // metadata first. A failed lookup retains the advertisement result for manual
 // delivery; later App metadata can still select automatic or advertisement mode.
 func (p *bilijump) resolveResultDuration(ctx context.Context, client *http.Client, task *job, ads []timeline.Segment) []timeline.Segment {
+	ctx, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
+	defer cancel()
 	if len(ads) == 0 {
 		return ads
 	}

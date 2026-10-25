@@ -45,10 +45,10 @@ func TestCloudWriteUsesSharedRecordValidity(t *testing.T) {
 				acted = true
 				switch tc.action {
 				case "revise":
-					p.recordMetadata("client", "", v, observedMetadata{Duration: 730})
+					p.recordMetadata("client", "", v, observedMetadata{Duration: fixtureDuration + 5})
 					return
 				case "invalidate":
-					p.recordMetadata("client", "", v, observedMetadata{Duration: 500})
+					p.recordMetadata("client", "", v, observedMetadata{Duration: 290})
 					return
 				}
 				p.mu.Lock()
@@ -62,7 +62,7 @@ func TestCloudWriteUsesSharedRecordValidity(t *testing.T) {
 			p.log = log.NewEntry(logger)
 			writes := 0
 			client := fixtureClient(t, func(*http.Request) (*http.Response, error) {
-				return modelResponse(`{"ads":[{"start_time":290,"end_time":600}]}`), nil
+				return modelResponse(`{"ads":[{"start_time":280,"end_time":295}]}`), nil
 			}, nil)
 			client.Transport = cacheTransport(t, func(_ *http.Request, query cacheQuery) (*http.Response, error) {
 				if query.SQL != cloudSelectSQL {

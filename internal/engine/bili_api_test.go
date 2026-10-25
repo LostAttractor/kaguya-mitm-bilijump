@@ -76,7 +76,7 @@ func TestBiliCooldownDoesNotBlockObservedPlayback(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	p.api.CooldownUntil = time.Now().Add(time.Minute)
 	p.api.LastRejection = "HTTP status 412"
-	p.recordMetadata("client", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Title: "fixture", Duration: 720})
+	p.recordMetadata("client", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Title: "fixture", Duration: fixtureDuration})
 	client := fixtureClient(t, func(*http.Request) (*http.Response, error) { return modelResponse(`{"ads":[]}`), nil }, func(r *http.Request) {
 		if r.URL.Hostname() == "api.bilibili.com" {
 			t.Error("attempted API during cooldown")

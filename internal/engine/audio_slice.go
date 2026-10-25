@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/pkg/membuffer"
+)
+
+const (
+	audioRangeChunk    = 32 << 10
+	audioRangeRequests = 1024
+	audioSampleRate    = 16000
+)
+
+// sliceAudio 只返回样本数经过验证的完整窗口；真实 CDN 地址从不传给子进程。
+func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint string, window timeline.Segment) (*membuffer.View, error) {
+	endpoint, ok := allowedAudio(endpoint)
+	if !ok {
+		return nil, &failure{kind: "audio_unavailable", message: "unsupported audio URL"}
+	}
+	duration := window.End - window.Start
+	if math.IsNaN(window.Start) || math.IsInf(window.Start, 0) || window.Start < 0 || !timeline.ValidDuration(window.End) || !timeline.ValidDuration(duration) {
+		return nil, &failure{kind: "audio_unavailable", message: "invalid audio window"}
+	}
+	samples := int64(math.Round(duration * audioSampleRate))
+	wavBytes := 44 + samples*2
+	if samples < 1 || wavBytes > int64(p.conf.ASRMaxAudioBytes) {
+		return nil, &failure{kind: "audio_too_large", message: "audio window WAV exceeds asr_max_audio_bytes"}
+	}
+	binaryPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, &failure{kind: "audio_unavailable", message: "ffmpeg is required for audio slicing"}
+	}
+	ctx, timeout := context.WithTimeout(ctx, p.conf.TaskTimeout)
+	defer timeout()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	source := p.audioSource(client, endpoint)
+	probe, err := source.fetch(ctx, 0, 0)
+	probe.Close()
+	if err != nil {
+		return nil, err
+	}
+	localURL, closeBridge, err := source.bridge(ctx, cancel)
+	if err != nil {
+		return nil, err
+	}
+	defer closeBridge()
+
+	output := membuffer.Buffer{Budget: p.budget, Limit: wavBytes}
+	defer output.Close()
+	var header [44]byte
+	copy(header[:], "RIFF")
+	binary.LittleEndian.PutUint32(header[4:], uint32(wavBytes-8))
+	copy(header[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(header[16:], 16)
+	binary.LittleEndian.PutUint16(header[20:], 1)
+	binary.LittleEndian.PutUint16(header[22:], 1)
+	binary.LittleEndian.PutUint32(header[24:], audioSampleRate)
+	binary.LittleEndian.PutUint32(header[28:], audioSampleRate*2)
+	binary.LittleEndian.PutUint16(header[32:], 2)
+	binary.LittleEndian.PutUint16(header[34:], 16)
+	copy(header[36:], "data")
+	binary.LittleEndian.PutUint32(header[40:], uint32(samples*2))
+	if _, err := output.Write(header[:]); err != nil {
+		return nil, errors.New("audio output memory budget exhausted")
+	}
+	args := []string{
+		"-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+		"-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1",
+		"-protocol_whitelist", "http,tcp", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0", "-ignore_chapters", "1",
+		"-err_detect", "explode",
+	}
+	// AAC seek 需要解码预滚，直接从目标点 seek 会丢首帧；只多解码最多两秒再精确裁剪。
+	seek := max(0, window.Start-2)
+	if seek > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(seek, 'f', 9, 64))
+	}
+	args = append(args, "-i", localURL, "-ss", strconv.FormatFloat(window.Start-seek, 'f', 9, 64),
+		"-t", strconv.FormatFloat(float64(samples)/audioSampleRate, 'f', 9, 64),
+		"-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "1", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
+	cmd := exec.CommandContext(ctx, binaryPath, args...)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		key = strings.ToLower(key)
+		if key != "ffreport" && !strings.HasSuffix(key, "_proxy") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Stdout = audioOutput{buffer: &output, cancel: cancel}
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
+		return nil, &failure{kind: "audio_unavailable", message: "ffmpeg could not decode the audio window"}
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
+	}
+	if int64(output.Len()) != wavBytes {
+		return nil, &failure{kind: "invalid_response", message: "decoded audio sample count does not match the requested window"}
+	}
+	return output.View(), nil
+}
+
+type audioOutput struct {
+	buffer *membuffer.Buffer
+	cancel context.CancelCauseFunc
+}
+
+func (o audioOutput) Write(data []byte) (int, error) {
+	n, err := o.buffer.Write(data)
+	if err != nil {
+		o.cancel(&failure{kind: "audio_too_large", message: "audio output exceeds sample or memory budget"})
+	}
+	return n, err
+}
+
+type audioRangeSource struct {
+	mu                      sync.Mutex
+	client                  http.Client
+	endpoint                string
+	budget                  *membuffer.Budget
+	limit, downloaded, size int64
+	requests                int
+	etag, modified          string
+}
+
+func (p *bilijump) audioSource(client *http.Client, endpoint string) *audioRangeSource {
+	isolated := *client
+	isolated.Jar = nil
+	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &audioRangeSource{client: isolated, endpoint: endpoint, budget: p.budget, limit: int64(p.conf.ASRMaxAudioBytes)}
+}
+
+// fetch 串行计量探测及全部范围读取，额外一个字节也计入预算以检测超长响应。
+func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuffer.View, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := end - start + 1
+	if n <= 0 || start < 0 || n > audioRangeChunk {
+		return nil, &failure{kind: "invalid_response", message: "invalid internal audio range"}
+	}
+	if s.requests >= audioRangeRequests || n+1 > s.limit-s.downloaded {
+		return nil, &failure{kind: "audio_too_large", message: "audio range byte or request budget exhausted"}
+	}
+	s.requests++
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint, nil)
+	if err != nil {
+		return nil, errors.New("invalid audio request URL")
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	req.Header.Set("Referer", "https://www.bilibili.com/")
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	if s.etag != "" && !strings.HasPrefix(s.etag, "W/") {
+		req.Header.Set("If-Match", s.etag)
+	} else if s.modified != "" {
+		req.Header.Set("If-Unmodified-Since", s.modified)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, transportFailure(ctx, err, "audio range HTTP request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		if resp.StatusCode >= 400 {
+			return nil, httpStatusError(resp.StatusCode)
+		}
+		return nil, &failure{kind: "invalid_response", message: "audio CDN did not return a partial response"}
+	}
+	span, total, ok := strings.Cut(resp.Header.Get("Content-Range"), "/")
+	size, err := strconv.ParseInt(total, 10, 64)
+	if !ok || err != nil || total != strconv.FormatInt(size, 10) || span != fmt.Sprintf("bytes %d-%d", start, end) || size <= end ||
+		resp.ContentLength >= 0 && resp.ContentLength != n || resp.Uncompressed ||
+		resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity" {
+		return nil, &failure{kind: "invalid_response", message: "invalid audio partial response headers"}
+	}
+	etag, modified := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+	if s.size != 0 && (size != s.size || etag != s.etag || modified != s.modified) {
+		return nil, &failure{kind: "invalid_response", message: "audio object changed between range requests"}
+	}
+	s.size, s.etag, s.modified = size, etag, modified
+	view, err := membuffer.Read(resp.Body, n, s.budget)
+	if view != nil {
+		s.downloaded += int64(len(view.Bytes()))
+	}
+	if err != nil {
+		view.Close()
+		if errors.Is(err, membuffer.ErrTooLarge) {
+			return nil, &failure{kind: "invalid_response", message: "audio range body exceeds its declared length"}
+		}
+		return nil, transportFailure(ctx, err, "audio range read failed or memory budget exhausted")
+	}
+	if int64(len(view.Bytes())) != n {
+		view.Close()
+		return nil, &failure{kind: "invalid_response", message: "audio range body is truncated"}
+	}
+	return view, nil
+}
+
+func (s *audioRangeSource) bridge(ctx context.Context, cancel context.CancelCauseFunc) (string, func(), error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, errors.New("could not open local audio bridge")
+	}
+	path := "/" + rand.Text()
+	var guard sync.Mutex
+	var handlers sync.WaitGroup
+	closed := false
+	server := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		MaxHeaderBytes:    4096,
+		ErrorLog:          log.New(io.Discard, "", 0),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			// 限制开放范围的预读；否则内核发送缓冲可能在 seek 前吞掉大量 CDN 数据。
+			if tcp, ok := conn.(*net.TCPConn); ok {
+				_ = tcp.SetWriteBuffer(audioRangeChunk)
+			}
+			return ctx
+		},
+	}
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		guard.Lock()
+		if closed {
+			guard.Unlock()
+			return
+		}
+		handlers.Add(1)
+		guard.Unlock()
+		defer handlers.Done()
+		if r.URL.Path != path || r.URL.RawQuery != "" || r.Host != listener.Addr().String() {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		s.mu.Lock()
+		size := s.size
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		span := r.Header.Get("Range")
+		if r.Method == http.MethodHead {
+			span = ""
+		}
+		start, end, partial, valid := audioHTTPRange(span, size)
+		if !valid {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		if partial {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		if r.Method == http.MethodHead {
+			return
+		}
+		for start <= end {
+			if r.Context().Err() != nil {
+				return
+			}
+			last := min(end, start+audioRangeChunk-1)
+			view, err := s.fetch(r.Context(), start, last)
+			if err != nil {
+				if r.Context().Err() == nil {
+					cancel(err)
+				}
+				return
+			}
+			_, err = w.Write(view.Bytes())
+			view.Close()
+			if err != nil || http.NewResponseController(w).Flush() != nil {
+				return
+			}
+			start = last + 1
+		}
+	})
+	server.SetKeepAlivesEnabled(false)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			cancel(errors.New("local audio bridge failed"))
+		}
+	}()
+	closeBridge := func() {
+		guard.Lock()
+		closed = true
+		guard.Unlock()
+		cancel(nil)
+		server.Close()
+		<-done
+		handlers.Wait()
+	}
+	return "http://" + listener.Addr().String() + path, closeBridge, nil
+}
+
+// audioHTTPRange 对下游保持完整对象语义，内部小块读取不能伪装成缩短的开放区间。
+func audioHTTPRange(value string, size int64) (start, end int64, partial, valid bool) {
+	if value == "" {
+		return 0, size - 1, false, size > 0
+	}
+	value, ok := strings.CutPrefix(value, "bytes=")
+	left, right, cut := strings.Cut(value, "-")
+	if !ok || !cut || strings.ContainsAny(value, ",+ \t\r\n") {
+		return 0, 0, true, false
+	}
+	if left == "" {
+		n, err := strconv.ParseInt(right, 10, 64)
+		return max(0, size-n), size - 1, true, err == nil && n > 0 && size > 0
+	}
+	start, err := strconv.ParseInt(left, 10, 64)
+	if err != nil || start < 0 || start >= size {
+		return 0, 0, true, false
+	}
+	end = size - 1
+	if right != "" {
+		last, err := strconv.ParseInt(right, 10, 64)
+		if err != nil || last < start {
+			return 0, 0, true, false
+		}
+		end = min(last, end)
+	}
+	return start, end, true, true
+}

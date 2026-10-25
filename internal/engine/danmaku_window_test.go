@@ -352,22 +352,14 @@ func TestDanmakuReadyResultKeepsServerTable(t *testing.T) {
 	}
 }
 
-func TestDanmakuPrefixUsesTaskTimeout(t *testing.T) {
-	for _, tc := range []struct {
-		timeout time.Duration
-		want    []uint64
-	}{
-		{30 * time.Second, []uint64{0, 15000, 30000, 120000, 360000}},
-		{37 * time.Second, []uint64{0, 15000, 30000, 37000, 120000, 360000}},
-		{time.Minute, []uint64{0, 15000, 30000, 45000, 60000, 120000, 360000}},
-		{2 * time.Minute, shortPartitionTable()},
-	} {
+func TestDanmakuPrefixIsIndependentOfTaskTimeout(t *testing.T) {
+	for _, timeout := range []time.Duration{30 * time.Second, 37 * time.Second, time.Minute, 10 * time.Minute} {
 		conf := testConfig(t)
-		conf.TaskTimeout = tc.timeout
+		conf.TaskTimeout = timeout
 		p := newTestPlugin(t, conf)
 		rules, _ := readRange(t, callRange(t, p, 200, biliwire.DMRequest{Index: 1, PullMode: 1}, []uint64{0, 120000, 360000}))
-		if !reflect.DeepEqual(rules, tc.want) {
-			t.Fatalf("task_timeout=%s rules=%v want=%v", tc.timeout, rules, tc.want)
+		if !reflect.DeepEqual(rules, shortPartitionTable()) {
+			t.Fatalf("task_timeout=%s changed prefix: %v", timeout, rules)
 		}
 	}
 }

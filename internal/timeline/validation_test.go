@@ -9,7 +9,7 @@ import (
 )
 
 func TestValidateUsesCurrentDurationWithoutChangingIntervals(t *testing.T) {
-	ads := []Segment{{290, 600}, {10, 30}, {20, 40}}
+	ads := []Segment{{Start: 290, End: 600}, {Start: 10, End: 30}, {Start: 20, End: 40}}
 	original := slices.Clone(ads)
 	for _, duration := range []float64{720, 0, math.NaN(), 300, 600} {
 		err := Validate(ads, duration)
@@ -24,7 +24,7 @@ func TestValidateUsesCurrentDurationWithoutChangingIntervals(t *testing.T) {
 		t.Fatal("normalization must reject invalid intervals before mutating them")
 	}
 	merged, err := Normalize(ads, 720)
-	if err != nil || !slices.Equal(merged, []Segment{{10, 40}, {290, 600}}) {
+	if err != nil || !slices.Equal(merged, []Segment{{Start: 10, End: 40}, {Start: 290, End: 600}}) {
 		t.Fatalf("normalization lost merging: %v, %v", merged, err)
 	}
 }
@@ -33,19 +33,19 @@ func TestValidateRejectsMalformedIntervalsWithUnknownDuration(t *testing.T) {
 	for _, ads := range [][]Segment{
 		nil,
 		make([]Segment, MaxSegments+1),
-		{{-1, 10}},
-		{{10, 10}},
-		{{20, 10}},
-		{{math.NaN(), 10}},
-		{{0, math.NaN()}},
-		{{0, math.Inf(1)}},
-		{{0, MaxVideoSeconds + 1}},
+		{{Start: -1, End: 10}},
+		{{Start: 10, End: 10}},
+		{{Start: 20, End: 10}},
+		{{Start: math.NaN(), End: 10}},
+		{{Start: 0, End: math.NaN()}},
+		{{Start: 0, End: math.Inf(1)}},
+		{{Start: 0, End: MaxVideoSeconds + 1}},
 	} {
 		if err := Validate(ads, 0); err == nil {
 			t.Errorf("accepted invalid result %v", ads)
 		}
 	}
-	for _, ads := range [][]Segment{{}, {{0, MaxVideoSeconds}}} {
+	for _, ads := range [][]Segment{{}, {{Start: 0, End: MaxVideoSeconds}}} {
 		if err := Validate(ads, 0); err != nil {
 			t.Errorf("rejected valid result %v: %v", ads, err)
 		}

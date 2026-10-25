@@ -14,7 +14,7 @@ import (
 
 const maxTranscriptCacheBytes = 16 << 20
 
-// Protected by bilijump.mu. Strings are immutable; each reader owns its slice.
+// Protected by bilijump.mu. Strings are immutable; each reader owns its slices.
 type cachedTranscript struct {
 	input         transcriptInput
 	bytes         int
@@ -26,24 +26,66 @@ type transcriptCache struct {
 	bytes   int
 }
 
+type transcriptPart struct {
+	Window    timeline.Segment `json:"coverage"`
+	Subtitles []subtitle       `json:"subtitles"`
+}
+
 type transcriptInput struct {
 	AID                uint64
 	BVID               string
 	Title              string
 	Duration           float64
-	Subtitles          []subtitle
+	Parts              []transcriptPart
 	TranscriptSource   string
 	TranscriptionModel string
 }
 
-// Count retained values and backing storage, not JSON encoding or spare slice
-// capacity. Sizeof only measures value layouts; no unsafe pointers are used.
+// 只依据实际转写范围判断覆盖；字幕之间的静音不是未转写空洞。
+func (input transcriptInput) missing(window timeline.Segment) []timeline.Segment {
+	missing := []timeline.Segment{window}
+	for _, part := range input.Parts {
+		var next []timeline.Segment
+		for _, gap := range missing {
+			if part.Window.Start >= gap.End || part.Window.End <= gap.Start {
+				next = append(next, gap)
+				continue
+			}
+			if gap.Start < part.Window.Start {
+				next = append(next, timeline.Segment{Start: gap.Start, End: part.Window.Start})
+			}
+			if part.Window.End < gap.End {
+				next = append(next, timeline.Segment{Start: part.Window.End, End: gap.End})
+			}
+		}
+		missing = next
+	}
+	return missing
+}
+
 func (input transcriptInput) size() int {
 	size := int(unsafe.Sizeof(input)) + len(input.BVID) + len(input.Title) + len(input.TranscriptSource) + len(input.TranscriptionModel)
-	for _, line := range input.Subtitles {
-		size += int(unsafe.Sizeof(line)) + len(line.Content)
+	for _, part := range input.Parts {
+		size += int(unsafe.Sizeof(part))
+		for _, line := range part.Subtitles {
+			size += int(unsafe.Sizeof(line)) + len(line.Content)
+		}
 	}
 	return size
+}
+
+func (input transcriptInput) clone() transcriptInput {
+	input.BVID, input.Title = strings.Clone(input.BVID), strings.Clone(input.Title)
+	input.TranscriptSource, input.TranscriptionModel = strings.Clone(input.TranscriptSource), strings.Clone(input.TranscriptionModel)
+	input.Parts = slices.Clone(input.Parts)
+	for i := range input.Parts {
+		input.Parts[i].Subtitles = slices.Clone(input.Parts[i].Subtitles)
+		for j := range input.Parts[i].Subtitles {
+			line := &input.Parts[i].Subtitles[j]
+			line.Content = strings.Clone(line.Content)
+		}
+	}
+	return input
 }
 
 func (c *transcriptCache) remove(key string) {
@@ -65,20 +107,20 @@ func (c *transcriptCache) get(key string, now time.Time) (transcriptInput, bool)
 	if !ok {
 		return transcriptInput{}, false
 	}
-	entry.used = now // Reads affect eviction order, not the original expiry.
+	entry.used = now
 	c.entries[key] = entry
-	input := entry.input
-	input.Subtitles = slices.Clone(input.Subtitles)
-	return input, true
+	return entry.input.clone(), true
 }
 
-// The caller supplies validated input and configuration. This cache owns a copy
-// and limits retained inputs independently of successful advertisement results.
 func (c *transcriptCache) put(key string, input transcriptInput, now time.Time, ttl time.Duration, entries int) {
 	c.expire(now)
 	size := input.size()
-	if size > maxTranscript {
+	if size > maxTranscriptCacheBytes {
 		return
+	}
+	expires := now.Add(ttl)
+	if previous, ok := c.entries[key]; ok && previous.expires.Before(expires) {
+		expires = previous.expires
 	}
 	c.remove(key)
 	for len(c.entries) >= entries || c.bytes+size > maxTranscriptCacheBytes {
@@ -90,20 +132,10 @@ func (c *transcriptCache) put(key string, input transcriptInput, now time.Time, 
 		}
 		c.remove(oldest)
 	}
-	// Clone strings as well as the slice so substrings cannot retain an entire
-	// response buffer. Readers can share immutable strings without copying them.
-	input.BVID, input.Title = strings.Clone(input.BVID), strings.Clone(input.Title)
-	input.TranscriptSource, input.TranscriptionModel = strings.Clone(input.TranscriptSource), strings.Clone(input.TranscriptionModel)
-	lines := make([]subtitle, len(input.Subtitles))
-	for i, line := range input.Subtitles {
-		line.Content = strings.Clone(line.Content)
-		lines[i] = line
-	}
-	input.Subtitles = lines
 	if c.entries == nil {
 		c.entries = make(map[string]cachedTranscript)
 	}
-	c.entries[key] = cachedTranscript{input: input, bytes: size, used: now, expires: now.Add(ttl)}
+	c.entries[key] = cachedTranscript{input: input.clone(), bytes: size, used: now, expires: expires}
 	c.bytes += size
 }
 
@@ -116,7 +148,6 @@ func (p *bilijump) cachedTranscript(task *job) (transcriptInput, bool) {
 	}
 	state := task.entry
 	if timeline.ValidDuration(state.Duration) && math.Abs(state.Duration-input.Duration) > 1 {
-		// Reject changed timelines, allowing web whole seconds vs App milliseconds.
 		p.transcripts.remove(task.key)
 		return transcriptInput{}, false
 	}
@@ -128,23 +159,29 @@ func (p *bilijump) cachedTranscript(task *job) (transcriptInput, bool) {
 	if state.Title == "" {
 		state.Title = input.Title
 	}
+	input.Title = state.Title
 	state.MetadataSource = "transcript_cache"
 	state.TranscriptSource, state.TranscriptionModel = input.TranscriptSource, input.TranscriptionModel
 	state.TranscriptCached = true
 	return input, true
 }
 
-// Called only after a complete, validated subtitle download or ASR response,
-// and before the LLM request. Errors and partial transcripts never enter here.
-func (p *bilijump) cacheTranscript(task *job, duration float64, subtitles []subtitle) {
+// 只追加刚取得的片段；旧缓存已过期或被淘汰时，不能从在途快照恢复它。
+func (p *bilijump) cacheTranscript(task *job, input transcriptInput, part transcriptPart) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.stopped {
 		return
 	}
-	state := task.entry.taskStatus
-	p.transcripts.put(task.key, transcriptInput{
-		AID: state.AID, BVID: state.BVID, Title: state.Title, Duration: duration, Subtitles: subtitles,
-		TranscriptSource: state.TranscriptSource, TranscriptionModel: state.TranscriptionModel,
-	}, time.Now(), p.conf.CacheTTL, p.conf.CacheEntries)
+	now := time.Now()
+	input.Parts = nil
+	if input.TranscriptSource != "bilibili" {
+		if previous, ok := p.transcripts.get(task.key, now); ok && previous.TranscriptSource == input.TranscriptSource && math.Abs(previous.Duration-input.Duration) <= 1 {
+			input.Parts = previous.Parts
+		}
+	} else {
+		p.transcripts.remove(task.key)
+	}
+	input.Parts = append(input.Parts, part)
+	p.transcripts.put(task.key, input, now, p.conf.CacheTTL, p.conf.CacheEntries)
 }

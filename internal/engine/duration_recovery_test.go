@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -88,12 +87,17 @@ func runQueuedDurationTask(t *testing.T, p *bilijump, client *http.Client) *entr
 }
 
 func TestDurationFailureRecoversOnlyAfterSufficientMetadata(t *testing.T) {
+	// The advertisement ends beyond the first duration. Without a delivered
+	// danmaku response, local recognition targets one six-minute block, so its
+	// corrected durations stay within it; the cloud hit is a whole-video result
+	// and keeps a longer video.
 	for _, test := range []struct {
-		stage     string
-		corrected float64
-	}{{"completion", 720}, {"model", 720}, {"cloud", 720}, {"completion", 90}} {
+		stage          string
+		corrected, end float64
+	}{{"completion", 360, 350}, {"model", 360, 350}, {"cloud", 720, 600}, {"completion", 90, 350}} {
 		t.Run(fmt.Sprintf("%s/corrected=%g", test.stage, test.corrected), func(t *testing.T) {
 			stage, corrected := test.stage, test.corrected
+			ad := fmt.Sprintf(`{"ads":[{"start_time":290,"end_time":%g}]}`, test.end)
 			c := testConfig(t)
 			if stage == "cloud" {
 				c = cloudTestConfig(t)
@@ -104,7 +108,7 @@ func TestDurationFailureRecoversOnlyAfterSufficientMetadata(t *testing.T) {
 			key := p.taskKey("192.0.2.1", "", v)
 			initial := float64(300)
 			if stage == "completion" {
-				initial = 720
+				initial = 360
 			}
 			p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: initial})
 			calls := 0
@@ -113,7 +117,7 @@ func TestDurationFailureRecoversOnlyAfterSufficientMetadata(t *testing.T) {
 				if stage == "completion" && calls == 1 {
 					p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 300})
 				}
-				return modelResponse(`{"ads":[{"start_time":290,"end_time":600}]}`), nil
+				return modelResponse(ad), nil
 			})
 			if stage == "cloud" {
 				client.Transport = cacheTransport(t, func(_ *http.Request, q cacheQuery) (*http.Response, error) {
@@ -121,7 +125,7 @@ func TestDurationFailureRecoversOnlyAfterSufficientMetadata(t *testing.T) {
 					if q.SQL != cloudSelectSQL {
 						t.Error("cloud result was uploaded")
 					}
-					return d1Response(map[string]any{"data": `{"ads":[{"start_time":290,"end_time":600}]}`}), nil
+					return d1Response(map[string]any{"data": ad}), nil
 				}, client.Transport)
 			}
 			failed := p.enqueue("192.0.2.1", "", v)
@@ -130,7 +134,7 @@ func TestDurationFailureRecoversOnlyAfterSufficientMetadata(t *testing.T) {
 				t.Fatalf("missing terminal duration evidence: %+v calls=%d", failed.snapshot(), calls)
 			}
 			finishedAt, done := failed.FinishedAt, failed.done
-			for _, duration := range []float64{300, 300, 500, 500} {
+			for _, duration := range []float64{300, 300, 340, 340} {
 				p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: duration})
 				if state := p.enqueue("192.0.2.1", "", v); state != failed || len(p.queue) != 0 {
 					t.Fatalf("duration %g retried without satisfying evidence", duration)
@@ -174,14 +178,14 @@ func TestDurationRecoveryAdmissionCanRetryAfterQueueFull(t *testing.T) {
 	v := biliwire.Video{Aid: 100, CID: 200}
 	p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 300})
 	client := durationRecoveryClient(t, func(*http.Request) (*http.Response, error) {
-		return modelResponse(`{"ads":[{"start_time":290,"end_time":600}]}`), nil
+		return modelResponse(`{"ads":[{"start_time":290,"end_time":350}]}`), nil
 	})
 	failed := p.enqueue("192.0.2.1", "", v)
 	runQueuedDurationTask(t, p, client)
 	if other := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 201}); other == nil || len(p.queue) != 1 {
 		t.Fatal("fixture did not fill the queue")
 	}
-	p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 720})
+	p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 360})
 	if p.entries[p.taskKey("192.0.2.1", "", v)] != failed || !failed.canRecoverDuration() {
 		t.Fatal("failed admission discarded the recoverable outcome")
 	}
@@ -197,7 +201,7 @@ func TestDurationRecoveryAdmissionCanRetryAfterQueueFull(t *testing.T) {
 }
 
 func TestDurationCorrectionBeforeFailurePublication(t *testing.T) {
-	for _, corrected := range []float64{720, 90} {
+	for _, corrected := range []float64{360, 90} {
 		t.Run(fmt.Sprintf("corrected=%g", corrected), func(t *testing.T) {
 			p := newTestPlugin(t, testConfig(t))
 			v := biliwire.Video{Aid: 100, CID: 200}
@@ -206,7 +210,7 @@ func TestDurationCorrectionBeforeFailurePublication(t *testing.T) {
 			client := durationRecoveryClient(t, func(*http.Request) (*http.Response, error) {
 				calls++
 				p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: corrected})
-				return modelResponse(`{"ads":[{"start_time":290,"end_time":600}]}`), nil
+				return modelResponse(`{"ads":[{"start_time":290,"end_time":350}]}`), nil
 			})
 			failed := p.enqueue("192.0.2.1", "", v)
 			runQueuedDurationTask(t, p, client)
@@ -243,19 +247,9 @@ func TestDurationRecoveryUsesCurrentDurationWithCachedTranscript(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var request struct {
-			Messages []struct {
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.Unmarshal(raw, &request); err != nil || len(request.Messages) != 2 {
-			t.Fatalf("invalid model request: %v", err)
-		}
-		var input struct {
-			Duration float64 `json:"duration"`
-		}
-		if err := json.Unmarshal([]byte(request.Messages[1].Content), &input); err != nil {
-			t.Fatal(err)
+		input, ok := decodeModelInput(raw)
+		if !ok {
+			t.Fatalf("invalid model request: %s", raw)
 		}
 		durations = append(durations, input.Duration)
 		if len(durations) == 1 {
@@ -332,7 +326,7 @@ func TestDurationRecoveryStillHonorsAPICooldown(t *testing.T) {
 			calls := 0
 			client := durationRecoveryClient(t, func(*http.Request) (*http.Response, error) {
 				calls++
-				return modelResponse(`{"ads":[{"start_time":290,"end_time":600}]}`), nil
+				return modelResponse(`{"ads":[{"start_time":290,"end_time":350}]}`), nil
 			})
 			failed := p.enqueue("192.0.2.1", "", v)
 			runQueuedDurationTask(t, p, client)
@@ -340,7 +334,7 @@ func TestDurationRecoveryStillHonorsAPICooldown(t *testing.T) {
 				failed.subtitleURL = ""
 			}
 			p.api.CooldownUntil = time.Now().Add(time.Hour)
-			p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 720})
+			p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 360})
 			recovered := runQueuedDurationTask(t, p, client)
 			if subtitleKnown {
 				// Metadata cooldown never gates a known CDN URL or the model.

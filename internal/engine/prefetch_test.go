@@ -49,7 +49,7 @@ func observeMobileSubtitle(t *testing.T, p *bilijump) {
 	}
 }
 
-func TestMobilePlaybackPrefetchAndSubtitleUpgrade(t *testing.T) {
+func TestMobilePlaybackObservationAndSubtitleUpgrade(t *testing.T) {
 	for _, path := range []string{playViewPath, playUnitePath} {
 		t.Run(path, func(t *testing.T) {
 			conf := testConfig(t)
@@ -67,13 +67,13 @@ func TestMobilePlaybackPrefetchAndSubtitleUpgrade(t *testing.T) {
 			}
 			response := callMobile(t, p, r, next)
 			response.Body.Close()
-			if len(p.queue) != 1 {
-				t.Fatal("playback request did not prefetch")
+			key := p.taskKey("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
+			if observed := p.entries[key]; len(p.queue) != 0 || observed == nil || observed.State != stateObserved {
+				t.Fatal("playback request must wait for a danmaku request before paid recognition")
 			}
-			state := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 			observeMobileSubtitle(t, p)
-			if len(p.queue) != 1 || state.subtitleURL == "" {
-				t.Fatal("DmView failed to upgrade the queued playback task")
+			if observed := p.entries[key]; len(p.queue) != 0 || observed.State != stateObserved || observed.subtitleURL == "" {
+				t.Fatal("DmView failed to retain subtitle metadata without recognition")
 			}
 			startWorker(t, p, fixtureClient(t, func(*http.Request) (*http.Response, error) {
 				return modelResponse(`{"ads":[{"start_time":10,"end_time":20}]}`), nil
@@ -82,9 +82,11 @@ func TestMobilePlaybackPrefetchAndSubtitleUpgrade(t *testing.T) {
 					t.Error("ignored the App's subtitle metadata")
 				}
 			}))
+			callMobile(t, p, dmRequest(context.Background(), 200, 1), nil).Body.Close() // Starts recognition.
+			state := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 			await(t, state.done)
-			if !hasCue(t, callMobile(t, p, dmRequest(context.Background(), 200, 1), nil)) {
-				t.Fatal("prefetch did not supply the first mobile segment")
+			if state.State != stateSuccess || !hasCue(t, callMobile(t, p, dmRequest(context.Background(), 200, 1), nil)) {
+				t.Fatal("danmaku-started recognition did not supply the first mobile segment")
 			}
 		})
 	}

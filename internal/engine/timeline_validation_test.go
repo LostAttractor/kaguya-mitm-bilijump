@@ -79,11 +79,13 @@ func TestModelCompletionRevalidatesLatestDuration(t *testing.T) {
 		t.Run(fmt.Sprintf("duration=%g", duration), func(t *testing.T) {
 			p := newTestPlugin(t, cloudTestConfig(t))
 			v := biliwire.Video{Aid: 100, CID: 200}
+			const seen = 360 // The longest video that one block covers completely.
+			p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: seen})
 			var writes atomic.Int32
 			client := fixtureClient(t, func(*http.Request) (*http.Response, error) {
-				// The model saw 720 seconds, but the App corrects it before completion.
+				// The model saw a six-minute video, but the App corrects it before completion.
 				p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: duration})
-				return modelResponse(`{"ads":[{"start_time":290,"end_time":600}]}`), nil
+				return modelResponse(`{"ads":[{"start_time":290,"end_time":350}]}`), nil
 			}, nil)
 			client.Transport = cacheTransport(t, func(_ *http.Request, q cacheQuery) (*http.Response, error) {
 				if q.SQL != cloudSelectSQL {
@@ -100,9 +102,9 @@ func TestModelCompletionRevalidatesLatestDuration(t *testing.T) {
 				wantState, wantReason = stateSkipped, "short_video"
 			}
 			if state.State != wantState || state.Reason != wantReason || state.Ads != 0 || state.CloudWrite != "" || got.Totals.Succeeded != 0 || got.CloudCache.Pending != 0 {
-				t.Fatalf("completion trusted stale duration: %+v", got)
+				t.Fatalf("completion trusted stale duration: %+v want=%s/%s", state.snapshot(), wantState, wantReason)
 			}
-			if state.durationFailure.satisfied(720) == shortVideo(duration) {
+			if state.durationFailure.satisfied(seen) == shortVideo(duration) {
 				t.Fatalf("completion classified duration recovery incorrectly: %+v", state.durationFailure)
 			}
 			if hasCue(t, callMobile(t, p, dmRequest(t.Context(), 200, 1), nil)) {

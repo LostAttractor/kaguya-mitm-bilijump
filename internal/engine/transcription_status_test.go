@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,13 +41,14 @@ func TestASRStatusDuringFallbackAndFailure(t *testing.T) {
 	for _, provider := range []string{"openai", "cloudflare"} {
 		for _, step := range []struct{ stage, path, label string }{
 			{"audio_metadata", "/x/player/wbi/playurl", "fetching audio info"},
-			{"audio_download", "/audio.m4s", "downloading audio"},
+			{"audio_download", "/audio.m4s", "fetching and slicing audio"},
 			{"transcription", "", "transcribing audio"},
 		} {
 			t.Run(provider+"/"+step.stage, func(t *testing.T) {
 				c := asrTestConfig(t, provider)
 				p := newTestPlugin(t, c)
 				entered, release := make(chan struct{}), make(chan struct{})
+				signal := sync.OnceFunc(func() { close(entered) })
 				var fixture transcriptFixture
 				client := fixture.client(t, c, func(*http.Request) (*http.Response, error) {
 					return modelResponse(`{"ads":[]}`), nil
@@ -54,7 +56,7 @@ func TestASRStatusDuringFallbackAndFailure(t *testing.T) {
 				original := client.Transport
 				client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					if r.URL.Path == step.path || step.stage == "transcription" && r.URL.Hostname() == "asr.test" {
-						close(entered)
+						signal()
 						select {
 						case <-release:
 						case <-r.Context().Done():

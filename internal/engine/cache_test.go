@@ -26,6 +26,8 @@ func TestCacheRequiresExplicitValidIntervals(t *testing.T) {
 		{name: "too long", ads: `[{"start_time":10,"end_time":86401}]`},
 		{name: "null ads", ads: `null`},
 		{name: "explicit zero", ads: `[{"start_time":0,"end_time":20}]`, want: []timeline.Segment{{Start: 0, End: 20}}},
+		{name: "summary", ads: `[{"start_time":10,"end_time":20,"ad_content":" 推广某款耳机 "}]`, want: []timeline.Segment{{Start: 10, End: 20, Summary: "推广某款耳机"}}},
+		{name: "invalid summary is ignored", ads: `[{"start_time":10,"end_time":20,"ad_content":7}]`, want: []timeline.Segment{{Start: 10, End: 20}}},
 		{name: "no advertisements", ads: `[]`, want: []timeline.Segment{}},
 		{name: "merge", ads: `[{"start_time":15,"end_time":25},{"start_time":10,"end_time":20}]`, want: []timeline.Segment{{Start: 10, End: 25}}},
 	} {

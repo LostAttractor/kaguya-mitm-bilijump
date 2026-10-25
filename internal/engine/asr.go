@@ -41,7 +41,9 @@ type transcriptionResponse struct {
 	} `json:"transcription_info"`
 }
 
-func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, task *job, duration float64) ([]subtitle, error) {
+func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, task *job, duration float64, window timeline.Segment) ([]subtitle, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
+	defer cancel()
 	p.mu.Lock()
 	task.entry.TranscriptSource = p.conf.ASRProvider
 	task.entry.TranscriptionModel = safeTitle(p.conf.ASRModel)
@@ -51,15 +53,19 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 		return nil, err
 	}
 	p.stage(task, "audio_download")
-	audio, err := p.downloadAudio(ctx, client, endpoint)
+	audio, err := p.sliceAudio(ctx, client, endpoint, window)
 	if err != nil {
 		return nil, requestFailure("audio_download", err, "")
 	}
 	defer audio.Close()
 	p.stage(task, "transcription")
-	lines, err := p.transcribe(ctx, client, audio, duration)
+	lines, err := p.transcribe(ctx, client, audio, window.End-window.Start)
 	if err != nil {
 		return nil, requestFailure("transcription", err, "")
+	}
+	for i := range lines {
+		lines[i].From += window.Start
+		lines[i].To += window.Start
 	}
 	return lines, nil
 }
@@ -83,8 +89,8 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio *m
 			}
 		}
 		part, err := writer.CreatePart(textproto.MIMEHeader{
-			"Content-Disposition": {`form-data; name="file"; filename="audio.m4a"`},
-			"Content-Type":        {"audio/mp4"},
+			"Content-Disposition": {`form-data; name="file"; filename="audio.wav"`},
+			"Content-Type":        {"audio/wav"},
 		})
 		if err != nil {
 			return nil, errors.New("transcription upload memory budget exhausted")
@@ -189,7 +195,7 @@ func (r transcriptionResponse) subtitles(duration float64) ([]subtitle, error) {
 	}
 	for _, length := range lengths {
 		if length != nil && (!timeline.ValidDuration(*length) || math.Abs(*length-duration) > 2) {
-			return nil, &failure{kind: "invalid_response", message: "transcription duration does not match the complete video"}
+			return nil, &failure{kind: "invalid_response", message: "transcription duration does not match the audio segment"}
 		}
 	}
 	var parts []transcriptionSegment

@@ -137,8 +137,7 @@ func Airborne(cid uint64, start, end uint64, content string) []byte {
 	for _, field := range [][2]uint64{{1, id}, {2, start}, {3, 5}, {4, 50}, {5, 0xffffff}, {9, 11}, {13, 1310724}, {25, 1}, {26, cid}, {27, 1}} {
 		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
 	}
-	// All airborne actions remain clickable. Content alone selects automatic
-	// seeking in Chronos, so manual notices must not use AutomaticCueText.
+	// 所有 airborne 动作都可点击；Chronos 按内容选择自动跳转，手动提示不能使用自动标记。
 	elem = AppendString(elem, 7, content)
 	elem = AppendString(elem, 10, "airborne:"+strconv.FormatUint(end, 10))
 	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))

@@ -21,6 +21,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/session"
+	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/config_parser"
 	"github.com/daeuniverse/dae/pkg/membuffer"
@@ -98,6 +99,119 @@ func jsonResponse(value any) *http.Response {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}
 }
 
+// A single recognition block, so default fixtures complete automatically.
+// Tests about longer videos set their duration explicitly.
+const fixtureDuration = 300
+
+// Subtitles 聚合 ASR 片段供旧场景断言; Parts 保留实际覆盖与取得顺序。
+type modelInput struct {
+	Title     string                      `json:"title"`
+	Duration  float64                     `json:"duration"`
+	Source    string                      `json:"transcript_source"`
+	Subtitles []subtitle                  `json:"subtitles"`
+	Parts     []transcriptPart            `json:"-"`
+	Target    timeline.Segment            `json:"-"`
+	Options   map[string]timeline.Segment `json:"-"`
+	Prefix    string                      `json:"-"`
+}
+
+// 校验来源对应的消息结构, 不允许将目标混入稳定的视频/片段消息。
+func decodeModelInput(raw []byte) (input modelInput, ok bool) {
+	var request struct {
+		Messages  []struct{ Role, Content string }
+		Stream    *bool
+		MaxTokens int `json:"max_completion_tokens"`
+	}
+	if json.Unmarshal(raw, &request) != nil || len(request.Messages) < 3 || request.Stream == nil || *request.Stream || request.MaxTokens != 8192 {
+		return input, false
+	}
+	last := len(request.Messages) - 1
+	for i, message := range request.Messages {
+		role := "user"
+		if i == 0 || i == last {
+			role = "system"
+		}
+		if message.Role != role {
+			return input, false
+		}
+	}
+	var target struct {
+		Target  timeline.Segment            `json:"target"`
+		Options map[string]timeline.Segment `json:"context_options"`
+	}
+	var fields map[string]json.RawMessage
+	if request.Messages[0].Content != recognitionPrompt || json.Unmarshal([]byte(request.Messages[1].Content), &input) != nil || json.Unmarshal([]byte(request.Messages[last].Content), &target) != nil || target.Options == nil {
+		return input, false
+	}
+	if json.Unmarshal([]byte(request.Messages[last].Content), &fields) != nil || len(fields) != 2 || fields["target"] == nil || fields["context_options"] == nil {
+		return input, false
+	}
+	clear(fields)
+	if json.Unmarshal([]byte(request.Messages[1].Content), &fields) != nil || fields["title"] == nil || fields["duration"] == nil || fields["transcript_source"] == nil {
+		return input, false
+	}
+	if input.Source == "bilibili" {
+		if len(request.Messages) != 3 || len(fields) != 4 || fields["subtitles"] == nil || len(target.Options) != 0 || target.Target != (timeline.Segment{End: input.Duration}) {
+			return input, false
+		}
+	} else {
+		if input.Source != "openai" && input.Source != "cloudflare" || len(fields) != 3 || last < 3 {
+			return input, false
+		}
+		for _, message := range request.Messages[2:last] {
+			var part transcriptPart
+			clear(fields)
+			if json.Unmarshal([]byte(message.Content), &part) != nil || json.Unmarshal([]byte(message.Content), &fields) != nil || len(fields) != 2 || fields["coverage"] == nil || fields["subtitles"] == nil || part.Window.Start < 0 || part.Window.End <= part.Window.Start || part.Window.End > input.Duration {
+				return input, false
+			}
+			input.Parts = append(input.Parts, part)
+			input.Subtitles = append(input.Subtitles, part.Subtitles...)
+		}
+		for direction, window := range target.Options {
+			if direction != "before" && direction != "after" || window.Start < 0 || window.End <= window.Start || window.End > input.Duration {
+				return input, false
+			}
+		}
+	}
+	input.Target, input.Options = target.Target, target.Options
+	input.Prefix = request.Messages[0].Content + "\x00" + request.Messages[1].Content
+	return input, true
+}
+
+// For model handlers: the input of the request being answered.
+func requestModelInput(t *testing.T, r *http.Request) modelInput {
+	t.Helper()
+	body, err := r.GetBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	raw, _ := io.ReadAll(body)
+	input, ok := decodeModelInput(raw)
+	if !ok {
+		t.Fatalf("invalid model request: %s", raw)
+	}
+	return input
+}
+
+// Replaces the subtitle track of a client for videos longer than the default
+// fixture with ten-second regular lines through duration seconds.
+func withSubtitleTrack(client *http.Client, duration int) {
+	base := client.Transport
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		response, err := base.RoundTrip(r) // Keeps the fixture's credential checks.
+		if err != nil || r.URL.Hostname() != "aisubtitle.hdslb.com" {
+			return response, err
+		}
+		response.Body.Close()
+		var lines []subtitle
+		for at := 0; at < duration; at += 10 {
+			lines = append(lines, subtitle{float64(at), float64(min(at+10, duration)), "regular content"})
+		}
+		return jsonResponse(map[string]any{"body": lines}), nil
+	})
+}
+
 // Only the fixed Bilibili hosts and a synthetic model are reachable. This
 // fixture exercises the entire pipeline without submitting real credentials.
 func fixtureClient(t *testing.T, model func(*http.Request) (*http.Response, error), inspect func(*http.Request)) *http.Client {
@@ -113,7 +227,7 @@ func fixtureClient(t *testing.T, model func(*http.Request) (*http.Response, erro
 			}
 			switch r.URL.Path {
 			case "/x/web-interface/view":
-				return jsonResponse(map[string]any{"code": 0, "data": map[string]any{"aid": 100, "cid": 200, "title": "fixture video", "duration": 720, "pages": []any{map[string]any{"cid": 200, "duration": 720}, map[string]any{"cid": 201, "duration": 720}}}}), nil
+				return jsonResponse(map[string]any{"code": 0, "data": map[string]any{"aid": 100, "cid": 200, "title": "fixture video", "duration": fixtureDuration, "pages": []any{map[string]any{"cid": 200, "duration": fixtureDuration}, map[string]any{"cid": 201, "duration": fixtureDuration}}}}), nil
 			case "/x/player/wbi/v2":
 				return jsonResponse(map[string]any{"code": 0, "data": map[string]any{"subtitle": map[string]any{"subtitles": []any{map[string]string{"subtitle_url": "//aisubtitle.hdslb.com/fixture.json"}}}}}), nil
 			}
@@ -121,13 +235,13 @@ func fixtureClient(t *testing.T, model func(*http.Request) (*http.Response, erro
 			if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 				t.Error("credentials leaked to subtitle CDN")
 			}
-			return jsonResponse(map[string]any{"body": []subtitle{{0, 10, "regular content"}, {10, 20, "sponsor promotion"}, {20, 720, "regular content"}}}), nil
+			return jsonResponse(map[string]any{"body": []subtitle{{0, 10, "regular content"}, {10, 20, "sponsor promotion"}, {20, fixtureDuration, "regular content"}}}), nil
 		case "model.test":
 			if r.Method != "POST" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "Bearer model-secret" {
 				t.Error("unexpected model headers")
 			}
 			raw, _ := io.ReadAll(r.Body)
-			if bytes.Contains(raw, []byte("SESSDATA")) || !bytes.Contains(raw, []byte("sponsor promotion")) || !bytes.Contains(raw, []byte(`"stream":false`)) {
+			if input, ok := decodeModelInput(raw); bytes.Contains(raw, []byte("SESSDATA")) || !ok || len(input.Subtitles) == 0 || input.Target.End <= input.Target.Start {
 				t.Error("unexpected model input")
 			}
 			return model(r)
@@ -396,7 +510,7 @@ func TestCookieIsolationAndPersistentResults(t *testing.T) {
 	}
 }
 
-func TestObservedPlayerWarmsMobileCacheWithoutWaiting(t *testing.T) {
+func TestObservedPlayerRetainsSubtitleWithoutQueueingModel(t *testing.T) {
 	conf := testConfig(t)
 	p := newTestPlugin(t, conf)
 	r, _ := http.NewRequest("GET", "https://api.bilibili.com/x/player/wbi/v2?aid=100&cid=200", nil)
@@ -411,12 +525,17 @@ func TestObservedPlayerWarmsMobileCacheWithoutWaiting(t *testing.T) {
 	}
 	raw, _ := io.ReadAll(out.Body)
 	out.Body.Close()
-	if !bytes.Equal(raw, original) || len(p.queue) != 1 {
-		t.Fatal("player response changed or did not queue prefetch")
+	if !bytes.Equal(raw, original) || len(p.queue) != 0 {
+		t.Fatal("player response changed or observation queued paid recognition")
 	}
-	state := p.enqueue("192.0.2.1", "SESSDATA=fixture", biliwire.Video{Aid: 100, CID: 200})
-	if len(p.queue) != 1 {
-		t.Fatal("mobile and player identifiers were not coalesced")
+	video := biliwire.Video{Aid: 100, CID: 200}
+	observed := p.entries[p.taskKey("192.0.2.1", "SESSDATA=fixture", video)]
+	if observed == nil || observed.State != stateObserved || observed.subtitleURL != "https://aisubtitle.hdslb.com/fixture.json" {
+		t.Fatalf("observation did not retain the subtitle URL: %+v", observed)
+	}
+	state := p.enqueue("192.0.2.1", "SESSDATA=fixture", video)
+	if len(p.queue) != 1 || state.State != stateQueued || state.subtitleURL != observed.subtitleURL {
+		t.Fatal("explicit recognition did not queue the observed video with its subtitle URL")
 	}
 	startWorker(t, p, fixtureClient(t, func(*http.Request) (*http.Response, error) { return modelResponse(`{"ads":[]}`), nil }, func(r *http.Request) {
 		if r.URL.Path == "/x/player/wbi/v2" {

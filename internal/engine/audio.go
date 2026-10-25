@@ -5,7 +5,6 @@ package engine
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"strings"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
 type audioTrack struct {
@@ -69,8 +67,7 @@ func allowedAudio(raw string) (string, bool) {
 	return "", false
 }
 
-// Bilibili DASH AAC is already an M4A file, so no decoder or ffmpeg process is
-// needed. Prefer the lowest bandwidth track to bound download/upload cost.
+// 优先选择最低码率 AAC，由 ffmpeg 按需解码目标窗口，减少 CDN 范围读取。
 func selectAudio(tracks []audioTrack) string {
 	best, bandwidth := "", math.MaxInt
 	for _, track := range tracks {
@@ -121,41 +118,4 @@ func (p *bilijump) audioURL(ctx context.Context, client *http.Client, task *job,
 		}
 	}
 	return "", &failure{kind: "audio_unavailable", message: "Bilibili returned no supported DASH AAC audio track"}
-}
-
-func (p *bilijump) downloadAudio(ctx context.Context, client *http.Client, endpoint string) (*membuffer.View, error) {
-	endpoint, ok := allowedAudio(endpoint)
-	if !ok {
-		return nil, &failure{kind: "audio_unavailable", message: "unsupported audio URL"}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, errors.New("invalid audio request URL")
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, transportFailure(ctx, err, "audio HTTP request failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, httpStatusError(resp.StatusCode)
-	}
-	if resp.ContentLength > int64(p.conf.ASRMaxAudioBytes) {
-		return nil, &failure{kind: "audio_too_large", message: "audio exceeds asr_max_audio_bytes"}
-	}
-	view, err := membuffer.Read(resp.Body, int64(p.conf.ASRMaxAudioBytes), p.budget)
-	if err != nil {
-		view.Close()
-		if errors.Is(err, membuffer.ErrTooLarge) {
-			return nil, &failure{kind: "audio_too_large", message: "audio exceeds asr_max_audio_bytes"}
-		}
-		return nil, transportFailure(ctx, err, "audio download failed or body memory budget exhausted")
-	}
-	if data := view.Bytes(); len(data) < 8 || string(data[4:8]) != "ftyp" {
-		view.Close()
-		return nil, &failure{kind: "invalid_response", message: "audio response is not an MP4/M4A file"}
-	}
-	return view, nil
 }

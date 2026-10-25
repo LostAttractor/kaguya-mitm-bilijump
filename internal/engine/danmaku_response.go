@@ -12,9 +12,12 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-const danmakuInterval = 15 * time.Second
+const (
+	danmakuInterval = 15 * time.Second
+	danmakuPrefix   = 2 * time.Minute
+)
 
-func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info interceptedRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) {
+func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info interceptedRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) (delivered timeline.Window) {
 	if r.Context().Err() != nil {
 		return
 	}
@@ -59,7 +62,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info
 		if pending {
 			// iOS chooses all later intervals from the first partition table.
 			// Add only a short prefix; explicit PS/PE requests remain complete.
-			message = message.SubdividePrefix(uint64(danmakuInterval.Milliseconds()), uint64(p.conf.TaskTimeout.Milliseconds()), rules)
+			message = message.SubdividePrefix(uint64(danmakuInterval.Milliseconds()), uint64(danmakuPrefix.Milliseconds()), rules)
 		}
 	}
 	progress.releaseMu.Lock()
@@ -76,7 +79,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info
 	var ads []timeline.Segment
 	delivery := active.result
 	if policy.content != "" && r.Context().Err() == nil {
-		ads = progress.pendingAds(active.ads, message.Window())
+		ads = progress.pendingAds(active.advertisements(), message.Window())
 	}
 	p.mu.Unlock()
 	if delivery != nil && !delivery.Valid() {
@@ -98,7 +101,11 @@ func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info
 			p.mu.Unlock()
 		}
 		p.recordDanmaku(progress, request.Index, result)
+		if !result.Closed {
+			delivered = result.Window
+		}
 	}
+	return
 }
 
 func waitDanmaku(ctx context.Context, deadline time.Time, ready <-chan struct{}) {

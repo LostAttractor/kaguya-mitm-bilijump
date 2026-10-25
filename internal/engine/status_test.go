@@ -33,7 +33,10 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		case <-r.Context().Done():
 			return nil, r.Context().Err()
 		}
-		return modelResponse(`{"ads":[{"start_time":10.125,"end_time":20},{"start_time":390,"end_time":400.5}]}`), nil
+		return jsonResponse(map[string]any{
+			"usage":   map[string]any{"total_tokens": 123, "prompt_tokens_details": map[string]int{"cached_tokens": 0}},
+			"choices": []any{map[string]any{"message": map[string]string{"content": `{"ads":[{"start_time":10.125,"end_time":20,"ad_content":"推广降噪耳机"},{"start_time":290,"end_time":295.5}]}`}}},
+		}), nil
 	}, nil))
 	state := p.enqueue("192.0.2.1", "SESSDATA=secret-session", biliwire.Video{Aid: 100, CID: 200})
 	await(t, entered)
@@ -56,6 +59,9 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	if err := command.Execute(); err != nil || !strings.Contains(output.String(), bvidForAid(100)) || !strings.Contains(output.String(), "model") {
 		t.Fatalf("status command: %v\n%s", err, output.String())
 	}
+	if strings.Contains(output.String(), "Model tokens:") || bytes.Contains(detail, []byte(`"usage"`)) {
+		t.Fatalf("unfinished call fabricated token usage: %s", output.String())
+	}
 	if !strings.Contains(output.String(), "ASR: disabled") || !strings.Contains(output.String(), "Subtitles: bilibili") {
 		t.Fatalf("native subtitle status is missing from the CLI: %s", output.String())
 	}
@@ -68,10 +74,10 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		t.Fatal("successful result did not inject a cue")
 	}
 	snapshot = p.Report().(report)
-	if snapshot.Running != 0 || snapshot.Cached != 1 || snapshot.Totals.Succeeded != 1 || snapshot.Totals.Injected != 1 || snapshot.Totals.Failed != 0 {
+	if snapshot.Running != 0 || snapshot.Cached != 1 || snapshot.Totals.Succeeded != 1 || snapshot.Totals.Injected != 2 || snapshot.Totals.Failed != 0 {
 		t.Fatalf("wrong completed counts: %+v", snapshot)
 	}
-	wantSegments := []timeline.Segment{{Start: 10.125, End: 20}, {Start: 390, End: 400.5}}
+	wantSegments := []timeline.Segment{{Start: 10.125, End: 20, Summary: "推广降噪耳机"}, {Start: 290, End: 295.5}}
 	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Ads != 2 || !reflect.DeepEqual(snapshot.Tasks[0].Segments, wantSegments) {
 		t.Fatalf("completed report lost ad intervals: %+v", snapshot)
 	}
@@ -81,7 +87,17 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	detail, _ = json.Marshal(snapshot)
 	var decoded report
 	if err := json.Unmarshal(detail, &decoded); err != nil || !reflect.DeepEqual(decoded.Tasks[0].Segments, wantSegments) {
-		t.Fatalf("JSON lost original fractional seconds: %s (%v)", detail, err)
+		t.Fatalf("JSON lost original fractional seconds or summaries: %s (%v)", detail, err)
+	}
+	wantUsage := &modelUsage{TotalTokens: new(int64(123)), CachedTokens: new(int64(0))}
+	if !reflect.DeepEqual(decoded.Tasks[0].Usage, wantUsage) || !bytes.Contains(detail, []byte(`"cached_tokens":0`)) || bytes.Contains(detail, []byte(`"input_tokens"`)) {
+		t.Fatalf("JSON confused missing usage with zero: %s", detail)
+	}
+	text := renderReport(decoded)
+	for _, want := range []string{"Model tokens: cached=0; total=123", "Ad 00:10.125–00:20: 推广降噪耳机"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in status:\n%s", want, text)
+		}
 	}
 	snapshot.Tasks[0].Segments[0].Start = 99
 	if got := p.Report().(report).Tasks[0].Segments; !reflect.DeepEqual(got, wantSegments) {
@@ -93,7 +109,7 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		if entry.Data["plugin_instance"] != "personal" || strings.HasPrefix(entry.Message, "Bilijump:") {
 			t.Fatalf("instance context must identify the plugin without a message prefix: %+v", entry)
 		}
-		if entry.Message == "recognition completed" && (entry.Data["ads"] != 2 || entry.Data["ranges"] != "00:10.125–00:20,06:30–06:40.5") {
+		if entry.Message == "recognition completed" && (entry.Data["ads"] != 2 || entry.Data["ranges"] != "00:10.125–00:20,04:50–04:55.5") {
 			t.Fatalf("success log lost original ad times: %+v", entry.Data)
 		}
 		if entry.Message == "recognition completed" {

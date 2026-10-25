@@ -386,7 +386,7 @@ func TestLocalResultHitsRefreshSharedRecency(t *testing.T) {
 	}, nil)
 	for _, cid := range []uint64{200, 201} {
 		v := biliwire.Video{Aid: 100, CID: cid}
-		p.recordMetadata("client", "", v, observedMetadata{Duration: 720})
+		p.recordMetadata("client", "", v, observedMetadata{Duration: fixtureDuration})
 		p.enqueue("client", "", v)
 		p.runTask(t.Context(), client, <-p.queue)
 	}
@@ -400,7 +400,7 @@ func TestLocalResultHitsRefreshSharedRecency(t *testing.T) {
 	}
 	p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
 	v := biliwire.Video{Aid: 100, CID: 202}
-	p.recordMetadata("client", "", v, observedMetadata{Duration: 720})
+	p.recordMetadata("client", "", v, observedMetadata{Duration: fixtureDuration})
 	p.enqueue("client", "", v)
 	p.runTask(t.Context(), client, <-p.queue)
 	if _, ok := core.entries[a]; !ok {

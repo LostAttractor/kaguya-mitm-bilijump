@@ -128,8 +128,11 @@ func TestFailuresBackOffWithoutBecomingNoAdResults(t *testing.T) {
 			}
 			p.mu.Lock()
 			first.expires = time.Now().Add(-time.Second)
+			for i := range first.blocks {
+				first.blocks[i].expires = first.expires
+			}
 			p.mu.Unlock()
-			second := p.enqueue("client", "", v)
+			second := p.enqueueKey(p.taskKey("client", "", v), "", v, 0)
 			if second == first {
 				t.Fatal("expired failure did not allow retry")
 			}

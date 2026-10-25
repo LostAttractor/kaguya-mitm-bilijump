@@ -66,7 +66,7 @@ func TestSubtitleSelectionAcrossJSONAndMobile(t *testing.T) {
 func TestObservedPlayerValidatesIdentityAndAPIEnvelope(t *testing.T) {
 	for _, tc := range []struct {
 		name, response string
-		queued         bool
+		observed       bool
 	}{
 		{"valid", `{"code":0,"data":{"aid":100,"cid":200,"subtitle":{"subtitles":[{"subtitle_url":"https://bad.example/a"},{"subtitle_url":"//aisubtitle.hdslb.com/good"}]}}}`, true},
 		{"wrong AID", `{"code":0,"data":{"aid":101,"cid":200,"subtitle":{"subtitles":[{"subtitle_url":"//aisubtitle.hdslb.com/good"}]}}}`, false},
@@ -82,8 +82,13 @@ func TestObservedPlayerValidatesIdentityAndAPIEnvelope(t *testing.T) {
 				raw := zipped([]byte(tc.response))
 				response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {"gzip"}}, Body: io.NopCloser(bytes.NewReader(raw))}
 				p.observePlayer("client", "", r, response)
-				if (len(p.queue) == 1) != tc.queued {
-					t.Fatalf("queue=%d, want queued=%v", len(p.queue), tc.queued)
+				if len(p.queue) != 0 || (len(p.entries) == 1) != tc.observed {
+					t.Fatalf("queue=%d entries=%d, want observed=%v without recognition", len(p.queue), len(p.entries), tc.observed)
+				}
+				for _, state := range p.entries {
+					if state.State != stateObserved || state.subtitleURL != "https://aisubtitle.hdslb.com/good" {
+						t.Fatalf("observation did not retain the valid track: %+v", state)
+					}
 				}
 				got, _ := io.ReadAll(response.Body)
 				response.Body.Close()
@@ -112,12 +117,16 @@ func TestMobileSubtitleSkipsMalformedFirstTrack(t *testing.T) {
 	})
 	got, _ := io.ReadAll(response.Body)
 	response.Body.Close()
-	if !bytes.Equal(got, raw) || len(p.queue) != 1 {
-		t.Fatal("mobile repeated subtitle selection lost a valid track or changed the response")
+	if !bytes.Equal(got, raw) || len(p.queue) != 0 {
+		t.Fatal("mobile repeated subtitle selection changed the response or queued recognition")
+	}
+	observed := p.entries[p.taskKey("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})]
+	if observed == nil || observed.State != stateObserved || observed.subtitleURL != "https://aisubtitle.hdslb.com/good" {
+		t.Fatalf("selected ambiguous track or lost the valid one: %+v", observed)
 	}
 	state := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
-	if state.subtitleURL != "https://aisubtitle.hdslb.com/good" {
-		t.Fatalf("selected ambiguous track: %s", state.subtitleURL)
+	if len(p.queue) != 1 || state.subtitleURL != "https://aisubtitle.hdslb.com/good" {
+		t.Fatalf("explicit recognition lost the observed track: %s", state.subtitleURL)
 	}
 }
 

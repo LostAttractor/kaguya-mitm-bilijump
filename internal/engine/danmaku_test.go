@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,21 +114,39 @@ func TestDanmakuAdviceSkipsUndeliverableBoundaryCue(t *testing.T) {
 	}
 }
 
+// 300-420 秒的广告跨过第一个六分钟块的边缘。模型总能看到完整字幕,
+// 所以任何与它相交的目标都直接返回完整广告, 开始早于目标也合法。
+const crossingAdDuration = 420
+
+func crossingAdAnswer(target timeline.Segment) string {
+	if target.End > 300 && target.Start < crossingAdDuration {
+		return `{"ads":[{"start_time":300,"end_time":420}]}`
+	}
+	return `{"ads":[]}`
+}
+
 func TestLateRecognitionBestEffort(t *testing.T) {
-	for _, preloaded := range [][]uint64{{1}, {1, 2}, {2}} {
+	// 第一次模型调用保持挂起, 其间弹幕分段先后返回, 广告只能晚到。
+	for _, preloaded := range [][]uint64{{1}, {1, 2}} {
 		p := newTestPlugin(t, testConfig(t))
 		logger, hook := test.NewNullLogger()
 		p.log = log.NewEntry(logger)
+		p.recordMetadata("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Duration: crossingAdDuration})
 		entered, release := make(chan struct{}), make(chan struct{})
-		startWorker(t, p, fixtureClient(t, func(r *http.Request) (*http.Response, error) {
-			close(entered)
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return nil, r.Context().Err()
+		var calls atomic.Int32
+		client := fixtureClient(t, func(r *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				close(entered)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
 			}
-			return modelResponse(`{"ads":[{"start_time":300,"end_time":420}]}`), nil
-		}, nil))
+			return modelResponse(crossingAdAnswer(requestModelInput(t, r).Target)), nil
+		}, nil)
+		withSubtitleTrack(client, crossingAdDuration)
+		startWorker(t, p, client)
 		for _, index := range preloaded {
 			if cues := readCues(t, callMobile(t, p, dmRequest(context.Background(), 200, index), nil)); len(cues) != 0 {
 				t.Fatal("early cue")
@@ -142,10 +161,7 @@ func TestLateRecognitionBestEffort(t *testing.T) {
 		if len(preloaded) == 2 {
 			wantState = "late_unrecoverable"
 		}
-		if preloaded[0] == 2 {
-			wantState, wantWarning = "awaiting_segment", false
-		}
-		if dm == nil || dm.Ads[0].State != wantState {
+		if dm == nil || len(dm.Ads) == 0 || dm.Ads[0].State != wantState {
 			t.Fatalf("preloaded %v: %+v", preloaded, dm)
 		}
 		warnings := 0
@@ -444,15 +460,21 @@ func (body *beforeReadBody) Read(buffer []byte) (int, error) {
 func TestRecognitionFinishingDuringDanmakuBodyRead(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	entered, release := make(chan struct{}), make(chan struct{})
-	startWorker(t, p, fixtureClient(t, func(r *http.Request) (*http.Response, error) {
-		close(entered)
-		select {
-		case <-release:
-		case <-r.Context().Done():
-			return nil, r.Context().Err()
+	p.recordMetadata("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Duration: crossingAdDuration})
+	var calls atomic.Int32
+	client := fixtureClient(t, func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
 		}
-		return modelResponse(`{"ads":[{"start_time":300,"end_time":420}]}`), nil
-	}, nil))
+		return modelResponse(crossingAdAnswer(requestModelInput(t, r).Target)), nil
+	}, nil)
+	withSubtitleTrack(client, crossingAdDuration)
+	startWorker(t, p, client)
 	state := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 	await(t, entered)
 	response := callMobile(t, p, dmRequest(context.Background(), 200, 1), func(e *plugin.Exchange) (*http.Response, error) {

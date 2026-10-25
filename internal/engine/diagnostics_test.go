@@ -138,9 +138,12 @@ func TestHTTPRejectionAndActualRetry(t *testing.T) {
 			}
 			p.mu.Lock()
 			state.expires = time.Now().Add(-time.Second)
+			for i := range state.blocks {
+				state.blocks[i].expires = state.expires
+			}
 			p.api.CooldownUntil = time.Now().Add(-time.Second)
 			p.mu.Unlock()
-			retried := p.enqueue("client", "", v)
+			retried := p.enqueueKey(p.taskKey("client", "", v), "", v, 0)
 			await(t, retried.done)
 			if got := p.Report().(report); got.Totals.Retries != 1 || got.Totals.Failed != 2 || retried.Attempt != 2 {
 				t.Fatalf("missing actual retry: %+v", got)

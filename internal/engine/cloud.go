@@ -182,7 +182,7 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 		result.Msg = "识别到广告"
 	}
 	for _, ad := range ads {
-		result.Ads = append(result.Ads, cloudAd{Start: ad.Start, End: ad.End})
+		result.Ads = append(result.Ads, cloudAd{Start: ad.Start, End: ad.End, AdContent: ad.Summary})
 	}
 	data, _ := json.Marshal(result) // All intervals were already validated.
 	writeStarted := time.Now()
@@ -203,9 +203,13 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 		return
 	}
 	p.mu.Unlock()
+	var tokens *int64
+	if snapshot.Usage != nil {
+		tokens = snapshot.Usage.TotalTokens
+	}
 	_, err := p.queryCloud(ctx, client, cloudUpsertSQL, []any{
 		strconv.FormatUint(snapshot.AID, 10), snapshot.BVID, strconv.FormatUint(snapshot.CID, 10),
-		string(data), "", snapshot.Title, recognitionType, snapshot.Model, task.tokens,
+		string(data), "", snapshot.Title, recognitionType, snapshot.Model, tokens,
 	})
 	p.mu.Lock()
 	p.cloud.Pending--

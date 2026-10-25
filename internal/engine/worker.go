@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,11 +15,43 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
-	return p.enqueueKey(p.taskKey(source, cookie, v), cookie, v)
+// Metadata can retain a fresh subtitle URL without starting paid recognition.
+func (p *bilijump) observeVideo(source, cookie string, v biliwire.Video) {
+	key := p.taskKey(source, cookie, v)
+	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		return
+	}
+	state := p.entries[key]
+	if state == nil {
+		victim, available := p.cacheVictimLocked(key)
+		if !available {
+			p.mu.Unlock()
+			return
+		}
+		now := time.Now()
+		state = &entry{State: stateObserved, AID: v.Aid, BVID: v.BVID, CID: v.CID, position: noRecognitionPosition, used: now, expires: now.Add(p.conf.CacheTTL), done: make(chan struct{})}
+		close(state.done)
+		delete(p.entries, victim)
+		p.entries[key] = state
+	}
+	p.applyMetadataLocked(key, state)
+	recover := state.needsSubtitle() && v.SubtitleURL != "" && v.SubtitleURL != state.subtitleURL
+	if !recover && v.SubtitleURL != "" {
+		state.subtitleURL = v.SubtitleURL
+	}
+	p.mu.Unlock()
+	if recover {
+		p.enqueue(source, cookie, v)
+	}
 }
 
-func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video) *entry {
+func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
+	return p.enqueueKey(p.taskKey(source, cookie, v), cookie, v, noRecognitionPosition)
+}
+
+func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uint64) *entry {
 	p.mu.Lock()
 	stopped := p.stopped
 	p.mu.Unlock()
@@ -46,6 +79,24 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video) *entry {
 		v.BVID = bvidForAid(v.Aid)
 	}
 	previous := p.entries[key]
+	var demand timeline.Window
+	var blocks []recognitionResult
+	if previous != nil {
+		demand, blocks = previous.demand, slices.Clone(previous.blocks)
+		if v.SubtitleURL == "" {
+			v.SubtitleURL = previous.subtitleURL
+		}
+	}
+	refresh := position != noRecognitionPosition
+	if refresh {
+		wanted := recognitionWindow(position, 0)
+		if !demand.Valid() || demand.Start != wanted.Start {
+			demand = wanted
+		}
+	} else if !demand.Valid() {
+		demand = recognitionWindow(0, 0)
+	}
+	position = demand.Start
 	if previous == nil || previous.finished() && (previous.State != stateSuccess && previous.State != stateSkipped || previous.playbackPolicy().mode == skipInvalidResult || !now.Before(previous.expires)) {
 		if state := p.cachedEntryLocked(key, now); state != nil {
 			victim, available := p.cacheVictimLocked(key)
@@ -64,6 +115,12 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video) *entry {
 		}
 	}
 	if state := p.entries[key]; state != nil {
+		state.demand = demand
+		if !state.finished() && !state.RecognitionWindow.Valid() {
+			if next, needed := state.nextRecognition(now, refresh); needed {
+				state.position = next
+			}
+		}
 		progress = state.danmaku
 		previousDuration := state.Duration
 		p.applyMetadataLocked(key, state)
@@ -87,7 +144,19 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video) *entry {
 			default:
 			}
 		}
-		if !state.finished() || now.Before(state.expires) && (state.result == nil || state.result.Valid()) && !(state.needsSubtitle() && newSubtitle) && !newMetadata && !longerVideo {
+		next, needed := state.nextRecognition(now, refresh)
+		if needed {
+			position = next
+		}
+		if !needed && !(newMetadata && shortVideo(state.Duration)) {
+			if newSubtitle {
+				state.subtitleURL = v.SubtitleURL
+			}
+			state.used = now
+			return state
+		}
+		newWindow := needed && (state.State == statePartial || state.State == stateObserved || state.State == stateFailed && (state.RecognitionWindow.Valid() || state.Reason == "recognition_position"))
+		if !state.finished() || now.Before(state.expires) && (state.result == nil || state.result.Valid()) && !(state.needsSubtitle() && newSubtitle) && !newMetadata && !longerVideo && !newWindow {
 			state.used = now
 			if state.result != nil {
 				p.results.touch(state.result, now)
@@ -105,7 +174,7 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video) *entry {
 	if !available {
 		return nil
 	}
-	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}
+	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, position: position, demand: demand, blocks: blocks, State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}
 	if p.conf.CloudCache {
 		state.cacheReady = make(chan struct{})
 	}
@@ -225,8 +294,6 @@ func maintainState(ctx context.Context, settled <-chan struct{}, load func(), fl
 }
 
 func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
-	budget, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
-	defer cancel()
 	if task.durationOnly {
 		p.mu.Lock()
 		current := p.entries[task.key] == task.entry && time.Now().Before(task.entry.expires) && (task.entry.result == nil || task.entry.result.Valid())
@@ -234,7 +301,7 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 		if !current {
 			return
 		}
-		p.resolveResultDuration(budget, client, &task, task.entry.ads)
+		p.resolveResultDuration(ctx, client, &task, task.entry.ads)
 		p.mu.Lock()
 		if p.entries[task.key] == task.entry && time.Now().Before(task.entry.expires) {
 			p.updateResultLocked(task.entry)
@@ -252,17 +319,11 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	p.logTask(log.InfoLevel, "recognition started", snapshot, log.Fields{"has_cookie": session.HasSession(task.cookie), "task_timeout": p.conf.TaskTimeout.String()})
-	ads, err := p.recognizeWithCache(budget, client, &task)
+	ads, err := p.recognizeWithCache(ctx, client, &task)
 	p.mu.Lock()
-	if subtitleFailure(err, task.entry.Stage) && budget.Err() == nil && task.entry.subtitleURL != "" && task.video.SubtitleURL != task.entry.subtitleURL {
-		task.video.SubtitleURL = task.entry.subtitleURL
-		p.mu.Unlock()
-		ads, err = p.recognize(budget, client, &task)
-		p.mu.Lock()
-	}
 	snapshot = p.finishTaskLocked(task.entry, ads, err, ctx.Err() != nil)
 	p.rememberResultLocked(task.key, task.entry)
-	recoverDuration := task.entry.canRecoverDuration() && budget.Err() == nil && ctx.Err() == nil
+	recoverDuration := task.entry.canRecoverDuration() && ctx.Err() == nil
 	p.mu.Unlock()
 	p.logTaskCompletion(snapshot, ads)
 	p.mu.Lock()
@@ -271,16 +332,10 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	p.logDanmakuWarnings(snapshot, warnings)
 	// Publish completion after its diagnostic, so status/tests can observe both.
 	close(task.entry.done)
-	if recoverDuration {
-		p.enqueueKey(task.key, task.cookie, task.video)
+	if ctx.Err() == nil && (recoverDuration || snapshot.State == statePartial || snapshot.State == stateFailed && snapshot.RecognitionWindow.Valid()) {
+		p.enqueueKey(task.key, task.cookie, task.video, noRecognitionPosition)
 	}
 	if snapshot.CloudWrite == "pending" {
 		p.storeCloud(ctx, client, &task, ads)
 	}
-}
-
-// A fresh signed subtitle URL may recover discovery or download failures,
-// but must never restart a model call that has already run.
-func subtitleFailure(err error, stage string) bool {
-	return err != nil && (stage == "subtitle_metadata" || stage == "subtitle_download")
 }

@@ -15,10 +15,11 @@ import (
 )
 
 func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source, cookie string, info interceptedRequest, started time.Time) (*http.Response, error) {
-	if p.enqueue(source, cookie, info.video) == nil {
+	key := p.taskKey(source, cookie, info.video)
+	position := recognitionPosition(info.danmaku)
+	if e.Request.Context().Err() != nil || position == noRecognitionPosition || p.enqueueKey(key, cookie, info.video, position) == nil {
 		return next(e)
 	}
-	key := p.taskKey(source, cookie, info.video)
 	progress := p.beginDanmaku(key)
 	if progress == nil {
 		return next(e)
@@ -37,7 +38,9 @@ func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source,
 	}
 	// Cached bytes contain only upstream comments. Both sources select cues
 	// from the latest recognition result and share the same delivery record.
-	p.processDanmaku(r, response, info, started, progress, cacheKey)
+	if delivered := p.processDanmaku(r, response, info, started, progress, cacheKey); delivered.Valid() {
+		p.advanceRecognition(key, cookie, info.video, delivered)
+	}
 	return response, nil
 }
 

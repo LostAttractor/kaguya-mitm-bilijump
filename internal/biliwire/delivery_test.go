@@ -20,11 +20,11 @@ func TestManualCuesRetainClickActionWithoutAutomaticMarker(t *testing.T) {
 			budget := membuffer.NewBudget(1 << 20)
 			original := append(AppendString(nil, 99, "unknown preserved"), windowElement(1000, "ordinary comment")...)
 			response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}
-			ads := []timeline.Segment{{Start: 10, End: 200}}
+			ads := []timeline.Segment{{Start: 10, End: 200, Summary: "推广降噪耳机"}}
 			message := ParseDanmaku(original, timeline.SegmentWindow(1))
 			result := message.Inject(response, 200, ads, content, budget)
 			payload, view, ok := ReadResponse(response, budget)
-			if !ok || !bytes.HasPrefix(payload, original) || bytes.Contains(payload, []byte(AutomaticCueText)) || result.Added != 1 {
+			if !ok || !bytes.Equal(payload, append(bytes.Clone(original), Airborne(200, 12000, 200000, content)...)) || bytes.Contains(payload, []byte(AutomaticCueText)) || result.Added != 1 {
 				t.Fatalf("manual injection lost original data or enabled automatic seeking: %+v", result)
 			}
 			var gotText, action string
@@ -37,7 +37,7 @@ func TestManualCuesRetainClickActionWithoutAutomaticMarker(t *testing.T) {
 					action = string(value)
 					value, _ = Bytes(elem, 7)
 					gotText = string(value)
-					for field, want := range map[protowire.Number]uint64{2: 12000, 3: 5, 13: 1310724, 25: 1, 26: 200, 27: 1} {
+					for field, want := range map[protowire.Number]uint64{2: 12000, 3: 5, 4: 50, 13: 1310724, 25: 1, 26: 200, 27: 1} {
 						if got, ok := Number(elem, field); !ok || got != want {
 							t.Errorf("clickable cue field %d=%d want=%d", field, got, want)
 						}

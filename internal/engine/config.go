@@ -164,7 +164,7 @@ func (c config) asrNamespace() string {
 	if c.ASRProvider == "" {
 		return ""
 	}
-	return strings.Join([]string{"asr-v1", c.ASRProvider, c.ASRAPIURL, c.ASRAPIKey, c.ASRModel, strconv.Itoa(c.ASRMaxAudioBytes), ""}, "\x00")
+	return strings.Join([]string{"asr-segment-wav", c.ASRProvider, c.ASRAPIURL, c.ASRAPIKey, c.ASRModel, strconv.Itoa(c.ASRMaxAudioBytes), ""}, "\x00")
 }
 
 // Public shared-cache client configuration distributed with the browser extension:

@@ -89,7 +89,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			if err == nil {
 				p.observePlayback(source, cookie, info.video, info.path, response)
 			}
-			p.enqueue(source, cookie, info.video)
+			p.observeVideo(source, cookie, info.video)
 			return response, err
 		}
 		if err != nil {
@@ -109,7 +109,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			defer snapshot.Close()
 			if ok {
 				if info.video.SubtitleURL = mobileSubtitleURL(payload); info.video.SubtitleURL != "" {
-					p.enqueue(source, cookie, info.video)
+					p.observeVideo(source, cookie, info.video)
 				}
 			}
 		}
