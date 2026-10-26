@@ -17,6 +17,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
 func TestSubtitleSelectionAcrossJSONAndMobile(t *testing.T) {
@@ -81,7 +82,9 @@ func TestObservedPlayerValidatesIdentityAndAPIEnvelope(t *testing.T) {
 				r, _ := http.NewRequest("GET", "https://api.bilibili.com/x/player/wbi/v2?"+query, nil)
 				raw := zipped([]byte(tc.response))
 				response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {"gzip"}}, Body: io.NopCloser(bytes.NewReader(raw))}
-				p.observePlayer("client", "", r, response)
+				controlled := plugin.NewResponse(response, p.budget)
+				p.observePlayer("client", "", r, controlled)
+				response = takeResponse(t, controlled)
 				if len(p.queue) != 0 || (len(p.entries) == 1) != tc.observed {
 					t.Fatalf("queue=%d entries=%d, want observed=%v without recognition", len(p.queue), len(p.entries), tc.observed)
 				}
@@ -100,6 +103,46 @@ func TestObservedPlayerValidatesIdentityAndAPIEnvelope(t *testing.T) {
 	}
 }
 
+func TestObservedPlayerHTTPBudgetReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name, encoding string
+		budget         int64
+		observed       bool
+		denied         bool
+	}{
+		{"identity", "", 1 << 20, true, false},
+		{"gzip", "gzip", 4 << 20, true, false},
+		{"gzip workspace denied", "gzip", 1 << 20, false, true},
+		{"unsupported", "br", 4 << 20, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestPlugin(t, testConfig(t))
+			p.budget = membuffer.NewBudget(tc.budget)
+			raw := []byte(`{"code":0,"data":{"aid":100,"cid":200,"subtitle":{"subtitles":[{"subtitle_url":"//aisubtitle.hdslb.com/good"}]}}}`)
+			if tc.encoding == "gzip" {
+				raw = zipped(raw)
+			}
+			r, _ := http.NewRequestWithContext(t.Context(), "GET", "https://api.bilibili.com/x/player/wbi/v2?aid=100&cid=200", nil)
+			response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {tc.encoding}, "Etag": {"original"}}, Body: io.NopCloser(bytes.NewReader(raw))}, p.budget)
+			defer response.Close()
+			response.SetDelivery(plugin.DeliveryStreaming)
+			p.observePlayer("client", "", r, response)
+			wire, delivery, err := response.TakeHTTP()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(wire.Body)
+			wire.Body.Close()
+			if err != nil || !bytes.Equal(got, raw) || wire.Header.Get("Content-Encoding") != tc.encoding || wire.Header.Get("Etag") != "original" || delivery != plugin.DeliveryStreaming {
+				t.Fatalf("HTTP observation changed representation: %v", err)
+			}
+			if (len(p.entries) == 1) != tc.observed || len(p.queue) != 0 || p.budget.Status().Used != 0 || tc.denied && p.budget.Status().Denied == 0 {
+				t.Fatalf("HTTP observation ownership/admission: entries=%d budget=%+v", len(p.entries), p.budget.Status())
+			}
+		})
+	}
+}
+
 func TestMobileSubtitleSkipsMalformedFirstTrack(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	r := dmRequest(context.Background(), 200, 1)
@@ -110,9 +153,9 @@ func TestMobileSubtitleSkipsMalformedFirstTrack(t *testing.T) {
 	good := biliwire.AppendString(nil, 5, "//aisubtitle.hdslb.com/good")
 	payload := nestedMessage(3, append(nestedMessage(3, bad), nestedMessage(3, good)...))
 	raw := frame(zipped(payload), true)
-	response := callMobile(t, p, r, func(e *plugin.Exchange) (*http.Response, error) {
-		io.Copy(io.Discard, e.Request.Body)
-		e.Request.Body.Close()
+	response := callMobile(t, p, r, func(r *http.Request) (*http.Response, error) {
+		io.Copy(io.Discard, r.Body)
+		r.Body.Close()
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}, "Grpc-Encoding": {"gzip"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})
 	got, _ := io.ReadAll(response.Body)
@@ -198,9 +241,11 @@ func TestDanmakuClosedResponseIsPreserved(t *testing.T) {
 		payload := append(state, nestedMessage(99, []byte("unknown field"))...)
 		raw := frame(zipped(payload), true)
 		response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}, "Grpc-Encoding": {"gzip"}, "Etag": {"original"}}, Body: io.NopCloser(bytes.NewReader(raw))}
-		if count := injectResponse(response, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); count != 0 {
+		controlled := plugin.NewResponse(response, testBodyMemory)
+		if count := injectResponse(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); count != 0 {
 			t.Fatal("injected into a closed or ambiguous danmaku response")
 		}
+		response = takeResponse(t, controlled)
 		got, _ := io.ReadAll(response.Body)
 		response.Body.Close()
 		if !bytes.Equal(got, raw) || response.Header.Get("Etag") != "original" || response.Header.Get("Grpc-Encoding") != "gzip" {

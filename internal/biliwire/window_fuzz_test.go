@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -33,14 +34,19 @@ func FuzzDanmakuWindow(f *testing.F) {
 			return
 		}
 		budget := membuffer.NewBudget(512 << 10)
-		response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(payload, false)))}
+		rawResponse := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(payload, false)))}
+		response := plugin.NewResponse(rawResponse, budget)
 		result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 65}}, AutomaticCueText, budget)
-		raw, err := io.ReadAll(response.Body)
-		response.Body.Close()
+		wire, _, err := response.TakeHTTP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(wire.Body)
+		wire.Body.Close()
 		if err != nil || budget.Status().Used != 0 {
 			t.Fatalf("body ownership %v %+v", err, budget.Status())
 		}
-		out, err := DecodeGRPC(raw, response.Header)
+		out, err := decodeFixture(t, raw, response.Head.Header)
 		if err != nil || result.Window != (timeline.Window{End: min(firstEnd, 15000)}) {
 			t.Fatalf("invalid shortened response %+v %v", result, err)
 		}

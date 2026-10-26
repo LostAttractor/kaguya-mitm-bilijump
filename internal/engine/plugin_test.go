@@ -32,6 +32,26 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 var testBodyMemory = membuffer.NewBudget(256 << 20)
 
+func decodeFixture(t testing.TB, raw []byte, h http.Header) ([]byte, error) {
+	t.Helper()
+	budget := membuffer.NewBudget(32 << 20)
+	defer func() {
+		if budget.Status().Used != 0 {
+			t.Errorf("fixture retained codec memory: %+v", budget.Status())
+		}
+	}()
+	view, err := membuffer.Copy(raw, budget)
+	if err != nil {
+		return nil, err
+	}
+	message, err := biliwire.ReadMessage(t.Context(), view, h)
+	if err != nil {
+		return nil, err
+	}
+	defer message.Close()
+	return bytes.Clone(message.Payload()), nil
+}
+
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Body != nil {
 		defer r.Body.Close()
@@ -103,7 +123,6 @@ func jsonResponse(value any) *http.Response {
 // Tests about longer videos set their duration explicitly.
 const fixtureDuration = 300
 
-// Subtitles 聚合 ASR 片段供旧场景断言; Parts 保留实际覆盖与取得顺序。
 type modelInput struct {
 	Title     string                      `json:"title"`
 	Duration  float64                     `json:"duration"`
@@ -115,7 +134,6 @@ type modelInput struct {
 	Prefix    string                      `json:"-"`
 }
 
-// 校验来源对应的消息结构, 不允许将目标混入稳定的视频/片段消息。
 func decodeModelInput(raw []byte) (input modelInput, ok bool) {
 	var request struct {
 		Messages  []struct{ Role, Content string }
@@ -290,23 +308,58 @@ func dmResponse() *http.Response {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}, "Grpc-Encoding": {"gzip"}, "Content-Encoding": {"gzip"}, "Etag": {"old"}}, Trailer: http.Header{"Grpc-Status": {"0"}, "Fixture-Trailer": {"keep"}}, Body: io.NopCloser(bytes.NewReader(zipped(frame(zipped(payload), true))))}
 }
 
-func callMobile(t *testing.T, p *bilijump, r *http.Request, next plugin.Handler) *http.Response {
+func callMobile(t *testing.T, p *bilijump, r *http.Request, next func(*http.Request) (*http.Response, error)) *http.Response {
 	t.Helper()
 	if next == nil {
-		next = func(e *plugin.Exchange) (*http.Response, error) {
-			raw, _ := io.ReadAll(e.Request.Body)
-			defer e.Request.Body.Close()
-			if _, err := biliwire.DecodeGRPC(raw, e.Request.Header); err != nil {
+		next = func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			defer r.Body.Close()
+			if _, err := decodeFixture(t, raw, r.Header); err != nil {
 				t.Error("request body was not preserved")
 			}
 			return dmResponse(), nil
 		}
 	}
-	response, err := p.Wrap(plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, next)(&plugin.Exchange{Request: r})
+	response, err := callHTTP(t, p, plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, r, next)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return response
+}
+
+func callHTTP(t *testing.T, p *bilijump, flow plugin.Flow, raw *http.Request, next func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	t.Helper()
+	request := plugin.NewRequest(raw, p.budget)
+	defer request.Body().Close()
+	handler := p.Wrap(flow, func(e *plugin.Exchange) (*plugin.Response, error) {
+		wire, err := e.Request.Forward()
+		if err != nil {
+			return nil, err
+		}
+		response, err := next(wire)
+		if err != nil {
+			return nil, err
+		}
+		return e.NewResponse(response), nil
+	})
+	response, err := handler(&plugin.Exchange{Request: request})
+	if err != nil {
+		return nil, err
+	}
+	wire, _, err := response.TakeHTTP()
+	if err != nil {
+		response.Close()
+	}
+	return wire, err
+}
+
+func takeResponse(t *testing.T, response *plugin.Response) *http.Response {
+	t.Helper()
+	wire, _, err := response.TakeHTTP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wire
 }
 
 func hasCue(t *testing.T, response *http.Response) bool {
@@ -316,7 +369,7 @@ func hasCue(t *testing.T, response *http.Response) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := biliwire.DecodeGRPC(raw, response.Header)
+	payload, err := decodeFixture(t, raw, response.Header)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +439,7 @@ func TestRequestCancellationDoesNotCancelRecognition(t *testing.T) {
 	}, nil))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	response := callMobile(t, p, dmRequest(ctx, 200, 1), func(*plugin.Exchange) (*http.Response, error) {
+	response := callMobile(t, p, dmRequest(ctx, 200, 1), func(*http.Request) (*http.Response, error) {
 		await(t, entered)
 		cancel()
 		return dmResponse(), nil
@@ -518,8 +571,7 @@ func TestObservedPlayerRetainsSubtitleWithoutQueueingModel(t *testing.T) {
 	response := jsonResponse(map[string]any{"code": 0, "data": map[string]any{"aid": 100, "cid": 200, "subtitle": map[string]any{"subtitles": []any{map[string]string{"subtitle_url": "//aisubtitle.hdslb.com/fixture.json"}}}}})
 	original, _ := io.ReadAll(response.Body)
 	response.Body = io.NopCloser(bytes.NewReader(original))
-	wrapped := p.Wrap(plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, func(*plugin.Exchange) (*http.Response, error) { return response, nil })
-	out, err := wrapped(&plugin.Exchange{Request: r})
+	out, err := callHTTP(t, p, plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, r, func(*http.Request) (*http.Response, error) { return response, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

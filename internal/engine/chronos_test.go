@@ -45,7 +45,7 @@ func readProgress(t *testing.T, response *http.Response) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := biliwire.DecodeGRPC(raw, response.Header)
+	payload, err := decodeFixture(t, raw, response.Header)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,15 +67,15 @@ func TestViewProgressEnablesAutomaticSkipping(t *testing.T) {
 				r, _ := http.NewRequestWithContext(context.Background(), "POST", "https://"+host+path, bytes.NewReader(rawRequest))
 				r.Header.Set("Content-Type", "application/grpc")
 				r.Header.Set("User-Agent", "bili-universal/fixture")
-				next := func(e *plugin.Exchange) (*http.Response, error) {
-					got, _ := io.ReadAll(e.Request.Body)
-					e.Request.Body.Close()
+				next := func(r *http.Request) (*http.Response, error) {
+					got, _ := io.ReadAll(r.Body)
+					r.Body.Close()
 					if !bytes.Equal(got, rawRequest) {
 						t.Fatal("ViewProgress request was changed")
 					}
 					return response, nil
 				}
-				got, err := p.Wrap(plugin.Flow{}, next)(&plugin.Exchange{Request: r})
+				got, err := callHTTP(t, p, plugin.Flow{}, r, next)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -119,7 +119,9 @@ func TestChronosVersionSelection(t *testing.T) {
 			p := newTestPlugin(t, testConfig(t))
 			p.log = log.NewEntry(logger)
 			response := progressResponse(nestedMessage(2, chronosFixture(tc.md5)))
-			p.rewriteChronos(response, tc.ua)
+			controlled := plugin.NewResponse(response, p.budget)
+			p.rewriteChronos(controlled, tc.ua)
+			response = takeResponse(t, controlled)
 			payload := readProgress(t, response)
 			md5, _ := biliwire.BytesField(payload, 2, 1)
 			file, _ := biliwire.BytesField(payload, 2, 2)
@@ -147,7 +149,9 @@ func TestChronosRepeatedFallbackStillRewrites(t *testing.T) {
 	for range 32 {
 		workers.Go(func() {
 			response := progressResponse(nestedMessage(2, chronosFixture("e69d438bd71f425ec90b347b8ee720a5")))
-			p.rewriteChronos(response, "bili-universal")
+			controlled := plugin.NewResponse(response, p.budget)
+			p.rewriteChronos(controlled, "bili-universal")
+			response = takeResponse(t, controlled)
 			payload := readProgress(t, response)
 			md5, _ := biliwire.BytesField(payload, 2, 1)
 			if string(md5) != chronosUniversal {
@@ -171,7 +175,9 @@ func TestChronosRepeatedFallbackStillRewrites(t *testing.T) {
 		t.Fatalf("repeated fallback diagnostics: warnings=%d debug=%d", warnings, repeats)
 	}
 	response := progressResponse(nestedMessage(2, chronosFixture("e69d438bd71f425ec90b347b8ee720a5")))
-	p.rewriteChronos(response, "bili-hd")
+	controlled := plugin.NewResponse(response, p.budget)
+	p.rewriteChronos(controlled, "bili-hd")
+	response = takeResponse(t, controlled)
 	defer response.Body.Close()
 	if entry := hook.LastEntry(); entry.Level != log.WarnLevel || entry.Data["edition"] != "hd" {
 		t.Fatalf("distinct client edition lost warning: %+v", entry)
@@ -230,7 +236,9 @@ func TestChronosFallbackPreservesOriginalResponse(t *testing.T) {
 			response.Body.Close()
 			response.Body = io.NopCloser(bytes.NewReader(raw))
 			header, trailer := response.Header.Clone(), response.Trailer.Clone()
-			p.rewriteChronos(response, "bili-universal")
+			controlled := plugin.NewResponse(response, p.budget)
+			p.rewriteChronos(controlled, "bili-universal")
+			response = takeResponse(t, controlled)
 			got, err := io.ReadAll(response.Body)
 			response.Body.Close()
 			if err != nil || !bytes.Equal(got, raw) || !reflect.DeepEqual(response.Header, header) || !reflect.DeepEqual(response.Trailer, trailer) {
@@ -242,9 +250,11 @@ func TestChronosFallbackPreservesOriginalResponse(t *testing.T) {
 
 func TestAirborneAutomaticSkipContract(t *testing.T) {
 	response := dmResponse()
-	if count := injectResponse(response, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); count != 1 {
+	controlled := plugin.NewResponse(response, testBodyMemory)
+	if count := injectResponse(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); count != 1 {
 		t.Fatalf("injected %d cues", count)
 	}
+	response = takeResponse(t, controlled)
 	payload := readProgress(t, response)
 	found := false
 	biliwire.Fields(payload, func(num protowire.Number, kind protowire.Type, value []byte) {

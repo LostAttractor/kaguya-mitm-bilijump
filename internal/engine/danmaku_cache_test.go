@@ -28,7 +28,7 @@ func cachedResponseData(t *testing.T, response *http.Response) ([]uint64, []uint
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := biliwire.DecodeGRPC(raw, response.Header)
+	payload, err := decodeFixture(t, raw, response.Header)
 	if err != nil || !bytes.Contains(payload, []byte("unknown preserved")) {
 		t.Fatalf("lost protobuf data: %v", err)
 	}
@@ -56,10 +56,13 @@ func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
 		for _, firstEnd := range []uint64{120000, 360000} {
 			p := newTestPlugin(t, testConfig(t))
 			p.budget = membuffer.NewBudget(1 << 20)
+			if compressed {
+				p.budget = membuffer.NewBudget(4 << 20)
+			}
 			var requests int
-			upstream := func(e *plugin.Exchange) (*http.Response, error) {
+			upstream := func(r *http.Request) (*http.Response, error) {
 				requests++
-				e.Request.Body.Close()
+				r.Body.Close()
 				var response *http.Response
 				if requests == 1 {
 					rules := []uint64{0, firstEnd, 360000}
@@ -77,7 +80,7 @@ func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
 				if compressed {
 					raw, _ := io.ReadAll(response.Body)
 					response.Body.Close()
-					payload, err := biliwire.DecodeGRPC(raw, response.Header)
+					payload, err := decodeFixture(t, raw, response.Header)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -143,9 +146,9 @@ func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
 func TestDanmakuCacheConsumesContinuationOnce(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	requests := 0
-	upstream := func(e *plugin.Exchange) (*http.Response, error) {
+	upstream := func(r *http.Request) (*http.Response, error) {
 		requests++
-		e.Request.Body.Close()
+		r.Body.Close()
 		return rangeResponse([]uint64{0, 120000, 360000}), nil
 	}
 	cachedResponseData(t, callMobile(t, p, rangeRequest(t, 200, biliwire.DMRequest{Index: 1, PullMode: 1}), upstream))
@@ -176,14 +179,14 @@ func TestDanmakuCacheIsolationAndRefresh(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			p := newTestPlugin(t, testConfig(t))
 			calls := 0
-			next := func(e *plugin.Exchange) (*http.Response, error) {
+			next := func(r *http.Request) (*http.Response, error) {
 				calls++
-				e.Request.Body.Close()
+				r.Body.Close()
 				return rangeResponse([]uint64{0, 120000, 360000}), nil
 			}
 			source := "192.0.2.1:1234"
 			call := func(r *http.Request) *http.Response {
-				response, err := p.Wrap(plugin.Flow{Source: netip.MustParseAddrPort(source)}, next)(&plugin.Exchange{Request: r})
+				response, err := callHTTP(t, p, plugin.Flow{Source: netip.MustParseAddrPort(source)}, r, next)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -204,7 +207,7 @@ func TestDanmakuCacheIsolationAndRefresh(t *testing.T) {
 			case "request option":
 				raw, _ := io.ReadAll(request.Body)
 				request.Body.Close()
-				payload, _ := biliwire.DecodeGRPC(raw, request.Header)
+				payload, _ := decodeFixture(t, raw, request.Header)
 				request.Body = io.NopCloser(bytes.NewReader(frame(biliwire.AppendNumber(payload, 99, 1), false)))
 			case "video":
 				request = rangeRequest(t, 201, biliwire.DMRequest{PS: 30000, PE: 45000, PullMode: 1})
@@ -241,9 +244,9 @@ func TestDanmakuCacheRefreshAndExpiry(t *testing.T) {
 	for _, refresh := range []bool{false, true} {
 		p := newTestPlugin(t, testConfig(t))
 		calls := 0
-		next := func(e *plugin.Exchange) (*http.Response, error) {
+		next := func(r *http.Request) (*http.Response, error) {
 			calls++
-			e.Request.Body.Close()
+			r.Body.Close()
 			return rangeResponse([]uint64{0, 120000, 360000}), nil
 		}
 		initial := biliwire.DMRequest{Index: 1, PullMode: 1}
@@ -275,9 +278,9 @@ func TestDanmakuCacheBudgetFallback(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	p.budget = membuffer.NewBudget(1 << 20)
 	upstream := 0
-	next := func(e *plugin.Exchange) (*http.Response, error) {
+	next := func(r *http.Request) (*http.Response, error) {
 		upstream++
-		e.Request.Body.Close()
+		r.Body.Close()
 		return rangeResponse([]uint64{0, 120000, 360000}), nil
 	}
 	cachedResponseData(t, callMobile(t, p, rangeRequest(t, 200, biliwire.DMRequest{Index: 1, PullMode: 1}), next))
@@ -292,7 +295,8 @@ func TestDanmakuCacheBudgetFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plugin.SetRequestBody(request, view)
+	request.Body.Close()
+	request.Body = view.Open()
 	view.Close()
 	limit := p.budget.UseLimit(p.budget.Status().Used)
 	defer limit.Close()
@@ -306,8 +310,8 @@ func TestDanmakuCacheCloseDuringUpstream(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	p.budget = membuffer.NewBudget(1 << 20)
 	request := rangeRequest(t, 200, biliwire.DMRequest{Index: 1, PullMode: 1})
-	cachedResponseData(t, callMobile(t, p, request, func(e *plugin.Exchange) (*http.Response, error) {
-		e.Request.Body.Close()
+	cachedResponseData(t, callMobile(t, p, request, func(r *http.Request) (*http.Response, error) {
+		r.Body.Close()
 		p.Close()
 		return rangeResponse([]uint64{0, 120000, 360000}), nil
 	}))
@@ -362,9 +366,9 @@ func TestDanmakuCacheBudgetEvictionAndReaderOwnership(t *testing.T) {
 func TestDanmakuCacheConcurrentReaders(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	var upstream atomic.Int32
-	next := func(e *plugin.Exchange) (*http.Response, error) {
+	next := func(r *http.Request) (*http.Response, error) {
 		upstream.Add(1)
-		e.Request.Body.Close()
+		r.Body.Close()
 		return rangeResponse([]uint64{0, 120000, 360000}), nil
 	}
 	cachedResponseData(t, callMobile(t, p, rangeRequest(t, 200, biliwire.DMRequest{Index: 1, PullMode: 1}), next))

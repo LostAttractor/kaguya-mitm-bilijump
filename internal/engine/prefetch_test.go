@@ -30,15 +30,15 @@ func observeMobileSubtitle(t *testing.T, p *bilijump) {
 	url := biliwire.AppendString(nil, 5, "https://aisubtitle.hdslb.com/fixture.json")
 	raw := frame(nestedMessage(3, nestedMessage(3, url)), false)
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Trailer: http.Header{"Grpc-Status": {"0"}}, Body: io.NopCloser(bytes.NewReader(raw))}
-	next := func(e *plugin.Exchange) (*http.Response, error) {
-		got, _ := io.ReadAll(e.Request.Body)
-		e.Request.Body.Close()
+	next := func(r *http.Request) (*http.Response, error) {
+		got, _ := io.ReadAll(r.Body)
+		r.Body.Close()
 		if !bytes.Equal(got, frame(zipped(payload), true)) {
 			t.Error("DmView request changed")
 		}
 		return response, nil
 	}
-	got, err := p.Wrap(plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, next)(&plugin.Exchange{Request: request})
+	got, err := callHTTP(t, p, plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, request, next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,9 +60,9 @@ func TestMobilePlaybackObservationAndSubtitleUpgrade(t *testing.T) {
 			}
 			r, _ := http.NewRequest("POST", "https://grpc.biliapi.net"+path, bytes.NewReader(frame(payload, false)))
 			r.Header.Set("Content-Type", "application/grpc")
-			next := func(e *plugin.Exchange) (*http.Response, error) {
-				io.Copy(io.Discard, e.Request.Body)
-				e.Request.Body.Close()
+			next := func(r *http.Request) (*http.Response, error) {
+				io.Copy(io.Discard, r.Body)
+				r.Body.Close()
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: http.NoBody}, nil
 			}
 			response := callMobile(t, p, r, next)

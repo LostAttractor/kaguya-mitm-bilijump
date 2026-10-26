@@ -10,7 +10,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"github.com/daeuniverse/dae/component/plugin"
-	"github.com/daeuniverse/dae/pkg/membuffer"
+	"github.com/daeuniverse/dae/component/plugin/codec"
 )
 
 type interceptedRequest struct {
@@ -20,9 +20,8 @@ type interceptedRequest struct {
 	payload []byte
 }
 
-// Classify and decode before forwarding, keeping the snapshot alive through
-// response observation. Unrecognized requests only contribute Cookie capture.
-func readInterceptedRequest(r *http.Request, budget *membuffer.Budget) (interceptedRequest, *membuffer.View) {
+func readInterceptedRequest(request *plugin.Request) (interceptedRequest, *codec.Message) {
+	r := request.Head
 	host, path := strings.ToLower(r.URL.Hostname()), r.URL.Path
 	if r.Method == "GET" && host == "api.bilibili.com" && (path == "/x/player/wbi/v2" || path == "/x/player/v2") {
 		return interceptedRequest{path: path}, nil
@@ -37,19 +36,21 @@ func readInterceptedRequest(r *http.Request, budget *membuffer.Budget) (intercep
 	default:
 		return interceptedRequest{}, nil
 	}
-	view, err := plugin.SnapshotBody(&r.Body, 64<<10, budget)
+	view, err := request.Body().Snapshot(64 << 10)
 	if err != nil {
-		return interceptedRequest{}, view
+		view.Close()
+		return interceptedRequest{}, nil
 	}
-	payload, err := biliwire.DecodeGRPC(view.Bytes(), r.Header)
+	message, err := biliwire.ReadMessage(r.Context(), view, r.Header)
 	if err != nil {
-		return interceptedRequest{}, view
+		return interceptedRequest{}, nil
 	}
+	payload := message.Payload()
 	info := interceptedRequest{path: path, payload: payload}
 	var ok bool
 	switch path {
 	case mobileViewPath:
-		return info, view
+		return info, message
 	case playUnitePath:
 		payload, _ = biliwire.BytesField(payload, 1)
 		fallthrough
@@ -61,12 +62,12 @@ func readInterceptedRequest(r *http.Request, budget *membuffer.Budget) (intercep
 	if !ok {
 		info.path = ""
 	}
-	return info, view
+	return info, message
 }
 
 func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
-	return func(e *plugin.Exchange) (*http.Response, error) {
-		r := e.Request
+	return func(e *plugin.Exchange) (*plugin.Response, error) {
+		r := e.Request.Head
 		host := strings.ToLower(r.URL.Hostname())
 		if host != "grpc.biliapi.net" && host != "app.bilibili.com" && host != "api.bilibili.com" && host != "www.bilibili.com" {
 			return next(e)
@@ -79,8 +80,10 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		}
 		cookie := p.cookies.SelectFor(source, r)
 		started := time.Now()
-		info, view := readInterceptedRequest(r, p.budget)
-		defer view.Close()
+		info, message := readInterceptedRequest(e.Request)
+		if message != nil {
+			defer message.Close()
+		}
 		if info.path == dmSegmentPath {
 			return p.serveDanmaku(e, next, source, cookie, info, started)
 		}
@@ -97,7 +100,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		}
 		switch info.path {
 		case "/x/player/wbi/v2", "/x/player/v2":
-			if response.StatusCode == http.StatusOK {
+			if response.Head.StatusCode == http.StatusOK {
 				p.observePlayer(source, cookie, r, response)
 			}
 		case viewProgressPath, viewUniteProgressPath:
@@ -105,10 +108,10 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		case mobileViewPath:
 			p.observeMobileView(source, cookie, info.payload, response)
 		case dmViewPath:
-			payload, snapshot, ok := biliwire.ReadResponse(response, p.budget)
-			defer snapshot.Close()
+			message, ok := biliwire.ReadResponse(response)
 			if ok {
-				if info.video.SubtitleURL = mobileSubtitleURL(payload); info.video.SubtitleURL != "" {
+				defer message.Close()
+				if info.video.SubtitleURL = mobileSubtitleURL(message.Payload()); info.video.SubtitleURL != "" {
 					p.observeVideo(source, cookie, info.video)
 				}
 			}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
@@ -35,18 +36,24 @@ func FuzzDanmakuPreservation(f *testing.F) {
 			StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/grpc"}},
 			Body: io.NopCloser(bytes.NewReader(original)),
 		}
-		budget := membuffer.NewBudget(512 << 10)
-		decoded, view, ok := ReadResponse(response, budget)
+		budget := membuffer.NewBudget(4 << 20)
+		controlled := plugin.NewResponse(response, budget)
+		decoded, ok := ReadResponse(controlled)
 		if !ok {
 			t.Fatal("valid fixture frame could not be read")
 		}
+		defer decoded.Close()
 		var result DanmakuResult
-		if message := ParseDanmaku(decoded, timeline.SegmentWindow(1)); message != nil {
-			result = message.Inject(response, 200, []timeline.Segment{{Start: 10, End: 20}}, AutomaticCueText, budget)
+		if message := ParseDanmaku(decoded.Payload(), timeline.SegmentWindow(1)); message != nil {
+			result = message.Inject(controlled, 200, []timeline.Segment{{Start: 10, End: 20}}, AutomaticCueText, budget)
 		}
-		got, err := io.ReadAll(response.Body)
-		response.Body.Close()
-		view.Close()
+		wire, _, err := controlled.TakeHTTP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(wire.Body)
+		wire.Body.Close()
+		decoded.Close()
 		if err != nil || budget.Status().Used != 0 {
 			t.Fatalf("response read or ownership failure: err=%v budget=%+v", err, budget.Status())
 		}
@@ -55,7 +62,7 @@ func FuzzDanmakuPreservation(f *testing.F) {
 				t.Fatal("unmodified response lost its original bytes")
 			}
 		} else {
-			out, err := DecodeGRPC(got, response.Header)
+			out, err := decodeFixture(t, got, response.Header)
 			if err != nil || !bytes.Equal(out, append(bytes.Clone(payload), Airborne(200, 12000, 20000, AutomaticCueText)...)) {
 				t.Fatal("injection changed original protobuf fields or added an unexpected cue")
 			}

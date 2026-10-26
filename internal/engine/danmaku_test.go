@@ -34,7 +34,7 @@ func readCues(t *testing.T, response *http.Response) []timeline.Cue {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := biliwire.DecodeGRPC(raw, response.Header)
+	payload, err := decodeFixture(t, raw, response.Header)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,10 +82,12 @@ func TestContinuationCuesAndBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := dmResponse()
-			result := prepareDanmaku(response, 200, tc.index, []timeline.Segment{tc.ad})
+			controlled := plugin.NewResponse(response, testBodyMemory)
+			result := prepareDanmaku(controlled, 200, tc.index, []timeline.Segment{tc.ad})
 			if result.Added != len(tc.want) {
 				t.Fatalf("added %d", result.Added)
 			}
+			response = takeResponse(t, controlled)
 			if got := readCues(t, response); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("cues=%v want=%v", got, tc.want)
 			}
@@ -95,9 +97,11 @@ func TestContinuationCuesAndBoundaries(t *testing.T) {
 		})
 	}
 	response := dmResponse()
-	if injectResponse(response, 200, 2, []timeline.Segment{{Start: 300, End: 420}}) != 1 || injectResponse(response, 200, 2, []timeline.Segment{{Start: 300, End: 420}}) != 0 {
+	controlled := plugin.NewResponse(response, testBodyMemory)
+	if injectResponse(controlled, 200, 2, []timeline.Segment{{Start: 300, End: 420}}) != 1 || injectResponse(controlled, 200, 2, []timeline.Segment{{Start: 300, End: 420}}) != 0 {
 		t.Fatal("duplicate continuation cue")
 	}
+	response = takeResponse(t, controlled)
 	if got := readCues(t, response); len(got) != 1 {
 		t.Fatalf("duplicates: %v", got)
 	}
@@ -249,8 +253,8 @@ func TestDanmakuObservationRejectsFailedOrCanceledResponses(t *testing.T) {
 			if kind == "canceled" {
 				cancel()
 			}
-			response := callMobile(t, p, dmRequest(ctx, 200, 1), func(e *plugin.Exchange) (*http.Response, error) {
-				e.Request.Body.Close()
+			response := callMobile(t, p, dmRequest(ctx, 200, 1), func(r *http.Request) (*http.Response, error) {
+				r.Body.Close()
 				response := dmResponse()
 				switch kind {
 				case "http-error":
@@ -350,7 +354,9 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 	e := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
 	progress := beginDanmakuForTest(t, p, e)
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(biliwire.Airborne(200, 302000, 420000, biliwire.AutomaticCueText), false)))}
-	result := prepareDanmaku(response, 200, 1, nil)
+	controlled := plugin.NewResponse(response, testBodyMemory)
+	result := prepareDanmaku(controlled, 200, 1, nil)
+	response = takeResponse(t, controlled)
 	response.Body.Close()
 	if result.Added != 0 || len(result.Cues) != 1 {
 		t.Fatalf("existing cue not observed: %+v", result)
@@ -477,8 +483,8 @@ func TestRecognitionFinishingDuringDanmakuBodyRead(t *testing.T) {
 	startWorker(t, p, client)
 	state := p.enqueue("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200})
 	await(t, entered)
-	response := callMobile(t, p, dmRequest(context.Background(), 200, 1), func(e *plugin.Exchange) (*http.Response, error) {
-		e.Request.Body.Close()
+	response := callMobile(t, p, dmRequest(context.Background(), 200, 1), func(r *http.Request) (*http.Response, error) {
+		r.Body.Close()
 		response := dmResponse()
 		response.Body = &beforeReadBody{ReadCloser: response.Body, before: func() { close(release); await(t, state.done) }}
 		return response, nil
@@ -527,19 +533,19 @@ func TestDanmakuBindsCurrentAttemptAfterEnqueue(t *testing.T) {
 	}
 }
 
-func prepareDanmaku(response *http.Response, cid, index uint64, ads []timeline.Segment) biliwire.DanmakuResult {
-	payload, view, ok := biliwire.ReadResponse(response, testBodyMemory)
-	defer view.Close()
+func prepareDanmaku(response *plugin.Response, cid, index uint64, ads []timeline.Segment) biliwire.DanmakuResult {
+	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return biliwire.DanmakuResult{}
 	}
-	message := biliwire.ParseDanmaku(payload, timeline.SegmentWindow(index))
+	defer decoded.Close()
+	message := biliwire.ParseDanmaku(decoded.Payload(), timeline.SegmentWindow(index))
 	if message == nil {
 		return biliwire.DanmakuResult{}
 	}
 	return message.Inject(response, cid, ads, biliwire.AutomaticCueText, testBodyMemory)
 }
 
-func injectResponse(response *http.Response, cid, index uint64, ads []timeline.Segment) int {
+func injectResponse(response *plugin.Response, cid, index uint64, ads []timeline.Segment) int {
 	return prepareDanmaku(response, cid, index, ads).Added
 }

@@ -9,6 +9,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -17,15 +18,16 @@ const (
 	danmakuPrefix   = 2 * time.Minute
 )
 
-func (p *bilijump) processDanmaku(r *http.Request, response *http.Response, info interceptedRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) (delivered timeline.Window) {
+func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, info interceptedRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) (delivered timeline.Window) {
 	if r.Context().Err() != nil {
 		return
 	}
-	payload, view, ok := biliwire.ReadResponse(response, p.budget)
-	defer view.Close()
+	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return
 	}
+	defer decoded.Close()
+	payload := decoded.Payload()
 	request := info.danmaku
 	rules, valid := biliwire.SegmentRules(payload)
 	window, known := biliwire.ResponseWindow(request, rules)

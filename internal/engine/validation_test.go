@@ -52,7 +52,9 @@ func TestUnsupportedResponsesRemainByteIdentical(t *testing.T) {
 			}
 			response.Body = io.NopCloser(bytes.NewReader(raw))
 			before := response.Header.Clone()
-			injectResponse(response, 200, 1, []timeline.Segment{{Start: 10, End: 20}})
+			controlled := plugin.NewResponse(response, testBodyMemory)
+			injectResponse(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}})
+			response = takeResponse(t, controlled)
 			got, err := io.ReadAll(response.Body)
 			response.Body.Close()
 			if err != nil || !bytes.Equal(got, raw) || response.Header.Get("Etag") != before.Get("Etag") || response.Header.Get("Content-Encoding") != before.Get("Content-Encoding") {
@@ -73,9 +75,9 @@ func TestMalformedRequestsDoNotCreateWork(t *testing.T) {
 		r := dmRequest(context.Background(), 200, 1)
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		r.Header.Del("Grpc-Encoding")
-		response := callMobile(t, p, r, func(e *plugin.Exchange) (*http.Response, error) {
-			got, _ := io.ReadAll(e.Request.Body)
-			e.Request.Body.Close()
+		response := callMobile(t, p, r, func(r *http.Request) (*http.Response, error) {
+			got, _ := io.ReadAll(r.Body)
+			r.Body.Close()
 			if !bytes.Equal(got, raw) {
 				t.Error("fallback lost request bytes")
 			}

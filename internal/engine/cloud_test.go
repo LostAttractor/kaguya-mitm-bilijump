@@ -204,15 +204,17 @@ func TestDefaultCloudUsesUpstreamResult(t *testing.T) {
 				t.Fatalf("default cloud result was not used: %+v", got)
 			}
 			response := dmResponse()
-			if injectResponse(response, cid, 1, state.ads) != 1 {
+			controlled := plugin.NewResponse(response, testBodyMemory)
+			if injectResponse(controlled, cid, 1, state.ads) != 1 {
 				t.Fatal("reported video's cloud result did not produce an airborne cue")
 			}
+			response = takeResponse(t, controlled)
 			body, err := io.ReadAll(response.Body)
 			response.Body.Close()
 			if err != nil {
 				t.Fatal(err)
 			}
-			payload, err := biliwire.DecodeGRPC(body, response.Header)
+			payload, err := decodeFixture(t, body, response.Header)
 			if err != nil || !bytes.Contains(payload, []byte("airborne:358289")) || !bytes.Contains(payload, []byte("ordinary danmaku")) {
 				t.Fatalf("cloud interval was not preserved in the mobile response: %v", err)
 			}

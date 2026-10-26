@@ -4,89 +4,119 @@
 package biliwire
 
 import (
-	"bytes"
-	"compress/gzip"
-	"encoding/binary"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/component/plugin/codec"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
-// ReadResponse snapshots a successful unary gRPC response without consuming it.
-// The caller must close the returned view after it finishes using the payload.
-func ReadResponse(response *http.Response, budget *membuffer.Budget) ([]byte, *membuffer.View, bool) {
-	if response == nil || response.StatusCode != 200 || !IsGRPC(response.Header) || !grpcSuccess(response) {
-		return nil, nil, false
+func ReadResponse(response *plugin.Response) (*codec.Message, bool) {
+	if response == nil || response.Head.StatusCode != http.StatusOK || !IsGRPC(response.Head.Header) {
+		return nil, false
 	}
-	view, err := plugin.SnapshotBody(&response.Body, MaxBody, budget)
-	if err != nil || !grpcSuccess(response) {
-		view.Close()
-		return nil, nil, false
-	}
-	payload, err := DecodeGRPC(view.Bytes(), response.Header)
+	view, err := response.Body().Snapshot(MaxBody)
 	if err != nil {
 		view.Close()
-		return nil, nil, false
+		return nil, false
 	}
-	return payload, view, true
+	message, err := ReadMessage(responseContext(response), view, response.Head.Header)
+	if err != nil {
+		return nil, false
+	}
+	if !grpcSuccess(response.Head) {
+		message.Close()
+		return nil, false
+	}
+	return message, true
 }
 
-// WriteResponse frames validated payload fragments and charges the shared body budget.
-func WriteResponse(response *http.Response, budget *membuffer.Budget, payload ...[]byte) bool {
-	size := 5
-	for _, part := range payload {
-		size += len(part)
-	}
-	if size > MaxBody {
+func WriteResponse(response *plugin.Response, budget *membuffer.Budget, payload ...[]byte) bool {
+	c, err := newCodec(responseContext(response), budget)
+	if err != nil {
 		return false
 	}
-	// Framing is assembled once; the immutable view owns its budget until sent.
-	out := make([]byte, 5, size)
-	binary.BigEndian.PutUint32(out[1:], uint32(size-5))
-	for _, part := range payload {
-		out = append(out, part...)
-	}
-	output, err := membuffer.Copy(out, budget)
+	output, err := c.GRPCFrame(payload...)
 	if err != nil {
 		return false
 	}
 	defer output.Close()
-	plugin.SetResponseBody(response, output)
-	response.Header.Del("Grpc-Encoding")
-	response.Header.Set("Cache-Control", "private, no-store")
+	response.Body().Replace(output)
+	response.Head.Header.Del("Grpc-Encoding")
+	response.Head.Header.Set("Cache-Control", "private, no-store")
 	return true
 }
 
-// MaxBody bounds intercepted messages and decoded response bodies.
 const MaxBody = 4 << 20
 
-func ungzip(raw []byte) ([]byte, error) {
-	r, err := gzip.NewReader(bytes.NewReader(raw))
+func newCodec(ctx context.Context, budget *membuffer.Budget) (*codec.Codec, error) {
+	return codec.New(ctx, budget, codec.Limits{Wire: MaxBody, Decoded: MaxBody})
+}
+
+func responseContext(response *plugin.Response) context.Context {
+	if response.Head.Request != nil {
+		return response.Head.Request.Context()
+	}
+	return context.Background()
+}
+
+func DecodeHTTP(ctx context.Context, view *membuffer.View, h http.Header) (*membuffer.View, error) {
+	encoding := strings.ToLower(strings.TrimSpace(strings.Join(h.Values("Content-Encoding"), ",")))
+	switch encoding {
+	case "", "identity", "gzip":
+	default:
+		view.Close()
+		return nil, errors.New("unsupported HTTP encoding")
+	}
+	c, err := newCodec(ctx, view.Budget())
+	if err != nil {
+		view.Close()
+		return nil, err
+	}
+	return c.HTTPView(view, encoding)
+}
+
+func ReadMessage(ctx context.Context, view *membuffer.View, h http.Header) (*codec.Message, error) {
+	decoded, err := DecodeHTTP(ctx, view, h)
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
-	out, err := io.ReadAll(io.LimitReader(r, MaxBody+1))
-	if err != nil || len(out) > MaxBody {
-		return nil, errors.New("invalid or oversized gzip message")
+	defer decoded.Close()
+	c, err := newCodec(ctx, decoded.Budget())
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
-}
-
-// DecodeHTTP accepts identity or bounded gzip encoding.
-func DecodeHTTP(raw []byte, h http.Header) ([]byte, error) {
-	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding"))) {
-	case "", "identity":
-		return raw, nil
-	case "gzip":
-		return ungzip(raw)
-	default:
-		return nil, errors.New("unsupported HTTP encoding")
+	encoding := strings.TrimSpace(h.Get("Grpc-Encoding"))
+	if encoding == "" {
+		encoding = "gzip"
 	}
+	source := decoded.Open()
+	decoder, err := c.GRPCDecoder(source, encoding)
+	if err != nil {
+		source.Close()
+		return nil, err
+	}
+	defer decoder.Close()
+	message, err := decoder.Next()
+	if err != nil {
+		return nil, err
+	}
+	extra, err := decoder.Next()
+	if extra != nil {
+		extra.Close()
+	}
+	if err != io.EOF || extra != nil {
+		message.Close()
+		if err == nil || err == io.EOF {
+			err = errors.New("expected one complete unary gRPC message")
+		}
+		return nil, err
+	}
+	return message, nil
 }
 
 // IsGRPC identifies supported protobuf gRPC content types.
@@ -96,34 +126,12 @@ func IsGRPC(h http.Header) bool {
 	return contentType == "application/grpc" || contentType == "application/grpc+proto"
 }
 
-// DecodeGRPC requires exactly one complete unary message, optionally gzip compressed.
-func DecodeGRPC(raw []byte, h http.Header) ([]byte, error) {
-	raw, err := DecodeHTTP(raw, h)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) < 5 || len(raw)-5 != int(binary.BigEndian.Uint32(raw[1:5])) {
-		return nil, errors.New("expected one complete unary gRPC message")
-	}
-	switch raw[0] {
-	case 0:
-		return raw[5:], nil
-	case 1:
-		// Bilibili's framed gzip payloads can omit Grpc-Encoding; the Surge
-		// script decodes these using the frame flag. The gzip reader validates
-		// the stream and bounds expansion. Never override an explicit codec.
-		switch strings.ToLower(strings.TrimSpace(h.Get("Grpc-Encoding"))) {
-		case "", "gzip":
-			return ungzip(raw[5:])
-		}
-	}
-	return nil, errors.New("unsupported gRPC encoding")
-}
-
 func grpcSuccess(response *http.Response) bool {
 	for _, h := range []http.Header{response.Header, response.Trailer} {
-		if status := h.Get("Grpc-Status"); status != "" && status != "0" {
-			return false
+		for _, status := range h.Values("Grpc-Status") {
+			if status != "" && status != "0" {
+				return false
+			}
 		}
 	}
 	return true

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -139,15 +140,20 @@ func TestShortWindowFiltersAndInjectsAtomically(t *testing.T) {
 		t.Run(map[bool]string{true: "budget failure", false: "rewrite"}[budgetSize == 1], func(t *testing.T) {
 			budget := membuffer.NewBudget(budgetSize)
 			original := frame(payload, false)
-			response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(original))}
+			rawResponse := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(original))}
+			response := plugin.NewResponse(rawResponse, budget)
 			originalMessage := ParseDanmaku(payload, timeline.SegmentWindow(1))
 			message := originalMessage.SubdividePrefix(30000, 60000, []uint64{0, 360000})
 			if message == originalMessage || originalMessage.Window() != timeline.SegmentWindow(1) {
 				t.Fatal("prefix was not prepared")
 			}
 			result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 40}, {Start: 45, End: 65}}, AutomaticCueText, budget)
-			raw, err := io.ReadAll(response.Body)
-			response.Body.Close()
+			wire, _, err := response.TakeHTTP()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(wire.Body)
+			wire.Body.Close()
 			if err != nil || budget.Status().Used != 0 {
 				t.Fatalf("body ownership: err=%v budget=%+v", err, budget.Status())
 			}
@@ -157,7 +163,7 @@ func TestShortWindowFiltersAndInjectsAtomically(t *testing.T) {
 				}
 				return
 			}
-			decoded, err := DecodeGRPC(raw, response.Header)
+			decoded, err := decodeFixture(t, raw, response.Head.Header)
 			if err != nil || !bytes.Contains(decoded, unknown) || result.Window != (timeline.Window{End: 30000}) || result.Added != 1 {
 				t.Fatalf("rewrite: %+v err=%v", result, err)
 			}

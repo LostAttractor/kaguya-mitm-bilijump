@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/config_parser"
 )
 
@@ -55,8 +54,8 @@ func TestLegacyWaitUsesRemainingRequestBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			started := time.Now()
-			response := callMobile(t, p, dmRequest(t.Context(), 200, 1), func(e *plugin.Exchange) (*http.Response, error) {
-				e.Request.Body.Close()
+			response := callMobile(t, p, dmRequest(t.Context(), 200, 1), func(r *http.Request) (*http.Response, error) {
+				r.Body.Close()
 				time.Sleep(tc.upstream)
 				return dmResponse(), nil
 			})

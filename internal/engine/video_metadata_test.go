@@ -17,6 +17,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
 func metadataResponse(payload []byte) *http.Response {
@@ -36,9 +37,9 @@ func observePlaybackForTest(t *testing.T, p *bilijump, path string, ms uint64) {
 	before, _ := io.ReadAll(response.Body)
 	response.Body.Close()
 	response.Body = io.NopCloser(bytes.NewReader(before))
-	result := callMobile(t, p, request, func(e *plugin.Exchange) (*http.Response, error) {
-		io.Copy(io.Discard, e.Request.Body)
-		e.Request.Body.Close()
+	result := callMobile(t, p, request, func(r *http.Request) (*http.Response, error) {
+		io.Copy(io.Discard, r.Body)
+		r.Body.Close()
 		return response, nil
 	})
 	after, err := io.ReadAll(result.Body)
@@ -65,11 +66,11 @@ func observeViewForTest(t *testing.T, p *bilijump, requestPayload, responsePaylo
 	before, _ := io.ReadAll(response.Body)
 	response.Body.Close()
 	response.Body = io.NopCloser(bytes.NewReader(before))
-	got, err := p.Wrap(plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, func(e *plugin.Exchange) (*http.Response, error) {
-		io.Copy(io.Discard, e.Request.Body)
-		e.Request.Body.Close()
+	got, err := callHTTP(t, p, plugin.Flow{Source: netip.MustParseAddrPort("192.0.2.1:1234")}, r, func(r *http.Request) (*http.Response, error) {
+		io.Copy(io.Discard, r.Body)
+		r.Body.Close()
 		return response, nil
-	})(&plugin.Exchange{Request: r})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,64 @@ func observeViewForTest(t *testing.T, p *bilijump, requestPayload, responsePaylo
 	got.Body.Close()
 	if err != nil || !bytes.Equal(before, after) || got.Header.Get("Etag") != "keep" {
 		t.Fatal("View response changed")
+	}
+}
+
+func TestRequestMessageSurvivesNextAndKeepsDecodedLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		size       int
+		grpc, http bool
+		observed   bool
+	}{
+		{name: "identity", size: 32 << 10, observed: true},
+		{name: "gRPC gzip above snapshot limit", size: 96 << 10, grpc: true, observed: true},
+		{name: "HTTP gzip above snapshot limit", size: 96 << 10, http: true, observed: true},
+		{name: "identity snapshot limit", size: 96 << 10},
+		{name: "gRPC decoded limit", size: biliwire.MaxBody, grpc: true},
+		{name: "HTTP decoded limit", size: biliwire.MaxBody, http: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestPlugin(t, testConfig(t))
+			p.budget = membuffer.NewBudget(32 << 20)
+			payload := biliwire.AppendString(biliwire.AppendNumber(nil, 1, 100), 99, strings.Repeat("x", tc.size))
+			if tc.grpc {
+				payload = zipped(payload)
+			}
+			raw := frame(payload, tc.grpc)
+			if tc.http {
+				raw = zipped(raw)
+			}
+			request, _ := http.NewRequestWithContext(t.Context(), "POST", "https://grpc.biliapi.net"+mobileViewPath, bytes.NewReader(raw))
+			request.Header.Set("Content-Type", "application/grpc")
+			if tc.http {
+				request.Header.Set("Content-Encoding", "gzip")
+			}
+			responseRaw := frame(viewMetadataFixture(100), false)
+			response, err := callHTTP(t, p, plugin.Flow{}, request, func(r *http.Request) (*http.Response, error) {
+				forwarded, err := io.ReadAll(r.Body)
+				r.Body.Close()
+				if err != nil || !bytes.Equal(forwarded, raw) {
+					t.Fatalf("request was not replayed: %v", err)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(responseRaw))}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil || !bytes.Equal(got, responseRaw) {
+				t.Fatalf("metadata observation changed response: %v", err)
+			}
+			want := 0
+			if tc.observed {
+				want = 2
+			}
+			if len(p.metadata) != want || len(p.entries) != 0 || p.budget.Status().Used != 0 {
+				t.Fatalf("request ownership/limit: metadata=%d want=%d budget=%+v", len(p.metadata), want, p.budget.Status())
+			}
+		})
 	}
 }
 
@@ -211,7 +270,9 @@ func TestInvalidPlaybackMetadataIsIgnored(t *testing.T) {
 	} {
 		p := newTestPlugin(t, testConfig(t))
 		response := metadataResponse(payload)
-		p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playUnitePath, response)
+		controlled := plugin.NewResponse(response, p.budget)
+		p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playUnitePath, controlled)
+		response = takeResponse(t, controlled)
 		response.Body.Close()
 		if len(p.metadata) != 0 {
 			t.Fatal("accepted invalid, wrong-video or preview duration")
@@ -220,7 +281,9 @@ func TestInvalidPlaybackMetadataIsIgnored(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	response := metadataResponse(nestedMessage(1, biliwire.AppendNumber(nil, 3, 720000)))
 	response.Trailer.Set("Grpc-Status", "7")
-	p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playViewPath, response)
+	controlled := plugin.NewResponse(response, p.budget)
+	p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playViewPath, controlled)
+	response = takeResponse(t, controlled)
 	response.Body.Close()
 	if len(p.metadata) != 0 {
 		t.Fatal("accepted rejected gRPC reply")

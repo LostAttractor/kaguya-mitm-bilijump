@@ -14,19 +14,19 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source, cookie string, info interceptedRequest, started time.Time) (*http.Response, error) {
+func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source, cookie string, info interceptedRequest, started time.Time) (*plugin.Response, error) {
 	key := p.taskKey(source, cookie, info.video)
 	position := recognitionPosition(info.danmaku)
-	if e.Request.Context().Err() != nil || position == noRecognitionPosition || p.enqueueKey(key, cookie, info.video, position) == nil {
+	if e.Request.Head.Context().Err() != nil || position == noRecognitionPosition || p.enqueueKey(key, cookie, info.video, position) == nil {
 		return next(e)
 	}
 	progress := p.beginDanmaku(key)
 	if progress == nil {
 		return next(e)
 	}
-	r := e.Request
+	r := e.Request.Head
 	cacheKey := danmakuCacheKey(key, r, info.payload)
-	response := p.cachedDanmakuResponse(r, info.danmaku, cacheKey)
+	response := p.cachedDanmakuResponse(e, info.danmaku, cacheKey)
 	if response == nil {
 		var err error
 		response, err = next(e)
@@ -34,7 +34,7 @@ func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source,
 			return response, err
 		}
 	} else {
-		r.Body.Close()
+		e.Request.Body().Close()
 	}
 	// Cached bytes contain only upstream comments. Both sources select cues
 	// from the latest recognition result and share the same delivery record.
@@ -66,7 +66,8 @@ func danmakuCacheKey(contextKey string, r *http.Request, payload []byte) [32]byt
 	return [32]byte(hash.Sum(nil))
 }
 
-func (p *bilijump) cachedDanmakuResponse(r *http.Request, request biliwire.DMRequest, key [32]byte) *http.Response {
+func (p *bilijump) cachedDanmakuResponse(e *plugin.Exchange, request biliwire.DMRequest, key [32]byte) *plugin.Response {
+	r := e.Request.Head
 	window := request.Window()
 	var view *membuffer.View
 	p.mu.Lock()
@@ -83,12 +84,14 @@ func (p *bilijump) cachedDanmakuResponse(r *http.Request, request biliwire.DMReq
 	defer view.Close()
 	// Successful subdivision validated these immutable bytes before caching.
 	payload, _ := biliwire.SliceDanmaku(view.Bytes(), window, nil)
-	response := &http.Response{
+	response := e.NewResponse(&http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": {"application/grpc"}},
 		Trailer:    http.Header{"Grpc-Status": {"0"}},
-	}
+		Body:       http.NoBody,
+	})
 	if !biliwire.WriteResponse(response, p.budget, payload) {
+		_ = response.Close()
 		return nil
 	}
 	return response

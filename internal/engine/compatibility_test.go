@@ -248,7 +248,7 @@ func TestDanmakuCacheThroughPublicHost(t *testing.T) {
 					response := rangeResponse([]uint64{0, 120000, 360000})
 					raw, _ := io.ReadAll(response.Body)
 					response.Body.Close()
-					payload, err := biliwire.DecodeGRPC(raw, response.Header)
+					payload, err := decodeFixture(t, raw, response.Header)
 					if err != nil {
 						t.Error(err)
 						return

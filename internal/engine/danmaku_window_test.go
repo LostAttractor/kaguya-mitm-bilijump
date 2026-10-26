@@ -16,7 +16,6 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/component/plugin"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -54,13 +53,13 @@ func rangeResponse(rules []uint64) *http.Response {
 
 func callRange(t *testing.T, p *bilijump, cid uint64, request biliwire.DMRequest, rules []uint64) *http.Response {
 	t.Helper()
-	return callMobile(t, p, rangeRequest(t, cid, request), func(e *plugin.Exchange) (*http.Response, error) {
-		raw, err := io.ReadAll(e.Request.Body)
-		e.Request.Body.Close()
+	return callMobile(t, p, rangeRequest(t, cid, request), func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		r.Body.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
-		payload, err := biliwire.DecodeGRPC(raw, e.Request.Header)
+		payload, err := decodeFixture(t, raw, r.Header)
 		_, forwarded, ok := biliwire.ParseDMRequest(payload, true)
 		if err != nil || !ok || forwarded != request {
 			t.Fatalf("request changed: %+v %v", forwarded, err)
@@ -76,7 +75,7 @@ func readRange(t *testing.T, response *http.Response) ([]uint64, []timeline.Cue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := biliwire.DecodeGRPC(raw, response.Header)
+	payload, err := decodeFixture(t, raw, response.Header)
 	if err != nil || !bytes.Contains(payload, []byte("unknown preserved")) {
 		t.Fatalf("lost message: %v", err)
 	}
@@ -391,7 +390,7 @@ func TestDanmakuCloudWaitIsBoundedAndCancelable(t *testing.T) {
 		}
 		started := time.Now()
 		request := rangeRequest(t, 200, biliwire.DMRequest{Index: 1, PullMode: 1}).WithContext(ctx)
-		response := callMobile(t, p, request, func(*plugin.Exchange) (*http.Response, error) {
+		response := callMobile(t, p, request, func(*http.Request) (*http.Response, error) {
 			return rangeResponse([]uint64{0, 120000, 360000}), nil
 		})
 		rules, _ := readRange(t, response)

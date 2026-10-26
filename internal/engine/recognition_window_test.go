@@ -17,7 +17,6 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
@@ -592,8 +591,8 @@ func TestRecognitionLookaheadRequiresDeliveredResponse(t *testing.T) {
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()
 			r = r.WithContext(ctx)
-			response := callMobile(t, p, r, func(e *plugin.Exchange) (*http.Response, error) {
-				e.Request.Body.Close()
+			response := callMobile(t, p, r, func(r *http.Request) (*http.Response, error) {
+				r.Body.Close()
 				response := rangeResponse(nil)
 				switch name {
 				case "http_error":
@@ -641,7 +640,7 @@ func TestRecognitionLookaheadUsesCachedDanmaku(t *testing.T) {
 	// Remove the first response's lookahead to observe the cached response's effect.
 	state := p.entries[key]
 	state.demand = recognitionWindow(0, state.Duration)
-	response = callMobile(t, p, rangeRequest(t, v.CID, biliwire.DMRequest{Index: 1, PullMode: 1, PS: 15000, PE: 30000}), func(*plugin.Exchange) (*http.Response, error) {
+	response = callMobile(t, p, rangeRequest(t, v.CID, biliwire.DMRequest{Index: 1, PullMode: 1, PS: 15000, PE: 30000}), func(*http.Request) (*http.Response, error) {
 		t.Fatal("cached interval fetched upstream again")
 		return nil, nil
 	})

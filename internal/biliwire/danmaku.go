@@ -3,11 +3,11 @@
 package biliwire
 
 import (
-	"net/http"
 	"strconv"
 	"strings"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -92,7 +92,7 @@ func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
 func (m *DanmakuMessage) Window() timeline.Window { return m.result.Window }
 
 // Inject adds normalized advertisement cues, retaining every original protobuf field.
-func (m *DanmakuMessage) Inject(response *http.Response, cid uint64, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
+func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
 	if result.Closed {
 		return result

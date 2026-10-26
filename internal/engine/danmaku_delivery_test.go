@@ -61,11 +61,13 @@ func TestDanmakuContinuationIsConsumedOnce(t *testing.T) {
 			for i, index := range tc.indices {
 				response := callMobile(t, p, dmRequest(t.Context(), 200, index), nil)
 				if len(tc.want[i]) == 0 {
-					view, err := plugin.SnapshotBody(&response.Body, biliwire.MaxBody, testBodyMemory)
+					view, err := membuffer.Read(response.Body, biliwire.MaxBody, testBodyMemory)
 					defer view.Close()
 					if err != nil || !bytes.Equal(view.Bytes(), raw) || !reflect.DeepEqual(response.Header, original.Header) || !reflect.DeepEqual(response.Trailer, original.Trailer) {
 						t.Fatal("suppression changed the upstream response")
 					}
+					response.Body.Close()
+					response.Body = view.Open()
 				}
 				if cues := readCues(t, response); !reflect.DeepEqual(cues, tc.want[i]) {
 					t.Fatalf("request %d segment %d: cues=%v want=%v", i, index, cues, tc.want[i])
@@ -85,17 +87,28 @@ func TestDanmakuFailedRewritePreservesContinuation(t *testing.T) {
 	cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 300, End: 420}})
 	restoreBudget := func() {}
 	t.Cleanup(func() { restoreBudget() })
-	response := callMobile(t, p, dmRequest(t.Context(), 200, 2), func(e *plugin.Exchange) (*http.Response, error) {
-		e.Request.Body.Close()
-		response := dmResponse()
-		// Preserve enough memory to read the existing reply, but deny allocation
-		// of a replacement containing the continuation.
-		view, err := plugin.SnapshotBody(&response.Body, biliwire.MaxBody, p.budget)
+	raw := frame(readProgress(t, dmResponse()), false)
+	next := func(r *http.Request) (*http.Response, error) {
+		r.Body.Close()
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	}
+	response := callMobile(t, p, rangeRequest(t, 200, biliwire.DMRequest{Index: 2}), func(r *http.Request) (*http.Response, error) {
+		response, _ := next(r)
+		view, err := membuffer.Read(response.Body, biliwire.MaxBody, p.budget)
 		defer view.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
-		limit := p.budget.UseLimit(p.budget.Status().Used)
+		response.Body.Close()
+		response.Body = view.Open()
+		before := p.budget.Status().Used
+		message, err := biliwire.ReadMessage(r.Context(), view.Clone(), response.Header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decodeMemory := p.budget.Status().Used - before
+		message.Close()
+		limit := p.budget.UseLimit(before + decodeMemory)
 		restoreBudget = sync.OnceFunc(limit.Close)
 		return response, nil
 	})
@@ -109,11 +122,14 @@ func TestDanmakuFailedRewritePreservesContinuation(t *testing.T) {
 	restoreBudget()
 	want := []timeline.Cue{{At: 360000, End: 420000}}
 	for range 2 {
-		cues := readCues(t, callMobile(t, p, dmRequest(t.Context(), 200, 2), nil))
+		cues := readCues(t, callMobile(t, p, rangeRequest(t, 200, biliwire.DMRequest{Index: 2}), next))
 		if !reflect.DeepEqual(cues, want) {
 			t.Fatalf("continuation after failed rewrite=%v want=%v", cues, want)
 		}
 		want = nil
+	}
+	if p.budget.Status().Used != 0 {
+		t.Fatalf("identity rewrite retained body memory: %+v", p.budget.Status())
 	}
 }
 
@@ -133,10 +149,10 @@ func TestDanmakuCueSuppressionContextAndExpiry(t *testing.T) {
 	request := func(source, cookie string, cid, index uint64) []timeline.Cue {
 		r := dmRequest(context.Background(), cid, index)
 		r.Header.Set("Cookie", cookie)
-		response, err := p.Wrap(plugin.Flow{Source: netip.MustParseAddrPort(source + ":1234")}, func(e *plugin.Exchange) (*http.Response, error) {
-			e.Request.Body.Close()
+		response, err := callHTTP(t, p, plugin.Flow{Source: netip.MustParseAddrPort(source + ":1234")}, r, func(r *http.Request) (*http.Response, error) {
+			r.Body.Close()
 			return dmResponse(), nil
-		})(&plugin.Exchange{Request: r})
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,8 +227,8 @@ func TestDanmakuConcurrentCueSelectionAndRecording(t *testing.T) {
 				}
 				read := make(chan struct{})
 				go func() {
-					second <- callMobile(t, p, dmRequest(t.Context(), 200, 2), func(e *plugin.Exchange) (*http.Response, error) {
-						e.Request.Body.Close()
+					second <- callMobile(t, p, dmRequest(t.Context(), 200, 2), func(r *http.Request) (*http.Response, error) {
+						r.Body.Close()
 						response := dmResponse()
 						response.Body = &beforeReadBody{ReadCloser: response.Body, before: func() { close(read) }}
 						return response, nil

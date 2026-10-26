@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -19,12 +20,18 @@ func TestManualCuesRetainClickActionWithoutAutomaticMarker(t *testing.T) {
 		t.Run(content, func(t *testing.T) {
 			budget := membuffer.NewBudget(1 << 20)
 			original := append(AppendString(nil, 99, "unknown preserved"), windowElement(1000, "ordinary comment")...)
-			response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}
+			rawResponse := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}
+			response := plugin.NewResponse(rawResponse, budget)
 			ads := []timeline.Segment{{Start: 10, End: 200, Summary: "推广降噪耳机"}}
 			message := ParseDanmaku(original, timeline.SegmentWindow(1))
 			result := message.Inject(response, 200, ads, content, budget)
-			payload, view, ok := ReadResponse(response, budget)
-			if !ok || !bytes.Equal(payload, append(bytes.Clone(original), Airborne(200, 12000, 200000, content)...)) || bytes.Contains(payload, []byte(AutomaticCueText)) || result.Added != 1 {
+			decoded, ok := ReadResponse(response)
+			if !ok {
+				t.Fatal("injected response could not be read")
+			}
+			defer decoded.Close()
+			payload := decoded.Payload()
+			if !bytes.Equal(payload, append(bytes.Clone(original), Airborne(200, 12000, 200000, content)...)) || bytes.Contains(payload, []byte(AutomaticCueText)) || result.Added != 1 {
 				t.Fatalf("manual injection lost original data or enabled automatic seeking: %+v", result)
 			}
 			var gotText, action string
@@ -52,8 +59,8 @@ func TestManualCuesRetainClickActionWithoutAutomaticMarker(t *testing.T) {
 			if again.Added != 0 || !reflect.DeepEqual(again.Cues, []timeline.Cue{{At: 12000, End: 200000}}) {
 				t.Fatalf("manual cue was not recognized on reread: %+v", again)
 			}
-			view.Close()
-			response.Body.Close()
+			decoded.Close()
+			response.Close()
 			if budget.Status().Used != 0 {
 				t.Fatal("manual response retained body memory")
 			}

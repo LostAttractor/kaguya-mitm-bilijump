@@ -30,21 +30,25 @@ After setting up a Go workspace containing dae and this plugin, run the offline 
 
 ```sh
 make test
-make check                       # formatting, go vet, full race tests
-make fuzz FUZZTIME=30s            # runs each target for 30 seconds
+make check
+make fuzz FUZZTIME=30s
 ```
 
-`make fmt` recursively normalizes Go formatting; `TEST_ARGS` can pass test filters or coverage flags. Fuzz tests check protobuf raw-byte preservation, short-window trimming, body memory release, ad intervals and millisecond rounding boundaries; failing inputs are saved by Go in the corresponding package's `testdata/fuzz` for reproduction.
+`make check` checks formatting and runs go vet and full race tests; the fuzz command above runs each target for 30 seconds. `make fmt` recursively normalizes Go formatting; `TEST_ARGS` can pass test filters or coverage flags. Fuzz tests check protobuf raw-byte preservation, short-window trimming, body memory release, ad intervals and millisecond rounding boundaries; failing inputs are saved by Go in the corresponding package's `testdata/fuzz` for reproduction.
 
 | Directory / entry point | Responsibility |
 | --- | --- |
 | [bilijump.go](bilijump.go) | Public `Plugin`, `Configure` and `Commands`, keeping the host import path stable |
 | [internal/engine](internal/engine) | Plugin configuration and lifecycle, task scheduling, subtitle / ASR / model requests, caches, delivery status and CLI |
-| [internal/biliwire](internal/biliwire) | Bilibili protobuf, HTTP / gRPC encoding and decoding, and danmaku message reading/writing |
+| [internal/biliwire](internal/biliwire) | Bilibili protobuf, unary success checks and SDK codec adaptation, and danmaku message reading/writing |
 | [internal/timeline](internal/timeline) | Ad interval validation and merging, video duration and skip time calculation |
 | [internal/session](internal/session) | Cookie selection, client isolation, expiry and persistence |
 | [docs](docs), [examples](examples) | Usage guide and example configuration |
 
 The root package only connects the host interface to `engine`; `engine` composes the three internal feature packages, and `biliwire` uses `timeline` to compute danmaku times. Feature packages do not depend on `engine`. Unit tests live in the same directory as their implementation, host integration tests for the public entry point are in the root directory, real-host integration tests for cross-generation state are in `internal/engine`, and shared cache fixtures are in `internal/engine/testdata`.
+
+HTTP content decoding and gRPC frame reading/writing use the host's `component/plugin/codec`; all wire, decoded, and compression workspaces share the body budget. The raw request snapshot is capped at 64 KiB, and the raw response and decompressed data/messages at 4 MiB. Business logic handles only unary calls: after full decoding it confirms exactly one message, and after the real EOF it rechecks `Grpc-Status` in the current response headers and trailers; a missing status stays compatible, while a nonzero status, multiple messages, unknown encoding, truncation, read errors, or insufficient budget all keep the original representation and trigger no business side effects of the response. HTTP accepts only identity/gzip; compressed frames default to gzip for compatibility only when `Grpc-Encoding` is absent, without overriding an explicit encoding.
+
+`biliwire.ReadResponse` returns a `*codec.Message` that the caller closes, and `Payload()` is a borrowed slice; the request message must be kept across `next` until response observation ends. `ReadMessage` and `DecodeHTTP` consume the budget `View` passed in, including on failure paths. `WriteResponse` assembles a flag=0 frame within budget via `GRPCFrame`, and on success replaces the representation, removes `Grpc-Encoding`, and disables caching. Compression workspaces need extra budget; a 1 MiB budget sufficient for small identity messages does not guarantee decompression. On rejection, the original bytes are replayed, and the budget is not raised automatically.
 
 External responses are validated at protocol/API entry points, and internal flows use validated data; configuration is validated once in `Configure`. Tests use offline fixtures and do not call real accounts or paid models. Media slicing integration tests use the local ffmpeg to generate real small audio files; they are explicitly skipped when ffmpeg is missing, and must actually be run when accepting the ASR feature.

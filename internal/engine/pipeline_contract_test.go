@@ -4,61 +4,120 @@ package engine
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
 type trailerAtEOF struct {
 	io.ReadCloser
-	trailer http.Header
+	response *http.Response
 }
 
 func (b trailerAtEOF) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err == io.EOF {
-		b.trailer.Set("Grpc-Status", "13")
+		b.response.Trailer = http.Header{"Grpc-Status": {"13"}}
 	}
 	return n, err
 }
 
-func TestGRPCTrailerFailureAfterBodyRead(t *testing.T) {
-	for _, kind := range []string{"danmaku", "playback", "chronos"} {
-		t.Run(kind, func(t *testing.T) {
-			p := newTestPlugin(t, testConfig(t))
-			payload := []byte{}
-			switch kind {
-			case "playback":
-				payload = nestedMessage(1, biliwire.AppendNumber(nil, 3, 720000))
-			case "chronos":
-				payload = nestedMessage(2, biliwire.AppendString(biliwire.AppendString(nil, 1, "45b564f5ba1fdd3746406937059addd8"), 2, "https://example.com/resource.zip"))
-			}
-			raw := frame(payload, false)
-			response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Trailer: make(http.Header)}
-			response.Body = trailerAtEOF{io.NopCloser(bytes.NewReader(raw)), response.Trailer}
-			switch kind {
-			case "danmaku":
-				if result := prepareDanmaku(response, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); result.Window.Valid() || result.Added != 0 {
-					t.Fatal("error arriving in trailers became a successful danmaku response")
+type errorAtEOF struct {
+	io.ReadCloser
+	err error
+}
+
+func (b errorAtEOF) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		err = b.err
+	}
+	return n, err
+}
+
+func TestGRPCUnaryFailurePreservesResponse(t *testing.T) {
+	for _, kind := range []string{"danmaku", "playback", "mobile-view", "chronos"} {
+		for _, failure := range []string{"late-trailer", "multiple-frames", "HTTP-budget", "gRPC-budget", "source-error"} {
+			t.Run(kind+"/"+failure, func(t *testing.T) {
+				p := newTestPlugin(t, testConfig(t))
+				p.budget = membuffer.NewBudget(16 << 20)
+				payload := []byte{}
+				switch kind {
+				case "playback":
+					payload = nestedMessage(1, biliwire.AppendNumber(nil, 3, 720000))
+				case "mobile-view":
+					payload = viewMetadataFixture(100)
+				case "chronos":
+					payload = nestedMessage(2, biliwire.AppendString(biliwire.AppendString(nil, 1, "45b564f5ba1fdd3746406937059addd8"), 2, "https://example.com/resource.zip"))
 				}
-			case "playback":
-				p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playViewPath, response)
-				if len(p.metadata) != 0 {
-					t.Fatal("failed playback response populated metadata")
+				raw := frame(zipped(payload), true)
+				if failure == "multiple-frames" {
+					raw = append(raw, frame(payload, false)...)
 				}
-			case "chronos":
-				p.rewriteChronos(response, "bili")
-			}
-			got, err := io.ReadAll(response.Body)
-			response.Body.Close()
-			if err != nil || !bytes.Equal(got, raw) || response.Trailer.Get("Grpc-Status") != "13" {
-				t.Fatal("failed upstream response was changed")
-			}
-		})
+				header := http.Header{"Content-Type": {"application/grpc"}, "Grpc-Encoding": {"gzip"}, "Etag": {"original"}}
+				if failure != "gRPC-budget" {
+					raw = zipped(raw)
+					header.Set("Content-Encoding", "gzip")
+				}
+				if failure == "HTTP-budget" || failure == "gRPC-budget" {
+					p.budget = membuffer.NewBudget(1 << 20)
+				}
+				response := &http.Response{StatusCode: 200, Header: header.Clone(), Trailer: http.Header{"Grpc-Status": {"0"}}, Body: io.NopCloser(bytes.NewReader(raw))}
+				var wantErr error
+				if failure == "late-trailer" {
+					response.Body = trailerAtEOF{response.Body, response}
+				}
+				if failure == "source-error" {
+					wantErr = errors.New("upstream EOF failure")
+					response.Body = errorAtEOF{response.Body, wantErr}
+				}
+				controlled := plugin.NewResponse(response, p.budget)
+				defer controlled.Close()
+				controlled.SetDelivery(plugin.DeliveryStreaming)
+				switch kind {
+				case "danmaku":
+					if result := prepareDanmaku(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); result.Window.Valid() || result.Added != 0 {
+						t.Fatal("failed unary response became a successful danmaku response")
+					}
+				case "playback":
+					p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playViewPath, controlled)
+				case "mobile-view":
+					p.observeMobileView("client", "", biliwire.AppendNumber(nil, 1, 100), controlled)
+				case "chronos":
+					p.rewriteChronos(controlled, "bili")
+				}
+				if len(p.metadata) != 0 || len(p.entries) != 0 || len(p.queue) != 0 {
+					t.Fatal("failed unary response created business state")
+				}
+				wire, delivery, err := controlled.TakeHTTP()
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := io.ReadAll(wire.Body)
+				wire.Body.Close()
+				wantTrailer := "0"
+				if failure == "late-trailer" {
+					wantTrailer = "13"
+				}
+				if !errors.Is(err, wantErr) || !bytes.Equal(got, raw) || wire.Trailer.Get("Grpc-Status") != wantTrailer || !reflect.DeepEqual(wire.Header, header) || delivery != plugin.DeliveryStreaming {
+					t.Fatalf("failed upstream response changed: err=%v trailer=%v", err, wire.Trailer)
+				}
+				if (failure == "HTTP-budget" || failure == "gRPC-budget") && p.budget.Status().Denied == 0 {
+					t.Fatal("compressed scratch was not charged to the shared budget")
+				}
+				if p.budget.Status().Used != 0 {
+					t.Fatalf("failed unary response retained memory: %+v", p.budget.Status())
+				}
+			})
+		}
 	}
 }
 

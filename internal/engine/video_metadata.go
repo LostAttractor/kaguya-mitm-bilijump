@@ -14,6 +14,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/component/plugin"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -194,12 +195,13 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 
 // A known singular field must not be duplicated or encoded with another wire
 // type. Unknown fields are retained by the response snapshot, not re-encoded.
-func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path string, response *http.Response) {
-	payload, view, ok := biliwire.ReadResponse(response, p.budget)
-	defer view.Close()
+func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path string, response *plugin.Response) {
+	message, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return
 	}
+	defer message.Close()
+	payload := message.Payload()
 	// PlayViewReply.video_info and PlayViewUniteReply.vod_info both use
 	// timelength=3, in milliseconds. This is the requested CID's media length.
 	info, ok := biliwire.Bytes(payload, 1)
@@ -238,12 +240,13 @@ func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path
 	p.recordMetadata(source, cookie, v, observedMetadata{Duration: float64(ms) / 1000})
 }
 
-func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *http.Response) {
-	payload, view, ok := biliwire.ReadResponse(response, p.budget)
-	defer view.Close()
+func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *plugin.Response) {
+	message, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return
 	}
+	defer message.Close()
+	payload := message.Payload()
 	arc, ok := biliwire.Bytes(payload, 1)
 	if !ok {
 		return
