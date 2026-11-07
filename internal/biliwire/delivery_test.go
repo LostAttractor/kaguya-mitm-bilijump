@@ -22,7 +22,7 @@ func TestManualCuesRetainClickActionWithoutAutomaticMarker(t *testing.T) {
 			original := append(AppendString(nil, 99, "unknown preserved"), windowElement(1000, "ordinary comment")...)
 			rawResponse := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}
 			response := plugin.NewResponse(rawResponse, budget)
-			ads := []timeline.Segment{{Start: 10, End: 200, Summary: "推广降噪耳机"}}
+			ads := []timeline.Segment{{Start: 10, End: 200, ProductName: "合成耳机", Summary: "推广降噪耳机"}}
 			message := ParseDanmaku(original, timeline.SegmentWindow(1))
 			result := message.Inject(response, 200, ads, content, budget)
 			decoded, ok := ReadResponse(response)

@@ -16,7 +16,7 @@ import (
 const (
 	MaxSegments     = 128
 	MaxVideoSeconds = 24 * 60 * 60
-	// MaxSummaryRunes 是单个广告区间摘要的字符上限。
+	// MaxSummaryRunes bounds each product name or description.
 	MaxSummaryRunes = 160
 	// summarySeparator 连接合并区间的不同摘要片段。
 	summarySeparator = "；"
@@ -24,20 +24,33 @@ const (
 
 // Segment is an advertisement interval in seconds on the original video timeline.
 type Segment struct {
-	Start   float64 `json:"start_time"`
-	End     float64 `json:"end_time"`
-	Summary string  `json:"ad_content,omitempty"`
+	Start       float64 `json:"start_time"`
+	End         float64 `json:"end_time"`
+	ProductName string  `json:"product_name,omitempty"`
+	Summary     string  `json:"ad_content,omitempty"`
+}
+
+// Description combines optional product and summary text for display.
+func (s Segment) Description() string {
+	if s.ProductName == "" {
+		return s.Summary
+	}
+	if s.Summary == "" {
+		return s.ProductName
+	}
+	return s.ProductName + " — " + s.Summary
 }
 
 // Both model responses and persisted results require explicit timestamps.
 // json.Number accepts numeric seconds and quoted numbers without turning a
 // missing or null field into a valid zero-second start.
-// 摘要只是附加信息: 缺失、null 或非字符串都按空摘要处理, 不废掉有效广告。
+// Missing or malformed optional descriptions do not invalidate good intervals.
 func (s *Segment) UnmarshalJSON(data []byte) error {
 	var value struct {
-		Start   json.Number     `json:"start_time"`
-		End     json.Number     `json:"end_time"`
-		Summary json.RawMessage `json:"ad_content"`
+		Start       json.Number     `json:"start_time"`
+		End         json.Number     `json:"end_time"`
+		ProductName json.RawMessage `json:"product_name"`
+		Summary     json.RawMessage `json:"ad_content"`
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
@@ -47,9 +60,10 @@ func (s *Segment) UnmarshalJSON(data []byte) error {
 	if startErr != nil || endErr != nil {
 		return errors.New("advertisement timestamps must be numeric seconds")
 	}
-	var summary string
+	var productName, summary string
+	_ = json.Unmarshal(value.ProductName, &productName)
 	_ = json.Unmarshal(value.Summary, &summary)
-	*s = Segment{Start: start, End: end, Summary: joinSummary(summary)}
+	*s = Segment{Start: start, End: end, ProductName: joinSummary(productName), Summary: joinSummary(summary)}
 	return nil
 }
 
@@ -108,15 +122,17 @@ func Normalize(ads []Segment, duration float64) ([]Segment, error) {
 		return nil, err
 	}
 	for i := range ads {
+		ads[i].ProductName = joinSummary(ads[i].ProductName)
 		ads[i].Summary = joinSummary(ads[i].Summary)
 	}
 	slices.SortFunc(ads, func(a, b Segment) int {
-		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End), strings.Compare(a.Summary, b.Summary))
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End), strings.Compare(a.Summary, b.Summary), strings.Compare(a.ProductName, b.ProductName))
 	})
 	merged := ads[:0]
 	for _, ad := range ads {
 		if n := len(merged); n > 0 && ad.Start <= merged[n-1].End {
 			merged[n-1].End = max(merged[n-1].End, ad.End)
+			merged[n-1].ProductName = joinSummary(merged[n-1].ProductName, ad.ProductName)
 			merged[n-1].Summary = joinSummary(merged[n-1].Summary, ad.Summary)
 		} else {
 			merged = append(merged, ad)

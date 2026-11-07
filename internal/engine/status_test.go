@@ -35,7 +35,7 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		}
 		return jsonResponse(map[string]any{
 			"usage":   map[string]any{"total_tokens": 123, "prompt_tokens_details": map[string]int{"cached_tokens": 0}},
-			"choices": []any{map[string]any{"message": map[string]string{"content": `{"ads":[{"start_time":10.125,"end_time":20,"ad_content":"推广降噪耳机"},{"start_time":290,"end_time":295.5}]}`}}},
+			"choices": []any{map[string]any{"message": map[string]string{"content": `{"ads":[{"start_time":10.125,"end_time":20,"product_name":"合成耳机","ad_content":"推广降噪耳机"},{"start_time":290,"end_time":295.5,"product_name":"合成课程"}]}`}}},
 		}), nil
 	}, nil))
 	state := p.enqueue("192.0.2.1", "SESSDATA=secret-session", biliwire.Video{Aid: 100, CID: 200})
@@ -77,7 +77,7 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	if snapshot.Running != 0 || snapshot.Cached != 1 || snapshot.Totals.Succeeded != 1 || snapshot.Totals.Injected != 2 || snapshot.Totals.Failed != 0 {
 		t.Fatalf("wrong completed counts: %+v", snapshot)
 	}
-	wantSegments := []timeline.Segment{{Start: 10.125, End: 20, Summary: "推广降噪耳机"}, {Start: 290, End: 295.5}}
+	wantSegments := []timeline.Segment{{Start: 10.125, End: 20, ProductName: "合成耳机", Summary: "推广降噪耳机"}, {Start: 290, End: 295.5, ProductName: "合成课程"}}
 	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Ads != 2 || !reflect.DeepEqual(snapshot.Tasks[0].Segments, wantSegments) {
 		t.Fatalf("completed report lost ad intervals: %+v", snapshot)
 	}
@@ -94,10 +94,14 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 		t.Fatalf("JSON confused missing usage with zero: %s", detail)
 	}
 	text := renderReport(decoded)
-	for _, want := range []string{"Model tokens: cached=0; total=123", "Ad 00:10.125–00:20: 推广降噪耳机"} {
+	for _, want := range []string{"Model tokens: cached=0; total=123", "Ad 00:10.125–00:20: 合成耳机 — 推广降噪耳机", "Ad 04:50–04:55.5: 合成课程"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in status:\n%s", want, text)
 		}
+	}
+	decoded.Tasks[0].Segments[0].ProductName = ""
+	if !strings.Contains(renderReport(decoded), "Ad 00:10.125–00:20: 推广降噪耳机") {
+		t.Fatal("description-only status changed")
 	}
 	snapshot.Tasks[0].Segments[0].Start = 99
 	if got := p.Report().(report).Tasks[0].Segments; !reflect.DeepEqual(got, wantSegments) {

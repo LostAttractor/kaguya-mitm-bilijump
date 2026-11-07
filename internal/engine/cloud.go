@@ -182,7 +182,7 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 		result.Msg = "识别到广告"
 	}
 	for _, ad := range ads {
-		result.Ads = append(result.Ads, cloudAd{Start: ad.Start, End: ad.End, AdContent: ad.Summary})
+		result.Ads = append(result.Ads, cloudAd{Start: ad.Start, End: ad.End, ProductName: ad.ProductName, AdContent: ad.Summary})
 	}
 	data, _ := json.Marshal(result) // All intervals were already validated.
 	writeStarted := time.Now()

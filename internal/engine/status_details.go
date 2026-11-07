@@ -110,8 +110,8 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 		lines = append(lines, "Model tokens: "+strings.Join(counts, "; "))
 	}
 	for _, ad := range task.Segments {
-		if ad.Summary != "" {
-			lines = append(lines, fmt.Sprintf("Ad %s–%s: %s", videoTimestamp(ad.Start), videoTimestamp(ad.End), ad.Summary))
+		if description := ad.Description(); description != "" {
+			lines = append(lines, fmt.Sprintf("Ad %s–%s: %s", videoTimestamp(ad.Start), videoTimestamp(ad.End), description))
 		}
 	}
 	if policy := playbackDescription(task.taskStatus); policy != "" {

@@ -33,8 +33,8 @@ func TestParseRecognitionResponse(t *testing.T) {
 			t.Errorf("accepted invalid result %s", content)
 		}
 	}
-	ads, needContext, err := parseRecognitionResponse("```json\n" + `{"ads":[{"start_time":"15","end_time":"25"},{"start_time":10,"end_time":20}]}` + "\n```")
-	if err != nil || needContext != nil || !slices.Equal(ads, []timeline.Segment{{Start: 10, End: 25}}) {
+	ads, needContext, err := parseRecognitionResponse("```json\n" + `{"ads":[{"start_time":"15","end_time":"25","product_name":"耳机","ad_content":"介绍降噪"},{"start_time":10,"end_time":20,"product_name":" 耳机 ","ad_content":"耳机推广"}],"msg":"识别到广告"}` + "\n```")
+	if err != nil || needContext != nil || !slices.Equal(ads, []timeline.Segment{{Start: 10, End: 25, ProductName: "耳机", Summary: "耳机推广；介绍降噪"}}) {
 		t.Fatalf("interval normalization failed: %v %v %v", ads, needContext, err)
 	}
 	for _, tc := range []struct {
