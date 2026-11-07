@@ -540,7 +540,7 @@ func prepareDanmaku(response *plugin.Response, cid, index uint64, ads []timeline
 	if message == nil {
 		return biliwire.DanmakuResult{}
 	}
-	return message.Inject(response, cid, ads, biliwire.AutomaticCueText, testBodyMemory)
+	return message.Inject(response, cid, ads, ads, biliwire.AutomaticCueText, testBodyMemory)
 }
 
 func injectResponse(response *plugin.Response, cid, index uint64, ads []timeline.Segment) int {

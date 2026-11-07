@@ -147,7 +147,8 @@ func TestShortWindowFiltersAndInjectsAtomically(t *testing.T) {
 			if message == originalMessage || originalMessage.Window() != timeline.SegmentWindow(1) {
 				t.Fatal("prefix was not prepared")
 			}
-			result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 40}, {Start: 45, End: 65}}, AutomaticCueText, budget)
+			ads := []timeline.Segment{{Start: 20, End: 40}, {Start: 45, End: 65}}
+			result := message.Inject(response, 200, ads, ads, AutomaticCueText, budget)
 			wire, _, err := response.TakeHTTP()
 			if err != nil {
 				t.Fatal(err)

@@ -36,7 +36,8 @@ func FuzzDanmakuWindow(f *testing.F) {
 		budget := membuffer.NewBudget(512 << 10)
 		rawResponse := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(payload, false)))}
 		response := plugin.NewResponse(rawResponse, budget)
-		result := message.Inject(response, 200, []timeline.Segment{{Start: 20, End: 65}}, AutomaticCueText, budget)
+		ads := []timeline.Segment{{Start: 20, End: 65}}
+		result := message.Inject(response, 200, ads, ads, AutomaticCueText, budget)
 		wire, _, err := response.TakeHTTP()
 		if err != nil {
 			t.Fatal(err)

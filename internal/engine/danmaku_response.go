@@ -78,16 +78,17 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 		message = original
 	}
 	snapshot := active.snapshot()
-	var ads []timeline.Segment
+	var ads, pending []timeline.Segment
 	delivery := active.result
 	if policy.content != "" && r.Context().Err() == nil {
-		ads = progress.pendingAds(active.advertisements(), message.Window())
+		ads = active.advertisements()
+		pending = progress.pendingAds(ads, message.Window())
 	}
 	p.mu.Unlock()
-	if delivery != nil && !delivery.Valid() {
-		ads = nil
+	if r.Context().Err() != nil || delivery != nil && !delivery.Valid() {
+		ads, pending = nil, nil
 	}
-	result := message.Inject(response, info.video.CID, ads, policy.content, p.budget)
+	result := message.Inject(response, info.video.CID, pending, ads, policy.content, p.budget)
 	if result.Added > 0 {
 		p.mu.Lock()
 		p.totals.Injected += uint64(result.Added)

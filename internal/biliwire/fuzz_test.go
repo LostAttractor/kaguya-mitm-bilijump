@@ -43,9 +43,18 @@ func FuzzDanmakuPreservation(f *testing.F) {
 			t.Fatal("valid fixture frame could not be read")
 		}
 		defer decoded.Close()
-		var result DanmakuResult
+		ads := []timeline.Segment{{Start: 10, End: 20, ProductName: "合成产品", Summary: "合成推广"}}
+		var addition []byte
 		if message := ParseDanmaku(decoded.Payload(), timeline.SegmentWindow(1)); message != nil {
-			result = message.Inject(controlled, 200, []timeline.Segment{{Start: 10, End: 20}}, AutomaticCueText, budget)
+			if !message.result.Closed {
+				if !message.existing["airborne:20000"] {
+					addition = append(addition, Airborne(200, 12000, 20000, AutomaticCueText)...)
+				}
+				if !message.existing["notice:910000000000020000"] {
+					addition = append(addition, landingNotice(ads[0], 20000)...)
+				}
+			}
+			message.Inject(controlled, 200, ads, ads, AutomaticCueText, budget)
 		}
 		wire, _, err := controlled.TakeHTTP()
 		if err != nil {
@@ -57,14 +66,14 @@ func FuzzDanmakuPreservation(f *testing.F) {
 		if err != nil || budget.Status().Used != 0 {
 			t.Fatalf("response read or ownership failure: err=%v budget=%+v", err, budget.Status())
 		}
-		if result.Added == 0 {
+		if len(addition) == 0 {
 			if !bytes.Equal(got, original) {
 				t.Fatal("unmodified response lost its original bytes")
 			}
 		} else {
 			out, err := decodeFixture(t, got, response.Header)
-			if err != nil || !bytes.Equal(out, append(bytes.Clone(payload), Airborne(200, 12000, 20000, AutomaticCueText)...)) {
-				t.Fatal("injection changed original protobuf fields or added an unexpected cue")
+			if err != nil || !bytes.Equal(out, append(bytes.Clone(payload), addition...)) {
+				t.Fatal("injection changed original protobuf fields or added unexpected elements")
 			}
 		}
 	})

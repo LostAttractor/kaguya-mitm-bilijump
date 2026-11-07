@@ -290,3 +290,37 @@ func TestDanmakuStableOriginalCueAcrossWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestPartialDanmakuLandingNoticeAfterReturnedCue(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	video := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", video)
+	state := p.enqueueKey(key, "", video, 0)
+	p.mu.Lock()
+	state.State, state.Duration = statePartial, 720
+	state.RecognitionWindow = timeline.Window{End: 360000}
+	state.FinishedAt, state.expires = time.Now(), time.Now().Add(time.Hour)
+	state.recordRecognition([]timeline.Segment{{Start: 300, End: 420, ProductName: "合成耳机", Summary: "介绍降噪"}}, state.expires, true)
+	close(state.done)
+	p.mu.Unlock()
+	progress := p.beginDanmaku(key)
+	for _, window := range []timeline.Window{{Start: 300000, End: 315000}, {Start: 420000, End: 435000}} {
+		request := biliwire.DMRequest{PS: window.Start, PE: window.End, PullMode: 1}
+		r := rangeRequest(t, video.CID, request)
+		response := plugin.NewResponse(rangeResponse(nil), p.budget)
+		info := interceptedRequest{video: video, danmaku: request}
+		if got := p.processDanmaku(r, response, info, time.Now(), progress, [32]byte{}); got != window {
+			t.Fatalf("wrong returned window: %+v", got)
+		}
+		payload := readProgress(t, takeResponse(t, response))
+		landing := window.Start == 420000
+		if bytes.Contains(payload, []byte(biliwire.AutomaticCueText)) ||
+			bytes.Contains(payload, []byte(biliwire.ManualCueText)) == landing ||
+			bytes.Contains(payload, []byte("广告内容：合成耳机 — 介绍降噪")) != landing {
+			t.Fatalf("partial cue/notice mismatch in %+v", window)
+		}
+		if p.Report().(report).Totals.Injected != 1 || len(progress.cues) != 1 {
+			t.Fatal("landing notice counted as another jump opportunity")
+		}
+	}
+}

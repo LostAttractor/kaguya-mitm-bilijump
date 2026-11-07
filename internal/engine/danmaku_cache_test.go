@@ -23,14 +23,13 @@ import (
 
 func cachedResponseData(t *testing.T, response *http.Response) ([]uint64, []uint64, []timeline.Cue) {
 	t.Helper()
-	raw, err := io.ReadAll(response.Body)
-	response.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := decodeFixture(t, raw, response.Header)
-	if err != nil || !bytes.Contains(payload, []byte("unknown preserved")) {
-		t.Fatalf("lost protobuf data: %v", err)
+	return cachedPayloadData(t, readProgress(t, response))
+}
+
+func cachedPayloadData(t *testing.T, payload []byte) ([]uint64, []uint64, []timeline.Cue) {
+	t.Helper()
+	if !bytes.Contains(payload, []byte("unknown preserved")) {
+		t.Fatal("lost protobuf data")
 	}
 	var comments []uint64
 	biliwire.Fields(payload, func(num protowire.Number, kind protowire.Type, value []byte) {
@@ -47,8 +46,7 @@ func cachedResponseData(t *testing.T, response *http.Response) ([]uint64, []uint
 	if !valid {
 		t.Fatal("invalid partition table")
 	}
-	response.Body = io.NopCloser(bytes.NewReader(raw))
-	return rules, comments, readCues(t, response)
+	return rules, comments, parseCues(t, payload)
 }
 
 func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
@@ -99,7 +97,7 @@ func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
 			}
 			for i := 1; i < len(plan)-1; i++ {
 				if plan[i] == 45000 {
-					cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 45, End: 65}})
+					cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 45, End: 65, ProductName: "合成耳机", Summary: "介绍降噪"}})
 				}
 				request := rangeRequest(t, 200, biliwire.DMRequest{Index: 0, PS: plan[i], PE: plan[i+1], PullMode: 1})
 				request.Header.Set("X-Bili-Trace-Id", "later-request")
@@ -107,7 +105,12 @@ func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
 				if plan[i+1] <= firstEnd && response.Header.Get("Set-Cookie") != "" {
 					t.Fatal("cached response replayed upstream response headers")
 				}
-				rules, part, gotCues := cachedResponseData(t, response)
+				payload := readProgress(t, response)
+				wantNotice := plan[i] <= 65000 && 65000 < plan[i+1]
+				if bytes.Contains(payload, []byte("广告内容：合成耳机 — 介绍降噪")) != wantNotice {
+					t.Fatalf("cached landing notice in %d..%d", plan[i], plan[i+1])
+				}
+				rules, part, gotCues := cachedPayloadData(t, payload)
 				if len(rules) != 0 {
 					t.Fatal("cached explicit range returned a stale partition table")
 				}
@@ -127,7 +130,11 @@ func TestDanmakuCacheReusesOriginalCommentsWithFreshCues(t *testing.T) {
 			if requests != wantRequests || !reflect.DeepEqual(comments, []uint64{10000, 40000, 70000, 350000}) {
 				t.Fatalf("firstEnd=%d upstream=%d comments=%v", firstEnd, requests, comments)
 			}
-			dm := p.Report().(report).Tasks[0].Danmaku
+			report := p.Report().(report)
+			if report.Totals.Injected != 1 {
+				t.Fatalf("landing notice counted as a cue: %+v", report.Totals)
+			}
+			dm := report.Tasks[0].Danmaku
 			if dm.ContiguousThrough != 360 || dm.Ads[0].State != "cue_returned" {
 				t.Fatalf("cached delivery not recorded: %+v", dm)
 			}

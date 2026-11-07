@@ -17,6 +17,7 @@ const (
 	AutomaticCueText     = "空指部已就位"
 	AdvertisementCueText = "该视频可能为广告视频，点击跳过"
 	ManualCueText        = "疑似广告片段，点击跳过"
+	landingNoticeIDBase  = uint64(910000000000000000)
 )
 
 // DanmakuResult describes cues present in the response, without claiming client playback.
@@ -60,6 +61,12 @@ func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
 		elem, _ := protowire.ConsumeBytes(value)
 		possibleCue := false
 		if !Fields(elem, func(num protowire.Number, kind protowire.Type, value []byte) {
+			if num == 12 && kind == protowire.BytesType {
+				id, _ := protowire.ConsumeString(value)
+				if number, err := strconv.ParseUint(id, 10, 64); err == nil && number >= landingNoticeIDBase && number <= landingNoticeIDBase+timeline.MaxVideoSeconds*1000 {
+					existing["notice:"+id] = true
+				}
+			}
 			if num == 10 && kind == protowire.BytesType {
 				action, _ := protowire.ConsumeString(value)
 				existing[action] = true
@@ -91,8 +98,8 @@ func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
 
 func (m *DanmakuMessage) Window() timeline.Window { return m.result.Window }
 
-// Inject adds normalized advertisement cues, retaining every original protobuf field.
-func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
+// Inject adds pending cues and landing descriptions, retaining original fields.
+func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
 	if result.Closed {
 		return result
@@ -102,7 +109,7 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, ads []tim
 	continuations := 0
 	// Recognition can finish while the upstream body is being read. Consult
 	// the result immediately before constructing cues, without adding a wait.
-	for _, ad := range ads {
+	for _, ad := range pending {
 		cue, ok := result.Window.Cue(ad)
 		if !ok || m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] {
 			continue
@@ -118,10 +125,25 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, ads []tim
 		added = append(added, cue)
 		m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] = true
 	}
+	cueBytes := len(addition)
+	for _, ad := range ads {
+		end := uint64(ad.End * 1000)
+		key := "notice:" + strconv.FormatUint(landingNoticeIDBase+end, 10)
+		if end < result.Window.Start || end >= result.Window.End || m.existing[key] {
+			continue
+		}
+		addition = append(addition, landingNotice(ad, end)...)
+		m.existing[key] = true
+	}
 	if len(addition) == 0 && m.original == nil {
 		return result
 	}
-	if !WriteResponse(response, budget, m.payload, addition) {
+	written := WriteResponse(response, budget, m.payload, addition)
+	if !written && len(addition) > cueBytes && (cueBytes > 0 || m.original != nil) {
+		// Optional descriptions must not prevent useful cues or subdivision.
+		written = WriteResponse(response, budget, m.payload, addition[:cueBytes])
+	}
+	if !written {
 		if m.original != nil {
 			return *m.original
 		}
@@ -131,6 +153,25 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, ads []tim
 	result.Continuations = continuations
 	result.Cues = append(result.Cues, added...)
 	return result
+}
+
+func landingNotice(ad timeline.Segment, at uint64) []byte {
+	text := ad.Description()
+	if text == "" {
+		return nil
+	}
+	text = "广告内容：" + text
+	if runes := []rune(text); len(runes) > timeline.MaxSummaryRunes {
+		text = string(runes[:timeline.MaxSummaryRunes-1]) + "…"
+	}
+	id := landingNoticeIDBase + at
+	var elem []byte
+	for _, field := range [][2]uint64{{1, id}, {2, at}, {3, 1}, {4, 25}, {5, 0xffffff}} {
+		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
+	}
+	elem = AppendString(elem, 7, text)
+	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))
+	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)
 }
 
 // Airborne encodes a mobile cue using millisecond timestamps and the Chronos text contract.
