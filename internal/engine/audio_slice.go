@@ -86,27 +86,22 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 	args := []string{
 		"-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
 		"-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "1",
-		"-protocol_whitelist", "http,tcp", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0", "-ignore_chapters", "1",
 		"-err_detect", "explode",
 	}
-	// AAC seek 需要解码预滚，直接从目标点 seek 会丢首帧；只多解码最多两秒再精确裁剪。
-	seek := max(0, window.Start-2)
+	// Preserve media PTS; AAC packet durations need not equal decoded sample counts.
+	start := int64(math.Round(window.Start * audioSampleRate))
+	seek := max(int64(0), start-2*audioSampleRate)
+	args = append(args, "-copyts", "-seek_timestamp", "1")
 	if seek > 0 {
-		args = append(args, "-ss", strconv.FormatFloat(seek, 'f', 9, 64))
+		args = append(args, "-ss", strconv.FormatFloat(float64(seek)/audioSampleRate, 'f', 9, 64))
 	}
-	args = append(args, "-i", localURL, "-ss", strconv.FormatFloat(window.Start-seek, 'f', 9, 64),
-		"-t", strconv.FormatFloat(float64(samples)/audioSampleRate, 'f', 9, 64),
+	filter := fmt.Sprintf("asetpts=PTS-round(%d/(%d*TB)),aresample=%d:async=1:first_pts=0:min_comp=0:min_hard_comp=0,atrim=start_sample=%d:end_sample=%d,asetpts=PTS-STARTPTS",
+		seek, audioSampleRate, audioSampleRate, start-seek, start-seek+samples)
+	args = append(args, "-i", localURL, "-af", filter,
 		"-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "1", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
-	cmd := exec.CommandContext(ctx, binaryPath, args...)
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		key = strings.ToLower(key)
-		if key != "ffreport" && !strings.HasSuffix(key, "_proxy") {
-			cmd.Env = append(cmd.Env, entry)
-		}
-	}
-	cmd.Stdout = audioOutput{buffer: &output, cancel: cancel}
-	cmd.Stderr = io.Discard
+	cmd := audioCommand(ctx, binaryPath, args...)
+	writer := audioOutput{buffer: &output, cancel: cancel}
+	cmd.Stdout = writer
 	if err := cmd.Run(); err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			return nil, cause
@@ -117,9 +112,44 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 		return nil, cause
 	}
 	if int64(output.Len()) != wavBytes {
-		return nil, &failure{kind: "invalid_response", message: "decoded audio sample count does not match the requested window"}
+		actual := int64(output.Len()-len(header)) / 2
+		end, err := p.audioEnd(ctx, source, localURL)
+		if err != nil {
+			return nil, err
+		}
+		// Rounding the source and resampled endpoints can differ by one sample.
+		if (output.Len()-len(header))%2 != 0 || end > start+samples || actual < max(int64(0), end-start)-1 {
+			return nil, &failure{kind: "invalid_response", message: fmt.Sprintf("incomplete audio window: expected=%d decoded=%d track_end=%d samples", samples, actual, end)}
+		}
+		var silence [audioRangeChunk]byte
+		for int64(output.Len()) < wavBytes {
+			if _, err := writer.Write(silence[:min(int64(len(silence)), wavBytes-int64(output.Len()))]); err != nil {
+				return nil, context.Cause(ctx)
+			}
+		}
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
 	}
 	return output.View(), nil
+}
+
+// Both tools use the same restricted MOV input through the local bridge.
+func audioCommand(ctx context.Context, binaryPath string, args ...string) *exec.Cmd {
+	args = append([]string{
+		"-protocol_whitelist", "http,tcp", "-f", "mov",
+		"-enable_drefs", "0", "-use_absolute_path", "0", "-ignore_chapters", "1",
+	}, args...)
+	cmd := exec.CommandContext(ctx, binaryPath, args...)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		key = strings.ToLower(key)
+		if key != "ffreport" && !strings.HasSuffix(key, "_proxy") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Stderr = io.Discard
+	return cmd
 }
 
 type audioOutput struct {
@@ -196,8 +226,25 @@ func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuf
 		return nil, &failure{kind: "invalid_response", message: "invalid audio partial response headers"}
 	}
 	etag, modified := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
-	if s.size != 0 && (size != s.size || etag != s.etag || modified != s.modified) {
-		return nil, &failure{kind: "invalid_response", message: "audio object changed between range requests"}
+	if s.size != 0 {
+		var changed []string
+		if size != s.size {
+			changed = append(changed, "size")
+		}
+		for _, field := range []struct{ name, before, after string }{{"etag", s.etag, etag}, {"last_modified", s.modified, modified}} {
+			if field.before != field.after {
+				name := field.name
+				if field.before == "" {
+					name += "_added"
+				} else if field.after == "" {
+					name += "_removed"
+				}
+				changed = append(changed, name)
+			}
+		}
+		if len(changed) > 0 {
+			return nil, &failure{kind: "invalid_response", message: fmt.Sprintf("audio object changed between range requests: fields=%s requests=%d bytes=%d", strings.Join(changed, ","), s.requests, s.downloaded)}
+		}
 	}
 	s.size, s.etag, s.modified = size, etag, modified
 	view, err := membuffer.Read(resp.Body, n, s.budget)

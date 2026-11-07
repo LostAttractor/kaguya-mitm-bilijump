@@ -185,8 +185,10 @@ func TestAudioRangeValidationAndBudget(t *testing.T) {
 			}
 		})
 	}
-	for _, change := range []string{"size", "etag", "missing etag", "last modified"} {
-		t.Run("changed "+change, func(t *testing.T) {
+	for _, tc := range []struct{ change, field string }{
+		{"size", "size"}, {"etag", "etag"}, {"missing etag", "etag_removed"}, {"last modified", "last_modified_added"},
+	} {
+		t.Run("changed "+tc.change, func(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			calls := 0
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -196,7 +198,7 @@ func TestAudioRangeValidationAndBudget(t *testing.T) {
 					if r.Header.Get("If-Match") != `"fixture"` {
 						t.Error("missing object precondition")
 					}
-					switch change {
+					switch tc.change {
 					case "size":
 						resp.Header.Set("Content-Range", "bytes 8-15/65")
 					case "etag":
@@ -217,8 +219,8 @@ func TestAudioRangeValidationAndBudget(t *testing.T) {
 			}
 			v, err = s.fetch(t.Context(), 8, 15)
 			v.Close()
-			if err == nil || p.budget.Status().Used != 0 {
-				t.Fatal("object change accepted or budget leaked")
+			if err == nil || !strings.Contains(err.Error(), "fields="+tc.field) || strings.Contains(err.Error(), `"changed"`) || p.budget.Status().Used != 0 {
+				t.Fatalf("object change lacked safe diagnostics or leaked budget: %v", err)
 			}
 		})
 	}
@@ -327,7 +329,7 @@ func TestAudioBridgeRangeSemantics(t *testing.T) {
 
 func TestSliceAudioFailureCleanup(t *testing.T) {
 	data := fixtureM4A(t, 60)
-	for _, name := range []string{"low upload limit", "CDN byte limit", "memory limit", "truncated media", "short media", "canceled", "deadline", "missing ffmpeg"} {
+	for _, name := range []string{"low upload limit", "CDN byte limit", "memory limit", "truncated media", "canceled", "deadline", "missing ffmpeg"} {
 		t.Run(name, func(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			ctx, cancel := context.WithCancel(t.Context())
@@ -367,8 +369,6 @@ func TestSliceAudioFailureCleanup(t *testing.T) {
 				p.conf.TaskTimeout = 100 * time.Millisecond
 			case "missing ffmpeg":
 				t.Setenv("PATH", t.TempDir())
-			case "short media":
-				window = timeline.Segment{Start: 59, End: 61}
 			}
 			view, err := p.sliceAudio(ctx, client, "https://audio.bilivideo.com/fixture?private-token", window)
 			view.Close()

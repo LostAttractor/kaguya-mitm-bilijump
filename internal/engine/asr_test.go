@@ -523,6 +523,30 @@ func TestASRFailureDoesNotBecomeRecognitionResult(t *testing.T) {
 	}
 }
 
+func TestASRSliceFailureDoesNotUploadOrCache(t *testing.T) {
+	// A clean fragment EOF cannot prove that the remaining video was silent.
+	audio := fixtureM4ALayout(t, fixtureDuration-0.25, "empty_moov+frag_keyframe+default_base_moof")
+	p := newTestPlugin(t, asrTestConfig(t, "openai"))
+	p.budget = membuffer.NewBudget(64 << 20)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == "/x/player/wbi/playurl":
+			return audioMetadataFixture(), nil
+		case r.URL.Hostname() == "audio.bilivideo.com":
+			return serveAudioRange(r, audio), nil
+		default:
+			t.Fatal("unverified audio reached a downstream service")
+			return nil, errors.New("unexpected downstream request")
+		}
+	})}
+	task := &job{key: "unverified-eof", video: biliwire.Video{Aid: 100, CID: 200}, entry: &entry{AID: 100, Duration: fixtureDuration}}
+	input := transcriptInput{AID: 100, Duration: fixtureDuration, TranscriptSource: "openai"}
+	err := p.prepareAudioContext(t.Context(), client, task, &input, timeline.Segment{End: fixtureDuration})
+	if err == nil || len(input.Parts) != 0 || len(p.transcripts.entries) != 0 || task.entry.Stage != "audio_download" || p.budget.Status().Used != 0 {
+		t.Fatalf("failed slice became coverage: err=%v parts=%v cache=%d stage=%s memory=%+v", err, input.Parts, len(p.transcripts.entries), task.entry.Stage, p.budget.Status())
+	}
+}
+
 func TestASRConfigAndCacheIsolation(t *testing.T) {
 	for _, settings := range []string{
 		`asr_provider: unsupported`,
