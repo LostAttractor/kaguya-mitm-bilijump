@@ -66,6 +66,9 @@ func FuzzCueWindowBounds(f *testing.F) {
 	for _, window := range []timeline.Window{{Start: 0, End: 30000}, {Start: 33785, End: 63785}, {Start: 359999, End: 360001}} {
 		f.Add(10.0, 70.0, window.Start, window.End)
 	}
+	for _, window := range []timeline.Window{{End: 15000}, {Start: 15000, End: 30000}, {End: 360000}} {
+		f.Add(14.0, 90.0, window.Start, window.End)
+	}
 	f.Fuzz(func(t *testing.T, start, end float64, left, right uint64) {
 		window := timeline.Window{Start: left, End: right}
 		if !(start >= 0 && end > start && end <= timeline.MaxVideoSeconds) || !window.Valid() {
@@ -73,7 +76,7 @@ func FuzzCueWindowBounds(f *testing.F) {
 		}
 		ad := timeline.Segment{Start: start, End: end}
 		cue, ok := window.Cue(ad)
-		if ok && (cue.At < left || cue.At >= right || cue.At >= cue.End || cue.End != uint64(end*1000)) {
+		if ok && (cue.At < left || cue.At < timeline.OriginalCue(ad).At || cue.At >= right || cue.At >= cue.End || cue.End != uint64(end*1000)) {
 			t.Fatalf("cue escaped window: %+v %+v %+v", ad, window, cue)
 		}
 		// A hypothetical client can still request this window. Mark only its

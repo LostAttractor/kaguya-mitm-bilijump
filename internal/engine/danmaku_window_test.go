@@ -70,21 +70,15 @@ func callRange(t *testing.T, p *bilijump, cid uint64, request biliwire.DMRequest
 
 func readRange(t *testing.T, response *http.Response) ([]uint64, []timeline.Cue) {
 	t.Helper()
-	raw, err := io.ReadAll(response.Body)
-	response.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := decodeFixture(t, raw, response.Header)
-	if err != nil || !bytes.Contains(payload, []byte("unknown preserved")) {
-		t.Fatalf("lost message: %v", err)
+	payload := readProgress(t, response)
+	if !bytes.Contains(payload, []byte("unknown preserved")) {
+		t.Fatal("lost message")
 	}
 	rules, ok := biliwire.SegmentRules(payload)
 	if !ok {
 		t.Fatal("invalid rules")
 	}
-	response.Body = io.NopCloser(bytes.NewReader(raw))
-	return rules, readCues(t, response)
+	return rules, parseCues(t, payload)
 }
 
 func TestDanmakuWindowClientSimulation(t *testing.T) {

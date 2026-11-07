@@ -260,3 +260,33 @@ func TestDanmakuConcurrentCueSelectionAndRecording(t *testing.T) {
 		}
 	}
 }
+
+func TestDanmakuStableOriginalCueAcrossWindows(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	video := biliwire.Video{Aid: 100, CID: 200}
+	p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 720})
+	cacheDanmakuAds(t, p, "192.0.2.1", "", video.CID, []timeline.Segment{{Start: 14, End: 90}})
+	for i, tc := range []struct {
+		window timeline.Window
+		want   []timeline.Cue
+	}{
+		{timeline.Window{End: 15000}, nil},
+		{timeline.Window{Start: 15000, End: 30000}, []timeline.Cue{{At: 16000, End: 90000}}},
+		{timeline.Window{End: 360000}, []timeline.Cue{{At: 16000, End: 90000}}},
+		{timeline.Window{Start: 30000, End: 45000}, nil},
+	} {
+		request := biliwire.DMRequest{PS: tc.window.Start, PE: tc.window.End, PullMode: 1}
+		response := callRange(t, p, video.CID, request, nil)
+		payload := readProgress(t, response)
+		if bytes.Contains(payload, []byte(biliwire.AutomaticCueText)) != (len(tc.want) > 0) {
+			t.Fatalf("wrong automatic cue in window %+v", tc.window)
+		}
+		if cues := parseCues(t, payload); !reflect.DeepEqual(cues, tc.want) {
+			t.Fatalf("window=%+v cues=%+v want=%+v", tc.window, cues, tc.want)
+		}
+		dm := p.Report().(report).Tasks[0].Danmaku
+		if i == 0 && dm.Ads[0].State != "awaiting_segment" || i > 0 && (dm.Ads[0].State != "cue_returned" || dm.Ads[0].CueAt != 16) {
+			t.Fatalf("stable origin misclassified: %+v", dm)
+		}
+	}
+}

@@ -20,28 +20,21 @@ func (w Window) Valid() bool {
 	return w.Start < w.End && w.End <= MaxVideoSeconds*1000
 }
 
+// OriginalCue keeps a normalized ad's trigger independent of response windows.
+func OriginalCue(ad Segment) Cue {
+	at := ad.Start + min(2, (ad.End-ad.Start)/2)
+	return Cue{At: uint64(at * 1000), End: uint64(ad.End * 1000)}
+}
+
 // SegmentCue requires a normalized ad and a segment index validated at the request boundary.
-// A continuation cue belongs at the boundary of each overlapping segment.
-// Keep the usual short delay for the original cue, bounded by this segment.
 func SegmentCue(ad Segment, index uint64) (Cue, bool) {
 	return SegmentWindow(index).Cue(ad)
 }
 
-// Cue selects a cue within a validated window, including a continuation of an
-// advertisement whose original cue belonged to an earlier response.
+// Cue defers a future origin and offers a catch-up at a later window's boundary.
 func (w Window) Cue(ad Segment) (Cue, bool) {
-	boundary, limit := float64(w.Start)/1000, float64(w.End)/1000
-	if ad.End <= boundary || ad.Start >= limit {
-		return Cue{}, false
-	}
-	at := w.Start
-	if ad.Start >= boundary {
-		start := ad.Start + min(2, (min(ad.End, limit)-ad.Start)/2)
-		at = uint64(start * 1000)
-	}
-	// Retain integer boundaries exactly when continuing an earlier advertisement.
-	// A milliseconds -> seconds -> milliseconds round trip can lose a millisecond.
-	cue := Cue{at, uint64(ad.End * 1000)}
-	// Rounding can collapse an interval or move its cue into the next segment.
-	return cue, cue.End > cue.At && cue.At >= w.Start && cue.At < w.End
+	cue := OriginalCue(ad)
+	// Preserve integer boundaries; a seconds round trip can lose a millisecond.
+	cue.At = max(cue.At, w.Start)
+	return cue, cue.End > cue.At && cue.At < w.End
 }

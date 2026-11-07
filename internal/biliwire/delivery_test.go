@@ -67,3 +67,32 @@ func TestManualCuesRetainClickActionWithoutAutomaticMarker(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginalAndCatchUpCueContent(t *testing.T) {
+	ad := timeline.Segment{Start: 14, End: 90}
+	for _, tc := range []struct {
+		window       timeline.Window
+		policy, text string
+		at           uint64
+		continuation int
+	}{
+		{timeline.Window{Start: 15000, End: 30000}, AutomaticCueText, AutomaticCueText, 16000, 0},
+		{timeline.Window{End: 360000}, AutomaticCueText, AutomaticCueText, 16000, 0},
+		{timeline.Window{Start: 30000, End: 45000}, AutomaticCueText, ManualCueText, 30000, 1},
+		{timeline.Window{Start: 30000, End: 45000}, AdvertisementCueText, AdvertisementCueText, 30000, 1},
+	} {
+		budget := membuffer.NewBudget(1 << 20)
+		response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(nil, false)))}, budget)
+		ads := []timeline.Segment{ad}
+		result := ParseDanmaku(nil, tc.window).Inject(response, 200, ads, tc.policy, budget)
+		decoded, ok := ReadResponse(response)
+		if !ok || result.Added != 1 || result.Continuations != tc.continuation || !bytes.Equal(decoded.Payload(), Airborne(200, tc.at, 90000, tc.text)) {
+			t.Fatalf("window=%+v policy=%s result=%+v", tc.window, tc.policy, result)
+		}
+		decoded.Close()
+		response.Close()
+		if budget.Status().Used != 0 {
+			t.Fatal("cue retained body memory")
+		}
+	}
+}

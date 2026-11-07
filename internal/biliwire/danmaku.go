@@ -107,11 +107,15 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, ads []tim
 		if !ok || m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] {
 			continue
 		}
-		addition = append(addition, Airborne(cid, cue.At, cue.End, content)...)
-		added = append(added, cue)
-		if ad.Start < float64(result.Window.Start)/1000 {
+		cueContent := content
+		if cue.At > timeline.OriginalCue(ad).At {
 			continuations++
+			if cueContent == AutomaticCueText {
+				cueContent = ManualCueText
+			}
 		}
+		addition = append(addition, Airborne(cid, cue.At, cue.End, cueContent)...)
+		added = append(added, cue)
 		m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] = true
 	}
 	if len(addition) == 0 && m.original == nil {

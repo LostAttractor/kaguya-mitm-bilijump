@@ -29,15 +29,11 @@ import (
 
 func readCues(t *testing.T, response *http.Response) []timeline.Cue {
 	t.Helper()
-	raw, err := io.ReadAll(response.Body)
-	response.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := decodeFixture(t, raw, response.Header)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return parseCues(t, readProgress(t, response))
+}
+
+func parseCues(t *testing.T, payload []byte) []timeline.Cue {
+	t.Helper()
 	var cues []timeline.Cue
 	if !biliwire.Fields(payload, func(num protowire.Number, kind protowire.Type, value []byte) {
 		if num != 1 || kind != protowire.BytesType {
@@ -75,7 +71,8 @@ func TestContinuationCuesAndBoundaries(t *testing.T) {
 		{"end at boundary", timeline.Segment{Start: 300, End: 360}, 2, nil},
 		{"start at boundary", timeline.Segment{Start: 360, End: 420}, 1, nil},
 		{"start in next segment", timeline.Segment{Start: 360, End: 420}, 2, []timeline.Cue{{At: 362000, End: 420000}}},
-		{"original delay bounded by segment", timeline.Segment{Start: 359, End: 370}, 1, []timeline.Cue{{At: 359500, End: 370000}}},
+		{"original deferred to next segment", timeline.Segment{Start: 359, End: 370}, 1, nil},
+		{"deferred original", timeline.Segment{Start: 359, End: 370}, 2, []timeline.Cue{{At: 361000, End: 370000}}},
 		{"very short continuation", timeline.Segment{Start: 359, End: 360.002}, 2, []timeline.Cue{{At: 360000, End: 360002}}},
 		{"submillisecond interval", timeline.Segment{Start: 10.0001, End: 10.0002}, 1, nil},
 		{"rounding into next segment", timeline.Segment{Start: math.Nextafter(360, 0), End: 370}, 1, nil},
@@ -112,8 +109,8 @@ func TestDanmakuAdviceSkipsUndeliverableBoundaryCue(t *testing.T) {
 	for _, ranges := range [][]timeline.Window{nil, {timeline.SegmentWindow(1)}} {
 		progress := &danmakuProgress{ranges: ranges}
 		advice := progress.advice(ad)
-		if advice.State != "awaiting_segment" || advice.Segment != 2 || advice.CueAt != 360 {
-			t.Fatalf("a rounded first cue hid the usable next segment: %+v", advice)
+		if advice.State != "awaiting_segment" || advice.Segment != 2 || advice.CueAt != 361.999 {
+			t.Fatalf("deferred original cue was changed or hidden: %+v", advice)
 		}
 	}
 }

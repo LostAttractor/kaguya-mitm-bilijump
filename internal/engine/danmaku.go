@@ -66,7 +66,7 @@ func (p *bilijump) beginDanmaku(key string) *danmakuProgress {
 
 // Called with p.mu held. Any returned cue consumes further continuations for
 // that ad, including retries and out-of-order requests. Windows containing the
-// original ad start remain eligible after seeking or reloading.
+// stable original cue remain eligible after seeking or reloading.
 func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timeline.Window) []timeline.Segment {
 	if progress.owner.playbackPolicy().content == "" {
 		return nil
@@ -78,7 +78,7 @@ func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timel
 	pending := make([]timeline.Segment, 0, len(ads))
 	for _, ad := range ads {
 		at, returned := progress.cues[uint64(ad.End*1000)]
-		if ad.Start < float64(boundary)/1000 && returned && at >= uint64(ad.Start*1000) {
+		if timeline.OriginalCue(ad).At < boundary && returned && at >= uint64(ad.Start*1000) {
 			continue
 		}
 		pending = append(pending, ad)
@@ -151,10 +151,11 @@ func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 
 func (progress *danmakuProgress) advice(ad timeline.Segment) skipAdvice {
 	result := skipAdvice{Ad: ad, State: "late_unrecoverable"}
-	first := uint64(ad.Start/360) + 1
-	if at, ok := progress.cues[uint64(ad.End*1000)]; ok {
+	original := timeline.OriginalCue(ad)
+	first := original.At/360000 + 1
+	if at, ok := progress.cues[original.End]; ok {
 		result.State, result.CueAt, result.Segment = "cue_returned", float64(at)/1000, at/360000+1
-		if result.Segment > first || at > uint64((ad.Start+2)*1000) {
+		if at > original.At {
 			result.State = "continuation_returned"
 		}
 		return result
@@ -221,7 +222,7 @@ func (p *bilijump) logDanmakuWarnings(task taskStatus, status *danmakuStatus) {
 		}
 		message := "all overlapping danmaku segments already returned without a skip cue; cannot update those responses"
 		if advice.State == "late_partial" {
-			message = "ad start interval already returned without a skip cue; waiting for an unreturned overlapping interval"
+			message = "original cue interval already returned without a skip cue; waiting for an unreturned overlapping interval"
 			fields["next_segment"], fields["cue_at"] = advice.Segment, videoTimestamp(advice.CueAt)
 		} else {
 			fields["hint"] = "Seek to " + videoTimestamp(advice.Ad.End) + " manually if needed; fresh danmaku requests can still receive cues"
