@@ -113,7 +113,14 @@ func (p *bilijump) Close() error {
 	return nil
 }
 
-func (p *bilijump) Plan() plugin.Plan {
+// Resources declares routing and capture without opening persistent state.
+func Resources(context.Context, plugin.Spec, plugin.Services) (plugin.Resources, error) {
+	return plugin.Resources{Plan: new(plan())}, nil
+}
+
+func (*bilijump) Plan() plugin.Plan { return plan() }
+
+func plan() plugin.Plan {
 	var scope plugin.Scope
 	for _, host := range []string{"grpc.biliapi.net", "app.bilibili.com", "api.bilibili.com", "www.bilibili.com"} {
 		scope = append(scope, plugin.HostRule{Host: host, Ports: []uint16{80, 443}})

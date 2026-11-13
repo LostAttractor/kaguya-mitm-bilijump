@@ -11,7 +11,7 @@ import (
 )
 
 // Plugin exposes Bilijump to the dae plugin registry.
-var Plugin = plugin.Definition{Configure: Configure, Commands: Commands}
+var Plugin = plugin.Definition{Configure: Configure, Resources: engine.Resources, Commands: Commands}
 
 // Configure validates settings and returns a factory for isolated instances.
 func Configure(spec plugin.Spec) (plugin.Factory, error) {

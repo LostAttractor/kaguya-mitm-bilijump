@@ -39,7 +39,7 @@ func sharedHost(t *testing.T, pool *pluginhost.StatePool, base, id string, worke
 	if err != nil {
 		t.Fatal(err)
 	}
-	configured, err := pluginhost.Configure(map[string]plugin.Definition{"bilijump": {Configure: Configure}}, []plugin.Spec{{Type: "bilijump", ID: id, Config: sections[0]}})
+	configured, err := pluginhost.Configure(map[string]plugin.Definition{"bilijump": {Configure: Configure, Resources: Resources}}, []plugin.Spec{{Type: "bilijump", ID: id, Config: sections[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}

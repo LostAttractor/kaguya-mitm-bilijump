@@ -40,7 +40,7 @@ func loadCookieHost(t *testing.T, base string, customize ...func(*plugin.Service
 		t.Fatal(err)
 	}
 	var prepared *bilijump
-	definitions := map[string]plugin.Definition{"bilijump": {Configure: func(spec plugin.Spec) (plugin.Factory, error) {
+	definitions := map[string]plugin.Definition{"bilijump": {Resources: Resources, Configure: func(spec plugin.Spec) (plugin.Factory, error) {
 		factory, err := Configure(spec)
 		if err != nil {
 			return nil, err
