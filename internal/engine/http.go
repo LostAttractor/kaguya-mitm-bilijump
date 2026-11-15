@@ -15,6 +15,7 @@ import (
 
 type interceptedRequest struct {
 	path    string
+	client  clientPlayback
 	video   biliwire.Video
 	danmaku biliwire.DMRequest
 	payload []byte
@@ -31,7 +32,9 @@ func readInterceptedRequest(request *plugin.Request) (interceptedRequest, *codec
 	}
 	switch path {
 	case viewProgressPath, viewUniteProgressPath:
-		return interceptedRequest{path: path}, nil
+		if mode := playbackClient(r.UserAgent()); mode != clientChapters {
+			return interceptedRequest{path: path, client: mode}, nil
+		}
 	case dmSegmentPath, dmViewPath, playViewPath, playUnitePath, mobileViewPath:
 	default:
 		return interceptedRequest{}, nil
@@ -46,9 +49,11 @@ func readInterceptedRequest(request *plugin.Request) (interceptedRequest, *codec
 		return interceptedRequest{}, nil
 	}
 	payload := message.Payload()
-	info := interceptedRequest{path: path, payload: payload}
+	info := interceptedRequest{path: path, payload: payload, client: playbackClient(r.UserAgent())}
 	var ok bool
 	switch path {
+	case viewProgressPath, viewUniteProgressPath:
+		info.video, ok = progressVideo(payload)
 	case mobileViewPath:
 		return info, message
 	case playUnitePath:
@@ -104,7 +109,12 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 				p.observePlayer(source, cookie, r, response)
 			}
 		case viewProgressPath, viewUniteProgressPath:
-			p.rewriteChronos(response)
+			switch info.client {
+			case clientAirborne:
+				p.rewriteChronos(response)
+			case clientChapters:
+				p.rewriteProgress(r, response, info, source, cookie)
+			}
 		case mobileViewPath:
 			p.observeMobileView(source, cookie, info.payload, response)
 		case dmViewPath:

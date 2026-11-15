@@ -163,6 +163,8 @@ func playbackDescription(task taskStatus) string {
 		return fmt.Sprintf("short video (%gs < %ds); no recognition or skip cues", task.Duration, shortVideoSeconds)
 	case skipAdvertisement:
 		return fmt.Sprintf("possible ad video (%.1f%% coverage); manual skipping", task.AdFraction*100)
+	case skipManualChapters:
+		return "manual chapters; select the content chapter after an ad to skip"
 	case skipPartialResult:
 		return "target only; whole-video ad coverage unknown; manual skipping"
 	case skipUnknownDuration:
@@ -182,7 +184,16 @@ func danmakuDetail(dm *danmakuStatus) []string {
 	if len(dm.ClosedSegments) > 0 {
 		line += "; closed=" + segmentNumbers(dm.ClosedSegments)
 	}
-	lines := []string{line}
+	var lines []string
+	if len(dm.ReturnedRanges) > 0 || len(dm.ReturnedSegments) > 0 || !dm.LastResponseAt.IsZero() {
+		lines = append(lines, line)
+	}
+	if dm.ChapterOnly {
+		lines = append(lines, "Delivery: manual chapters only; late results need another ViewProgress request")
+	}
+	if !dm.ChaptersReturnedAt.IsZero() {
+		lines = append(lines, "Chapter response returned at "+dm.ChaptersReturnedAt.Format(time.RFC3339)+"; client display and selection unconfirmed")
+	}
 	if dm.CoverageIncomplete {
 		lines = append(lines, "Coverage: observation limit exceeded")
 	}

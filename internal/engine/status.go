@@ -263,6 +263,9 @@ func taskReportTime(task taskReport) time.Time {
 	// Disk results have no recognition timestamps. A newly observed response
 	// should still make their delivery diagnostics visible among recent tasks.
 	if task.Danmaku != nil {
+		if task.Danmaku.ChaptersReturnedAt.After(task.Danmaku.LastResponseAt) {
+			return task.Danmaku.ChaptersReturnedAt
+		}
 		return task.Danmaku.LastResponseAt
 	}
 	return time.Time{}

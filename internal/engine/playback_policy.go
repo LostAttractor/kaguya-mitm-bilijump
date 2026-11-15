@@ -25,6 +25,7 @@ const (
 	skipShortVideo      = "short_video"
 	skipInvalidResult   = "invalid_result"
 	skipPartialResult   = "manual_partial"
+	skipManualChapters  = "manual_chapters"
 )
 
 func shortVideo(duration float64) bool {
@@ -59,17 +60,22 @@ func (e *entry) playbackPolicy() playbackPolicy {
 	if timeline.Validate(ads, e.Duration) != nil {
 		return playbackPolicy{mode: skipInvalidResult}
 	}
+	var fraction float64
+	if e.State == stateSuccess && timeline.ValidDuration(e.Duration) {
+		for _, ad := range ads {
+			fraction += ad.End - ad.Start
+		}
+		fraction /= e.Duration
+	}
+	if e.danmaku != nil && e.danmaku.chapterOnly {
+		return playbackPolicy{mode: skipManualChapters, fraction: fraction}
+	}
 	if e.State != stateSuccess {
 		return playbackPolicy{mode: skipPartialResult, content: biliwire.ManualCueText}
 	}
 	if !timeline.ValidDuration(e.Duration) {
 		return playbackPolicy{mode: skipUnknownDuration, content: biliwire.ManualCueText}
 	}
-	var covered float64
-	for _, ad := range ads {
-		covered += ad.End - ad.Start
-	}
-	fraction := covered / e.Duration
 	if fraction >= advertisementVideoFraction {
 		return playbackPolicy{mode: skipAdvertisement, content: biliwire.AdvertisementCueText, fraction: fraction}
 	}

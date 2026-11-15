@@ -24,9 +24,18 @@ func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source,
 	if progress == nil {
 		return next(e)
 	}
+	p.mu.Lock()
+	if info.client != clientUnknown {
+		progress.chapterOnly = info.client == clientChapters
+	}
+	p.mu.Unlock()
 	r := e.Request.Head
-	cacheKey := danmakuCacheKey(key, r, info.payload)
-	response := p.cachedDanmakuResponse(e, info.danmaku, cacheKey)
+	var cacheKey [32]byte
+	var response *plugin.Response
+	if info.client != clientChapters {
+		cacheKey = danmakuCacheKey(key, r, info.payload)
+		response = p.cachedDanmakuResponse(e, info.danmaku, cacheKey)
+	}
 	if response == nil {
 		var err error
 		response, err = next(e)

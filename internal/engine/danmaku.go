@@ -29,6 +29,8 @@ type danmakuProgress struct {
 	warned             map[timeline.Segment]skipAdvice
 	ranges             []timeline.Window // Sorted, merged response coverage.
 	coverageIncomplete bool
+	chapterOnly        bool
+	chaptersReturnedAt time.Time
 }
 
 type danmakuStatus struct {
@@ -36,7 +38,9 @@ type danmakuStatus struct {
 	ClosedSegments     []uint64          `json:"closed_segments,omitempty"`
 	ContiguousThrough  float64           `json:"contiguous_through"`
 	FurthestThrough    float64           `json:"furthest_through"`
-	LastResponseAt     time.Time         `json:"last_response_at"`
+	LastResponseAt     time.Time         `json:"last_response_at,omitzero"`
+	ChapterOnly        bool              `json:"chapter_only,omitzero"`
+	ChaptersReturnedAt time.Time         `json:"chapters_returned_at,omitzero"`
 	Ads                []skipAdvice      `json:"ads,omitempty"`
 	ReturnedRanges     []timeline.Window `json:"returned_ranges,omitempty"`
 	CoverageIncomplete bool              `json:"coverage_incomplete,omitzero"`
@@ -58,10 +62,24 @@ func (p *bilijump) beginDanmaku(key string) *danmakuProgress {
 	if e == nil {
 		return nil
 	}
-	if e.danmaku == nil || time.Since(e.danmaku.seen) > danmakuIdleTTL {
-		e.danmaku = &danmakuProgress{owner: e, seen: time.Now(), closed: make(map[uint64]bool), cues: make(map[uint64]uint64), warned: make(map[timeline.Segment]skipAdvice)}
+	return e.beginDelivery(time.Now())
+}
+
+// Caller holds p.mu. Chapter returns and danmaku responses share the same
+// observation lifetime, but neither timestamp stands in for the other.
+func (e *entry) beginDelivery(now time.Time) *danmakuProgress {
+	if e.danmaku == nil || now.Sub(e.danmaku.lastActivity()) > danmakuIdleTTL {
+		chapters := e.danmaku != nil && e.danmaku.chapterOnly
+		e.danmaku = &danmakuProgress{owner: e, seen: now, chapterOnly: chapters, closed: make(map[uint64]bool), cues: make(map[uint64]uint64), warned: make(map[timeline.Segment]skipAdvice)}
 	}
 	return e.danmaku
+}
+
+func (progress *danmakuProgress) lastActivity() time.Time {
+	if progress.chaptersReturnedAt.After(progress.seen) {
+		return progress.chaptersReturnedAt
+	}
+	return progress.seen
 }
 
 // Called with p.mu held. Any returned cue consumes further continuations for
@@ -125,10 +143,13 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 
 func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 	progress := e.danmaku
-	if progress == nil || len(progress.ranges) == 0 || now.Sub(progress.seen) > danmakuIdleTTL {
+	if progress == nil || len(progress.ranges) == 0 && !progress.chapterOnly || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
 		return nil
 	}
-	status := &danmakuStatus{LastResponseAt: progress.seen, ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete}
+	status := &danmakuStatus{ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete, ChapterOnly: progress.chapterOnly, ChaptersReturnedAt: progress.chaptersReturnedAt}
+	if len(progress.ranges) > 0 {
+		status.LastResponseAt = progress.seen
+	}
 	for _, window := range status.ReturnedRanges {
 		status.FurthestThrough = float64(window.End) / 1000
 		if window.Start == 0 {

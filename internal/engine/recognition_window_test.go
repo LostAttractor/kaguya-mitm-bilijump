@@ -574,59 +574,74 @@ func TestRecognitionInvalidCarriedAdPreservesCooldown(t *testing.T) {
 }
 
 func TestRecognitionLookaheadRequiresDeliveredResponse(t *testing.T) {
-	for _, name := range []string{"success", "http_error", "grpc_error", "closed", "malformed", "canceled", "unknown_mode", "invalid_position"} {
-		t.Run(name, func(t *testing.T) {
-			p := newTestPlugin(t, testConfig(t))
-			v := biliwire.Video{Aid: 100, CID: 200}
-			key := p.taskKey("192.0.2.1", "", v)
-			p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 1800})
-			request := biliwire.DMRequest{Index: 1, PullMode: 1}
-			if name == "unknown_mode" {
-				request.PullMode = 3
-			}
-			if name == "invalid_position" {
-				request.PS = 360000
-			}
-			r := rangeRequest(t, v.CID, request)
-			ctx, cancel := context.WithCancel(r.Context())
-			defer cancel()
-			r = r.WithContext(ctx)
-			response := callMobile(t, p, r, func(r *http.Request) (*http.Response, error) {
-				r.Body.Close()
-				response := rangeResponse(nil)
-				switch name {
-				case "http_error":
-					response.StatusCode = http.StatusBadGateway
-				case "grpc_error":
-					response.Trailer.Set("Grpc-Status", "13")
-				case "canceled":
-					cancel()
-				case "closed", "malformed":
-					response.Body.Close()
-					payload := []byte{0xff}
-					if name == "closed" {
-						payload = biliwire.AppendNumber(nil, 2, 1)
+	for _, chapters := range []bool{false, true} {
+		for _, name := range []string{"success", "http_error", "grpc_error", "closed", "malformed", "canceled", "unknown_mode", "invalid_position"} {
+			t.Run(fmt.Sprintf("%s/chapters=%t", name, chapters), func(t *testing.T) {
+				p := newTestPlugin(t, testConfig(t))
+				v := biliwire.Video{Aid: 100, CID: 200}
+				key := p.taskKey("192.0.2.1", "", v)
+				p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 1800})
+				request := biliwire.DMRequest{Index: 1, PullMode: 1}
+				if name == "unknown_mode" {
+					request.PullMode = 3
+				}
+				if name == "invalid_position" {
+					request.PS = 360000
+				}
+				r := rangeRequest(t, v.CID, request)
+				if chapters {
+					r.Header.Set("User-Agent", "bili-universal/91800000")
+				}
+				var original []byte
+				ctx, cancel := context.WithCancel(r.Context())
+				defer cancel()
+				r = r.WithContext(ctx)
+				response := callMobile(t, p, r, func(r *http.Request) (*http.Response, error) {
+					r.Body.Close()
+					response := rangeResponse([]uint64{0, 360000})
+					switch name {
+					case "http_error":
+						response.StatusCode = http.StatusBadGateway
+					case "grpc_error":
+						response.Trailer.Set("Grpc-Status", "13")
+					case "canceled":
+						cancel()
+					case "closed", "malformed":
+						response.Body.Close()
+						payload := []byte{0xff}
+						if name == "closed" {
+							payload = biliwire.AppendNumber(nil, 2, 1)
+						}
+						response.Body = io.NopCloser(bytes.NewReader(frame(payload, false)))
 					}
-					response.Body = io.NopCloser(bytes.NewReader(frame(payload, false)))
+					original, _ = io.ReadAll(response.Body)
+					response.Body.Close()
+					response.Body = io.NopCloser(bytes.NewReader(original))
+					return response, nil
+				})
+				if chapters {
+					got, err := io.ReadAll(response.Body)
+					if err != nil || !bytes.Equal(got, original) {
+						t.Fatal("chapter client danmaku was changed")
+					}
 				}
-				return response, nil
+				response.Body.Close()
+				state := p.entries[key]
+				if name == "unknown_mode" || name == "invalid_position" {
+					if state != nil || len(p.queue) != 0 {
+						t.Fatal("invalid request queued recognition")
+					}
+					return
+				}
+				want := uint64(360000)
+				if name == "success" {
+					want = 720000
+				}
+				if state == nil || state.demand.End != want {
+					t.Fatalf("unexpected lookahead for %s: %+v", name, state)
+				}
 			})
-			response.Body.Close()
-			state := p.entries[key]
-			if name == "unknown_mode" || name == "invalid_position" {
-				if state != nil || len(p.queue) != 0 {
-					t.Fatal("invalid request queued recognition")
-				}
-				return
-			}
-			want := uint64(360000)
-			if name == "success" {
-				want = 720000
-			}
-			if state == nil || state.demand.End != want {
-				t.Fatalf("unexpected lookahead for %s: %+v", name, state)
-			}
-		})
+		}
 	}
 }
 

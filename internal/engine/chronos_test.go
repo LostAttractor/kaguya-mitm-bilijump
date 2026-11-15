@@ -66,7 +66,7 @@ func TestViewProgressEnablesAutomaticSkipping(t *testing.T) {
 				rawRequest := []byte("opaque ViewProgress request")
 				r, _ := http.NewRequestWithContext(context.Background(), "POST", "https://"+host+path, bytes.NewReader(rawRequest))
 				r.Header.Set("Content-Type", "application/grpc")
-				r.Header.Set("User-Agent", "bili-universal/fixture")
+				r.Header.Set("User-Agent", "bili-universal/91600000")
 				next := func(r *http.Request) (*http.Response, error) {
 					got, _ := io.ReadAll(r.Body)
 					r.Body.Close()

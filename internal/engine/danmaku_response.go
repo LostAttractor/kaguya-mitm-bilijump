@@ -38,6 +38,18 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	if message == nil {
 		return
 	}
+	if info.client == clientChapters {
+		progress.releaseMu.Lock()
+		defer progress.releaseMu.Unlock()
+		if r.Context().Err() == nil {
+			result := message.Inject(response, info.video.CID, nil, nil, "", p.budget)
+			p.recordDanmaku(progress, request.Index, result)
+			if !result.Closed {
+				delivered = result.Window
+			}
+		}
+		return
+	}
 	initial := request.PullMode != 0 && request.PE == 0 && len(rules) > 0
 	if request.PullMode == 0 {
 		p.mu.Lock()
