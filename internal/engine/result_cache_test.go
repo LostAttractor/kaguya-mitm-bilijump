@@ -356,7 +356,8 @@ func TestSharedSuccessSupersedesLocalFailure(t *testing.T) {
 			if state.State != stateFailed {
 				t.Fatal("fixture did not fail recognition")
 			}
-			progress := failed.beginDanmaku(key)
+			progress := failed.beginDanmaku(key, clientAirborne)
+			chapters := failed.beginDanmaku(key, clientChapters)
 			before := failed.totals
 			if expired {
 				state.expires = time.Now().Add(-time.Second)
@@ -369,7 +370,7 @@ func TestSharedSuccessSupersedesLocalFailure(t *testing.T) {
 			if restored == state || restored.State != stateSuccess || restored.Source != "cache" || len(failed.queue) != 0 {
 				t.Fatalf("failure hid shared success: %+v", restored.snapshot())
 			}
-			if restored.danmaku != progress || progress.owner != restored || failed.totals != before {
+			if restored.danmaku != [2]*danmakuProgress{progress, chapters} || progress.owner != restored || chapters.owner != restored || failed.totals != before {
 				t.Fatal("restoring success lost delivery ownership or recounted an attempt")
 			}
 		})

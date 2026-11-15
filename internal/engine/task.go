@@ -15,27 +15,48 @@ import (
 	"example.com/dae-mitm-bilijump/internal/timeline"
 )
 
+var errRecognitionPolicyStopped = errors.New("recognition stopped by short-video policy")
+
 type entry struct {
 	taskStatus
-	done            chan struct{}
-	cacheReady      chan struct{}      // Protected by p.mu; nil after lookup or task completion.
-	ads             []timeline.Segment // Immutable after completion.
-	expires         time.Time
-	used            time.Time
-	subtitleURL     string
-	position        uint64 // 冻结本次识别目标后不再改变。
-	demand          timeline.Window
-	blocks          []recognitionResult // At most current and next; immutable ads, independent expiry.
-	durationChecked bool                // A cached result gets at most one metadata lookup per activation.
-	result          *resultRecord
-	durationFailure *durationRequirement
-	danmaku         *danmakuProgress
+	done                chan struct{}
+	cacheReady          chan struct{}      // Protected by p.mu; nil after lookup or task completion.
+	ads                 []timeline.Segment // Immutable after completion.
+	expires             time.Time
+	used                time.Time
+	subtitleURL         string
+	subtitleAttempted   string
+	subtitleHandoffUsed bool
+	policyHandoffUsed   bool
+	position            uint64 // 冻结本次识别目标后不再改变。
+	demand              timeline.Window
+	blocks              []recognitionResult // At most current and next; immutable ads, independent expiry.
+	durationChecked     bool                // A cached result gets at most one metadata lookup per activation.
+	result              *resultRecord
+	durationFailure     *durationRequirement
+	danmaku             [2]*danmakuProgress
 }
 
 func (e *entry) finished() bool { return e.State != stateQueued && e.State != stateRunning }
 
 func (e *entry) canRecoverDuration() bool {
-	return (e.State == stateFailed || e.State == stateRetryWait) && e.durationFailure != nil && e.durationFailure.satisfied(e.Duration)
+	if !e.finished() {
+		return false
+	}
+	if (e.State == stateFailed || e.State == stateRetryWait) && e.durationFailure.satisfied(e.Duration) {
+		return true
+	}
+	return slices.ContainsFunc(e.blocks, func(block recognitionResult) bool {
+		return block.window.Start >= e.demand.Start && block.window.Start < e.demand.End && block.durationFailure.satisfied(e.Duration)
+	})
+}
+
+func (e *entry) canRecoverPolicy() bool {
+	return !e.policyHandoffUsed && !shortVideo(e.Duration) && (e.State == stateSkipped || e.State == stateCanceled && e.Reason == "policy_changed")
+}
+
+func (e *entry) canRecoverSubtitle() bool {
+	return e.State != stateCanceled && !e.subtitleHandoffUsed && e.needsSubtitle() && e.subtitleURL != "" && e.subtitleURL != e.subtitleAttempted
 }
 
 // Caller holds p.mu. Wake first responses once a cloud miss permits local
@@ -69,7 +90,8 @@ func (e *entry) needsSubtitle() bool {
 func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err error, canceled bool) taskStatus {
 	now := time.Now()
 	blockExpiry := now.Add(p.conf.CacheTTL)
-	if window := state.RecognitionWindow; window.Valid() {
+	policyStopped := errors.Is(err, errRecognitionPolicyStopped)
+	if window := state.RecognitionWindow; window.Valid() && !policyStopped {
 		for _, block := range state.blocks {
 			if !now.Before(block.expires) {
 				continue
@@ -106,7 +128,7 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	state.FinishedAt = now
 	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
 	switch {
-	case err == nil && shortVideo(state.Duration):
+	case (err == nil || policyStopped) && !canceled && shortVideo(state.Duration):
 		state.State, state.Reason = stateSkipped, "short_video"
 		state.ads, state.Ads = []timeline.Segment{}, 0
 	case err == nil && state.RecognitionWindow.Valid() && (state.RecognitionWindow.Start != 0 || float64(state.RecognitionWindow.End)/1000 < state.Duration):
@@ -115,6 +137,8 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 		state.State = stateSuccess
 	case canceled:
 		state.State = stateCanceled
+	case policyStopped:
+		state.State, state.Reason = stateCanceled, "policy_changed"
 	default:
 		state.State, state.Reason, state.Error = stateFailed, "recognition_error", err.Error()
 		if detail, ok := errors.AsType[*failure](err); ok {
@@ -135,7 +159,7 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	}
 	if state.State == stateSuccess || state.State == stateSkipped {
 		state.blocks = nil
-	} else if state.RecognitionWindow.Valid() {
+	} else if state.RecognitionWindow.Valid() && !policyStopped {
 		state.recordRecognition(ads, blockExpiry, err == nil)
 	}
 	switch state.State {

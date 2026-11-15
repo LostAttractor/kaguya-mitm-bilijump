@@ -87,7 +87,7 @@ func (p *bilijump) recordMetadata(source, cookie string, v biliwire.Video, info 
 	if state := p.entries[key]; state != nil {
 		previousDuration := state.Duration
 		p.applyMetadataLocked(key, state)
-		retry = state.failedAt("video_metadata") || state.State == stateSkipped && !shortVideo(state.Duration) || state.canRecoverDuration()
+		retry = state.failedAt("video_metadata") || state.canRecoverPolicy() || state.canRecoverDuration()
 		if state.Duration != previousDuration {
 			p.updateResultLocked(state)
 		}

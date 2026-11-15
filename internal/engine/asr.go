@@ -42,6 +42,9 @@ type transcriptionResponse struct {
 }
 
 func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, task *job, duration float64, window timeline.Segment) ([]subtitle, error) {
+	if p.taskIsShort(task) {
+		return nil, errRecognitionPolicyStopped
+	}
 	ctx, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
 	defer cancel()
 	p.mu.Lock()
@@ -58,6 +61,9 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 		return nil, requestFailure("audio_download", err, "")
 	}
 	defer audio.Close()
+	if p.taskIsShort(task) {
+		return nil, errRecognitionPolicyStopped
+	}
 	p.stage(task, "transcription")
 	lines, err := p.transcribe(ctx, client, audio, window.End-window.Start)
 	if err != nil {

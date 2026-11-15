@@ -228,6 +228,51 @@ func TestReportGroupsBeforeRecentLimitAndKeepsDistinctPages(t *testing.T) {
 	}
 }
 
+func TestReportKeepsDeliveryCategoriesAcrossContexts(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	now := time.Now()
+	for i := range 2 {
+		state := &entry{AID: 100, CID: 200, Title: fmt.Sprint(i), State: stateSuccess, Source: "cache", Duration: 720,
+			ads: []timeline.Segment{{Start: 300, End: 420}}, expires: now.Add(time.Hour)}
+		p.entries[fmt.Sprint(i)] = state
+		legacy := state.beginDelivery(now.Add(-2*time.Minute), clientAirborne)
+		legacy.ranges, legacy.closed[1] = []timeline.Window{timeline.SegmentWindow(1)}, true
+		modern := state.beginDelivery(now.Add(-time.Minute), clientChapters)
+		modern.ranges, modern.closed[2] = []timeline.Window{timeline.SegmentWindow(2)}, true
+		modern.chaptersReturnedAt = now.Add(time.Duration(i-1) * time.Second)
+	}
+	status := p.Report().(report)
+	if status.Cached != 2 || len(status.Tasks) != 1 || len(status.Tasks[0].Contexts) != 2 || status.Tasks[0].Title != "1" || status.Totals.Injected != 0 {
+		t.Fatalf("delivery activity changed grouping/accounting or was not sorted: %+v", status)
+	}
+	task := status.Tasks[0]
+	if task.SkipMode != skipAutomatic || task.Danmaku == nil || task.Chapters == nil || task.Danmaku.ChapterOnly || !task.Chapters.ChapterOnly || len(task.Danmaku.Ads) != 1 || len(task.Chapters.Ads) != 0 {
+		t.Fatalf("delivery state contaminated result policy: %+v", task)
+	}
+	encoded, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded report
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.Tasks[0].Danmaku == nil || decoded.Tasks[0].Chapters == nil || decoded.Tasks[0].Contexts[1].Chapters == nil {
+		t.Fatalf("JSON lost a delivery category: %v %s", err, encoded)
+	}
+	text := renderTaskDetails(decoded.Tasks)
+	if strings.Count(text, "Delivery: manual chapters only") != 2 || strings.Count(text, "Chapters danmaku: returned=2") != 2 || strings.Count(text, "Danmaku: returned=1") != 2 {
+		t.Fatalf("grouped text lost independent delivery categories: %s", text)
+	}
+	task.Contexts[0].Chapters.ReturnedRanges[0].End = 1
+	task.Contexts[0].Chapters.ClosedSegments[0] = 99
+	task.Contexts[0].Danmaku.Ads[0].State = "mutated"
+	if task.Chapters.ReturnedRanges[0].End != 720000 || task.Chapters.ClosedSegments[0] != 2 || task.Danmaku.Ads[0].State == "mutated" {
+		t.Fatal("representative shares delivery slices with its context")
+	}
+	task.Chapters.ReturnedRanges[0].End = 2
+	if fresh := p.Report().(report).Tasks[0]; fresh.Chapters.ReturnedRanges[0].End != 720000 || fresh.Contexts[0].Chapters.ClosedSegments[0] != 2 || fresh.Contexts[0].Danmaku.Ads[0].State == "mutated" {
+		t.Fatal("report mutations reached live delivery state")
+	}
+}
+
 func TestReportContextTiesAndUnknownIdentity(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	now := time.Now()

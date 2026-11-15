@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
@@ -37,6 +38,126 @@ func cacheDanmakuAds(t *testing.T, p *bilijump, source, cookie string, cid uint6
 	close(e.done)
 	p.mu.Unlock()
 	return e
+}
+
+func TestMixedDeliveryRequestsRemainIsolated(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	video := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("192.0.2.1", "", video)
+	p.results = newTestResultCache(t, p.conf.CacheEntries)
+	p.results.publish(key, testCachedResult([]timeline.Segment{{Start: 300, End: 420}}, 720, time.Hour))
+	entered, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	legacy := make(chan *http.Response, 1)
+	go func() {
+		r := dmRequest(t.Context(), video.CID, 2)
+		r.Header.Set("User-Agent", "bili-universal/91600000")
+		legacy <- callMobile(t, p, r, func(r *http.Request) (*http.Response, error) {
+			r.Body.Close()
+			close(entered)
+			<-resume
+			return dmResponse(), nil
+		})
+	}()
+	await(t, entered)
+	modern := dmRequest(t.Context(), video.CID, 1)
+	modern.Header.Set("User-Agent", "bili-universal/91800000")
+	if cues := readCues(t, callMobile(t, p, modern, nil)); len(cues) != 0 {
+		t.Fatal("chapter client received airborne cues")
+	}
+	before := p.Report().(report).Tasks[0]
+	if before.Danmaku != nil || before.Chapters == nil || len(before.Chapters.Ads) != 0 || before.SkipMode != skipAutomatic {
+		t.Fatalf("modern coverage contaminated legacy status/policy: %+v", before)
+	}
+	p.mu.Lock()
+	observations := p.entries[key].danmaku
+	p.mu.Unlock()
+	observations[0].releaseMu.Lock()
+	independent := observations[1].releaseMu.TryLock()
+	if independent {
+		observations[1].releaseMu.Unlock()
+	}
+	observations[0].releaseMu.Unlock()
+	if !independent {
+		t.Fatal("delivery categories share a release lock")
+	}
+	release()
+	if cues := readCues(t, <-legacy); !reflect.DeepEqual(cues, []timeline.Cue{{At: 360000, End: 420000}}) {
+		t.Fatalf("modern request suppressed concurrent legacy continuation: %v", cues)
+	}
+	// Unknown clients are legacy, and must not reuse the modern response's policy.
+	if cues := readCues(t, callMobile(t, p, dmRequest(t.Context(), video.CID, 1), nil)); len(cues) != 1 {
+		t.Fatalf("unknown client did not receive the legacy original cue: %v", cues)
+	}
+	status := p.Report().(report)
+	if len(p.entries) != 1 || len(status.Tasks) != 1 || status.Cached != 1 || len(p.queue) != 0 || status.Totals.Started != 0 || status.Totals.Injected != 2 || status.BilibiliAPI.Requests != 0 {
+		t.Fatalf("delivery modes changed recognition accounting: %+v", status)
+	}
+}
+
+func TestMixedDeliverySharesRecognition(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	video := biliwire.Video{Aid: 100, CID: 200}
+	p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 360})
+	request := func(ua string) *http.Response {
+		r := rangeRequest(t, video.CID, biliwire.DMRequest{Index: 1, PullMode: 1, PE: 360000})
+		r.Header.Set("User-Agent", ua)
+		return callMobile(t, p, r, nil)
+	}
+	for _, ua := range []string{"bili-universal/91800000", "bili-universal/91600000", ""} {
+		if cues := readCues(t, request(ua)); len(cues) != 0 {
+			t.Fatal("pending recognition returned cues")
+		}
+	}
+	if len(p.queue) != 1 || len(p.entries) != 1 {
+		t.Fatal("mixed clients queued separate recognition")
+	}
+	models := 0
+	p.runTask(t.Context(), fixtureClient(t, func(*http.Request) (*http.Response, error) {
+		models++
+		return modelResponse(`{"ads":[{"start_time":10,"end_time":20}]}`), nil
+	}, nil), <-p.queue)
+	for _, ua := range []string{"bili-universal/91800000", "bili-universal/91600000"} {
+		cues := readCues(t, request(ua))
+		if len(cues) != 0 && ua == "bili-universal/91800000" || len(cues) != 1 && ua == "bili-universal/91600000" {
+			t.Fatalf("wrong delivery for %s: %v", ua, cues)
+		}
+	}
+	status := p.Report().(report)
+	if models != 1 || len(p.queue) != 0 || len(status.Tasks) != 1 || status.Totals.Started != 1 || status.Totals.Succeeded != 1 || status.Totals.Injected != 1 {
+		t.Fatalf("mixed modes changed recognition/model/injection counts: models=%d status=%+v", models, status)
+	}
+}
+
+func TestDanmakuDelayedResponseChecksResultLifetime(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprint("partial=", partial), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newTestPlugin(t, testConfig(t))
+				video := biliwire.Video{Aid: 100, CID: 200}
+				ads := []timeline.Segment{{Start: 10, End: 20}}
+				state := &entry{State: stateSuccess, Duration: 720, ads: ads, expires: time.Now().Add(time.Second), done: make(chan struct{})}
+				if partial {
+					state.State, state.ads = stateRunning, nil
+					state.blocks = []recognitionResult{{window: timeline.Window{End: 360000}, ads: ads, expires: time.Now().Add(time.Hour), complete: true}}
+				}
+				p.entries[p.taskKey("192.0.2.1", "", video)] = state
+				response := callMobile(t, p, rangeRequest(t, video.CID, biliwire.DMRequest{Index: 1, PullMode: 1, PE: 360000}), func(r *http.Request) (*http.Response, error) {
+					r.Body.Close()
+					response := dmResponse()
+					response.Body = &beforeReadBody{ReadCloser: response.Body, before: func() { time.Sleep(2 * time.Second) }}
+					return response, nil
+				})
+				if cues := readCues(t, response); (len(cues) == 1) != partial {
+					t.Fatalf("wrong post-read result validity: partial=%t cues=%v", partial, cues)
+				}
+				if p.conf.CacheFile != "" || p.results != nil || len(p.queue) != 0 || p.totals.Started != 0 || p.budget.Status().Used != 0 {
+					t.Fatal("fixture used shared results, started recognition, or leaked memory")
+				}
+			})
+		})
+	}
 }
 
 func TestDanmakuContinuationIsConsumedOnce(t *testing.T) {
@@ -176,7 +297,7 @@ func TestDanmakuCueSuppressionContextAndExpiry(t *testing.T) {
 		}
 	}
 	p.mu.Lock()
-	p.entries[p.taskKey("192.0.2.1", "SESSDATA=one", biliwire.Video{Aid: 100, CID: 200})].danmaku.seen = time.Now().Add(-danmakuIdleTTL - time.Second)
+	p.entries[p.taskKey("192.0.2.1", "SESSDATA=one", biliwire.Video{Aid: 100, CID: 200})].danmaku[0].seen = time.Now().Add(-danmakuIdleTTL - time.Second)
 	p.mu.Unlock()
 	if cues := request("192.0.2.1", "SESSDATA=one", 200, 2); !reflect.DeepEqual(cues, []timeline.Cue{{At: 360000, End: 420000}}) {
 		t.Fatal("expired observation suppressed recovery")
@@ -303,7 +424,7 @@ func TestPartialDanmakuLandingNoticeAfterReturnedCue(t *testing.T) {
 	state.recordRecognition([]timeline.Segment{{Start: 300, End: 420, ProductName: "合成耳机", Summary: "介绍降噪"}}, state.expires, true)
 	close(state.done)
 	p.mu.Unlock()
-	progress := p.beginDanmaku(key)
+	progress := p.beginDanmaku(key, clientAirborne)
 	for _, window := range []timeline.Window{{Start: 300000, End: 315000}, {Start: 420000, End: 435000}} {
 		request := biliwire.DMRequest{PS: window.Start, PE: window.End, PullMode: 1}
 		r := rangeRequest(t, video.CID, request)

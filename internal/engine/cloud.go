@@ -102,7 +102,7 @@ func (p *bilijump) lookupCloud(ctx context.Context, client *http.Client, cid uin
 
 func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, task *job) ([]timeline.Segment, error) {
 	if p.taskIsShort(task) {
-		return []timeline.Segment{}, nil
+		return nil, errRecognitionPolicyStopped
 	}
 	if p.conf.CloudCache {
 		p.stage(task, "cloud_cache")

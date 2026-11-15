@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
 )
@@ -16,7 +17,7 @@ func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job
 		return nil, err
 	}
 	if p.taskIsShort(task) {
-		return []timeline.Segment{}, nil
+		return nil, errRecognitionPolicyStopped
 	}
 	return p.identifyAds(ctx, client, task, input)
 }
@@ -26,9 +27,12 @@ func (p *bilijump) prepareTranscript(ctx context.Context, client *http.Client, t
 	defer cancel()
 	input, cached := p.cachedTranscript(task)
 	p.mu.Lock()
-	hasSubtitleURL := task.entry.subtitleURL != ""
+	subtitleURL := task.entry.subtitleURL
 	p.mu.Unlock()
-	if cached && (input.TranscriptSource == "bilibili" || !hasSubtitleURL) {
+	if p.taskIsShort(task) {
+		return transcriptInput{}, errRecognitionPolicyStopped
+	}
+	if cached && (input.TranscriptSource == "bilibili" || subtitleURL == "" || subtitleURL == input.checkedEmptySubtitleURL) {
 		p.stage(task, "transcript_cache")
 		return input, nil
 	}
@@ -42,21 +46,22 @@ func (p *bilijump) prepareTranscript(ctx context.Context, client *http.Client, t
 		p.mu.Unlock()
 	}
 	if p.taskIsShort(task) {
-		return transcriptInput{}, nil
+		return transcriptInput{}, errRecognitionPolicyStopped
 	}
 	subtitles, err := p.readSubtitles(ctx, client, task, input.Duration)
 	p.mu.Lock()
-	freshSubtitle := err != nil && ctx.Err() == nil && !shortVideo(task.entry.Duration) && task.entry.subtitleURL != "" && task.video.SubtitleURL != task.entry.subtitleURL
+	freshSubtitle := err != nil && ctx.Err() == nil && !shortVideo(task.entry.Duration) && task.entry.subtitleURL != "" && task.entry.subtitleAttempted != task.entry.subtitleURL
 	p.mu.Unlock()
 	if freshSubtitle {
 		// 新观察到的字幕 URL 在同一准备预算内重试一次。
 		subtitles, err = p.readSubtitles(ctx, client, task, input.Duration)
 	}
 	if p.taskIsShort(task) {
-		return transcriptInput{}, nil
+		return transcriptInput{}, errRecognitionPolicyStopped
 	}
 	if err == nil {
 		input.TranscriptSource, input.TranscriptionModel = "bilibili", ""
+		input.checkedEmptySubtitleURL = ""
 		part := transcriptPart{Window: timeline.Segment{End: input.Duration}, Subtitles: subtitles}
 		input.Parts = []transcriptPart{part}
 		p.cacheTranscript(task, input, part)
@@ -68,12 +73,24 @@ func (p *bilijump) prepareTranscript(ctx context.Context, client *http.Client, t
 	input.TranscriptSource, input.TranscriptionModel = p.conf.ASRProvider, safeTitle(p.conf.ASRModel)
 	p.mu.Lock()
 	task.entry.TranscriptSource, task.entry.TranscriptionModel = input.TranscriptSource, input.TranscriptionModel
+	if errors.Is(err, errEmptySubtitle) {
+		input.checkedEmptySubtitleURL = task.entry.subtitleAttempted
+		// Existing ASR may cover the whole request, so no new part will save this evidence.
+		now := time.Now()
+		if previous, ok := p.transcripts.get(task.key, now); ok {
+			previous.checkedEmptySubtitleURL = input.checkedEmptySubtitleURL
+			p.transcripts.put(task.key, previous, now, p.conf.CacheTTL, p.conf.CacheEntries)
+		}
+	}
 	p.mu.Unlock()
 	return input, nil
 }
 
 func (p *bilijump) prepareAudioContext(ctx context.Context, client *http.Client, task *job, input *transcriptInput, window timeline.Segment) error {
 	for _, missing := range input.missing(window) {
+		if p.taskIsShort(task) {
+			return errRecognitionPolicyStopped
+		}
 		// 相邻缓存片段也保留少量重叠，避免在同一语句中间无缝硬切。
 		missing.Start = max(window.Start, missing.Start-2)
 		missing.End = min(window.End, missing.End+2)

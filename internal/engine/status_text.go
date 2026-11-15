@@ -171,7 +171,7 @@ func taskViews(tasks []taskReport) []taskView {
 		}
 		for i, context := range task.Contexts {
 			views = append(views, taskView{
-				taskReport: taskReport{taskStatus: context.taskStatus, Segments: context.Segments, Danmaku: context.Danmaku},
+				taskReport: taskReport{taskStatus: context.taskStatus, Segments: context.Segments, Danmaku: context.Danmaku, Chapters: context.Chapters},
 				identity:   fmt.Sprintf("%s [context %d/%d]", identity, i+1, len(task.Contexts)),
 				grouped:    true,
 			})

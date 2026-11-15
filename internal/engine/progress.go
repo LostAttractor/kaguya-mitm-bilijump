@@ -24,6 +24,13 @@ const (
 	clientChapters
 )
 
+func deliverySlot(client clientPlayback) int {
+	if client == clientChapters {
+		return 1
+	}
+	return 0
+}
+
 // iOS universal 9.17+ requires signed Chronos resources. Other editions do not
 // share its build numbering; their existing exact resource mappings stay separate.
 func playbackClient(userAgent string) clientPlayback {
@@ -93,19 +100,38 @@ func (e *entry) chapterAds(now time.Time) []timeline.Segment {
 // ViewProgress only consumes existing results. It never queues recognition,
 // fetches duration, or waits for a model to populate this response.
 func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, info interceptedRequest, source, cookie string) {
+	if response == nil || response.Head.StatusCode != http.StatusOK || !biliwire.IsGRPC(response.Head.Header) {
+		return
+	}
+	// Keep HTTP-compressed bytes, not the decoded gRPC message, for rollback.
+	raw, err := response.Body().Snapshot(biliwire.MaxBody)
+	if err != nil {
+		raw.Close()
+		return
+	}
+	defer raw.Close()
 	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return
 	}
 	defer decoded.Close()
+	// Trailers are complete only after reading the upstream body.
+	head := *response.Head
+	head.Header, head.Trailer = head.Header.Clone(), head.Trailer.Clone()
+	head.TransferEncoding = slices.Clone(head.TransferEncoding)
+	delivery := response.Delivery()
+
 	key := p.taskKey(source, cookie, info.video)
 	p.mu.Lock()
 	now := time.Now()
 	original := p.entries[key]
 	state := original
-	if state != nil {
-		state.beginDelivery(now).chapterOnly = true
-		p.applyMetadataLocked(key, state)
+	var progress *danmakuProgress
+	var originalDuration float64
+	if original != nil {
+		progress = original.beginDelivery(now, clientChapters)
+		p.applyMetadataLocked(key, original)
+		originalDuration = original.Duration
 	}
 	if len(state.chapterAds(now)) == 0 {
 		state = p.cachedEntryLocked(key, now)
@@ -123,41 +149,52 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	if !ok {
 		return
 	}
-	p.mu.Lock()
-	valid := !p.stopped && r.Context().Err() == nil && p.entries[key] == original && state.Duration == duration && slices.Equal(state.chapterAds(time.Now()), ads)
-	p.mu.Unlock()
-	// Replacing a body closes its upstream source, which may call back into status.
-	if !valid || !bytes.Equal(payload, updated) && !biliwire.WriteResponse(response, p.budget, updated) {
+	if progress != nil {
+		progress.releaseMu.Lock()
+		defer progress.releaseMu.Unlock()
+	}
+	changed := !bytes.Equal(payload, updated)
+	// Installation is provisional: Close may call status or change result validity.
+	if changed && !biliwire.WriteResponse(response, p.budget, updated) {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stopped || r.Context().Err() != nil || p.entries[key] != original {
-		return
+	p.applyMetadataLocked(key, state)
+	now = time.Now()
+	valid := !p.stopped && r.Context().Err() == nil && p.entries[key] == original && state.Duration == duration && slices.Equal(state.chapterAds(now), ads)
+	if original != nil {
+		valid = valid && original.Duration == originalDuration && original.danmaku[deliverySlot(clientChapters)] == progress && progress.owner == original && now.Sub(progress.lastActivity()) <= danmakuIdleTTL
 	}
 	attach := original == nil || state != original && original.finished()
 	var victim string
-	if attach {
-		var available bool
-		victim, available = p.cacheVictimLocked(key)
-		if !available {
-			return
+	if valid && attach {
+		victim, valid = p.cacheVictimLocked(key)
+	}
+	if !valid {
+		if changed {
+			// Only the newly installed memory body is closed; upstream is already closed.
+			_ = response.Body().Replace(raw)
+			*response.Head = head
+			response.SetDelivery(delivery)
 		}
+		return
 	}
 	if attach {
 		state.AID, state.CID, state.BVID = info.video.Aid, info.video.CID, bvidForAid(info.video.Aid)
 		if original != nil {
 			state.danmaku = original.danmaku
-			if state.danmaku != nil {
-				state.danmaku.owner = state
+			for _, observation := range state.danmaku {
+				if observation != nil {
+					observation.owner = state
+				}
 			}
 		}
 		delete(p.entries, victim)
 		p.entries[key] = state
 		original = state
 	}
-	now = time.Now()
-	progress := original.beginDelivery(now)
-	progress.chapterOnly, progress.chaptersReturnedAt = true, now
+	progress = original.beginDelivery(now, clientChapters)
+	progress.chaptersReturnedAt = now
 	original.used = now
 }

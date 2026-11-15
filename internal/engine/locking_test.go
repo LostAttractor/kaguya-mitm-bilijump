@@ -35,6 +35,7 @@ func TestLogHooksCanReadStatus(t *testing.T) {
 			state := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
 			progress := beginDanmakuForTest(t, p, state)
 			state.State, state.ads = stateSuccess, []timeline.Segment{{Start: 300, End: 420}}
+			state.expires = time.Now().Add(time.Hour)
 			storage := &failingCookieStorage{Storage: cookieTestStorage(t)}
 			storage.fail.Store(true)
 			storage.failRead.Store(action == "cookie restore")

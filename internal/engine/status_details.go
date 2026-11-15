@@ -41,7 +41,7 @@ func renderTaskDetails(tasks []taskReport) string {
 			}
 			hasRetry = hasRetry || task.State == stateRetryWait
 		}
-		hasDanmaku = hasDanmaku || task.Danmaku != nil
+		hasDanmaku = hasDanmaku || task.Danmaku != nil || task.Chapters != nil
 		if body := renderTaskDetail(task, hint, now); body != "" {
 			blocks = append(blocks, body)
 		}
@@ -117,8 +117,10 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 	if policy := playbackDescription(task.taskStatus); policy != "" {
 		lines = append(lines, "Playback: "+policy)
 	}
-	if dm := task.Danmaku; dm != nil {
-		lines = append(lines, danmakuDetail(dm)...)
+	for _, observation := range []*danmakuStatus{task.Danmaku, task.Chapters} {
+		if observation != nil {
+			lines = append(lines, danmakuDetail(observation)...)
+		}
 	}
 	if hasError {
 		prefix := "Failed while "
@@ -163,8 +165,6 @@ func playbackDescription(task taskStatus) string {
 		return fmt.Sprintf("short video (%gs < %ds); no recognition or skip cues", task.Duration, shortVideoSeconds)
 	case skipAdvertisement:
 		return fmt.Sprintf("possible ad video (%.1f%% coverage); manual skipping", task.AdFraction*100)
-	case skipManualChapters:
-		return "manual chapters; select the content chapter after an ad to skip"
 	case skipPartialResult:
 		return "target only; whole-video ad coverage unknown; manual skipping"
 	case skipUnknownDuration:
@@ -177,7 +177,11 @@ func playbackDescription(task taskStatus) string {
 }
 
 func danmakuDetail(dm *danmakuStatus) []string {
-	line := fmt.Sprintf("Danmaku: returned=%s; contiguous=%s", segmentNumbers(dm.ReturnedSegments), videoTimestamp(dm.ContiguousThrough))
+	label := "Danmaku"
+	if dm.ChapterOnly {
+		label = "Chapters danmaku"
+	}
+	line := fmt.Sprintf(label+": returned=%s; contiguous=%s", segmentNumbers(dm.ReturnedSegments), videoTimestamp(dm.ContiguousThrough))
 	if dm.FurthestThrough > dm.ContiguousThrough {
 		line += "; furthest=" + videoTimestamp(dm.FurthestThrough)
 	}

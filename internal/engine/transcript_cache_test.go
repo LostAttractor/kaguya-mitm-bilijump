@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
@@ -166,6 +168,186 @@ func TestLLMRetryReusesTranscriptWithoutPrerequisiteRequests(t *testing.T) {
 	}
 }
 
+func TestEmptyNativeSubtitleLLMRetryReusesASR(t *testing.T) {
+	for _, track := range []string{`{"body":[]}`, `{"body":[{"from":0,"to":1,"content":" \n"}]}`} {
+		t.Run(track, func(t *testing.T) {
+			c := asrTestConfig(t, "openai")
+			p := newTestPlugin(t, c)
+			v := biliwire.Video{Aid: 100, CID: 200, SubtitleURL: "https://aisubtitle.hdslb.com/empty.json?token=private-empty-track"}
+			var fixture transcriptFixture
+			modelCalls, subtitleCalls := 0, 0
+			client := fixture.client(t, c, func(r *http.Request) (*http.Response, error) {
+				modelCalls++
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(raw, []byte("private-empty-track")) {
+					t.Error("model input exposed the checked subtitle URL")
+				}
+				if modelCalls == 1 {
+					return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
+				}
+				return modelResponse(`{"ads":[]}`), nil
+			})
+			original := client.Transport
+			client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Hostname() == "aisubtitle.hdslb.com" {
+					subtitleCalls++
+					return rawASRResponse(track), nil
+				}
+				return original.RoundTrip(r)
+			})
+			first := p.enqueue("client", "", v)
+			p.runTask(t.Context(), client, <-p.queue)
+			if first.State != stateRetryWait || first.Stage != "model" || fixture.asr.Load() != 1 {
+				t.Fatalf("empty native track did not reach ASR and model: %+v", first.taskStatus)
+			}
+			p.mu.Lock()
+			first.expires = time.Now().Add(-time.Second)
+			p.mu.Unlock()
+			retry := p.enqueue("client", "", v)
+			p.runTask(t.Context(), client, <-p.queue)
+			if retry.State != stateSuccess || !retry.TranscriptCached || modelCalls != 2 || subtitleCalls != 1 || fixture.asr.Load() != 1 || fixture.audio.Load() != 1 {
+				t.Fatalf("retry repeated empty native/ASR prerequisites: state=%+v model=%d subtitle=%d ASR=%d audio=%d", retry.taskStatus, modelCalls, subtitleCalls, fixture.asr.Load(), fixture.audio.Load())
+			}
+		})
+	}
+}
+
+func TestCachedASRChecksOnlyUnprovenSubtitleURLs(t *testing.T) {
+	for _, response := range []string{"empty", "http-failure", "missing-body", "invalid-timestamps"} {
+		t.Run(response, func(t *testing.T) {
+			p := newTestPlugin(t, asrTestConfig(t, "openai"))
+			task := &job{key: "fixture", entry: &entry{AID: 100, Duration: 720, subtitleURL: "https://aisubtitle.hdslb.com/first"}}
+			seedASRTranscript(p, task.key, 720, transcriptPart{Window: timeline.Segment{End: 720}, Subtitles: []subtitle{{10, 20, "cached ASR"}}})
+			calls := 0
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Path == "/new" {
+					return rawASRResponse(`{"body":[{"from":10,"to":20,"content":"native upgrade"}]}`), nil
+				}
+				switch response {
+				case "http-failure":
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+				case "missing-body":
+					return rawASRResponse(`{}`), nil
+				case "invalid-timestamps":
+					return rawASRResponse(`{"body":[{"from":5,"to":1,"content":" "}]}`), nil
+				default:
+					return rawASRResponse(`{"body":[]}`), nil
+				}
+			})}
+			for range 2 {
+				input, err := p.prepareTranscript(t.Context(), client, task)
+				if response == "empty" {
+					if err != nil || input.TranscriptSource != "openai" || input.checkedEmptySubtitleURL != task.entry.subtitleURL {
+						t.Fatalf("empty native track lost ASR/evidence: %+v, %v", input, err)
+					}
+				} else if err == nil {
+					t.Fatal("ordinary subtitle failure was treated as empty-track evidence")
+				}
+			}
+			wantCalls := 2
+			if response == "empty" {
+				wantCalls = 1
+			}
+			if calls != wantCalls {
+				t.Fatalf("same URL downloads=%d, want %d", calls, wantCalls)
+			}
+			task.entry.subtitleURL = "https://aisubtitle.hdslb.com/new"
+			input, err := p.prepareTranscript(t.Context(), client, task)
+			if err != nil || calls != wantCalls+1 || input.TranscriptSource != "bilibili" || input.checkedEmptySubtitleURL != "" || input.Parts[0].Subtitles[0].Content != "native upgrade" {
+				t.Fatalf("new native URL did not replace cached ASR: %+v, %v", input, err)
+			}
+		})
+	}
+}
+
+func TestCheckedEmptySubtitleCacheDoesNotRenewOrResurrect(t *testing.T) {
+	for _, disappearance := range []string{"live", "expired", "evicted"} {
+		t.Run(disappearance, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newTestPlugin(t, asrTestConfig(t, "openai"))
+				p.conf.CacheTTL = time.Minute
+				task := &job{key: "fixture", entry: &entry{AID: 100, Duration: 720, subtitleURL: "https://aisubtitle.hdslb.com/private-empty-track"}}
+				p.cacheTranscript(task, transcriptInput{AID: 100, Duration: 720, TranscriptSource: "openai"}, transcriptPart{Window: timeline.Segment{End: 720}, Subtitles: []subtitle{{10, 20, "cached ASR"}}})
+				before := p.transcripts.entries[task.key]
+				time.Sleep(time.Second)
+				client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					switch disappearance {
+					case "expired":
+						time.Sleep(time.Minute)
+					case "evicted":
+						p.mu.Lock()
+						p.transcripts.remove(task.key)
+						p.mu.Unlock()
+					}
+					return rawASRResponse(`{"body":[]}`), nil
+				})}
+				input, err := p.prepareTranscript(t.Context(), client, task)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if raw, err := json.Marshal(input); err != nil || bytes.Contains(raw, []byte("private-empty-track")) {
+					t.Fatalf("private provenance was serialized: %s, %v", raw, err)
+				}
+				after, ok := p.transcripts.entries[task.key]
+				if disappearance == "live" {
+					if !ok || after.expires != before.expires || after.bytes-before.bytes != len(task.entry.subtitleURL) || p.transcripts.bytes != after.bytes || after.input.checkedEmptySubtitleURL != task.entry.subtitleURL {
+						t.Fatal("provenance changed TTL or escaped the cache byte budget")
+					}
+				} else if ok || p.transcripts.bytes != 0 {
+					t.Fatal("empty-track evidence resurrected a disappeared ASR cache entry")
+				}
+			})
+		})
+	}
+}
+
+func TestTranscriptPreparationPropagatesShortVideoPolicy(t *testing.T) {
+	for _, stage := range []string{"metadata", "subtitle", "cache", "audio"} {
+		t.Run(stage, func(t *testing.T) {
+			p := newTestPlugin(t, asrTestConfig(t, "openai"))
+			task := &job{key: "fixture", video: biliwire.Video{Aid: 100, CID: 200}, entry: &entry{AID: 100, Duration: 720, subtitleURL: "https://aisubtitle.hdslb.com/fixture"}}
+			if stage == "metadata" {
+				task.entry.Duration = 0
+			} else if stage == "cache" || stage == "audio" {
+				task.entry.Duration = 60
+				seedASRTranscript(p, task.key, 60, transcriptPart{Window: timeline.Segment{End: 60}})
+			}
+			calls := 0
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if stage == "metadata" && r.URL.Path == "/x/web-interface/view" {
+					return rawASRResponse(`{"code":0,"data":{"aid":100,"cid":200,"duration":60}}`), nil
+				}
+				if stage == "subtitle" && r.URL.Hostname() == "aisubtitle.hdslb.com" {
+					p.mu.Lock()
+					task.entry.Duration = 60
+					p.mu.Unlock()
+					return rawASRResponse(`{"body":[{"from":10,"to":20,"content":"native track"}]}`), nil
+				}
+				t.Error("short-video policy allowed another preparation request")
+				return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody}, nil
+			})}
+			var err error
+			if stage == "audio" {
+				err = p.prepareAudioContext(t.Context(), client, task, &transcriptInput{Duration: 720}, timeline.Segment{End: 360})
+			} else {
+				_, err = p.prepareTranscript(t.Context(), client, task)
+			}
+			wantCalls := 1
+			if stage == "cache" || stage == "audio" {
+				wantCalls = 0
+			}
+			if !errors.Is(err, errRecognitionPolicyStopped) || calls != wantCalls {
+				t.Fatalf("short video became empty success or continued preparation: error=%v calls=%d", err, calls)
+			}
+		})
+	}
+}
+
 func TestTranscriptCacheExpiryAndLRUEviction(t *testing.T) {
 	var cache transcriptCache
 	now := time.Now()
@@ -216,12 +398,16 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 	task := &job{key: key, video: v, entry: &entry{AID: 100, BVID: bvidForAid(100), Title: "fixture title", TranscriptSource: "openai", TranscriptionModel: "whisper-1"}}
 	lines := []subtitle{{10, 20, "private transcript"}}
 	part := transcriptPart{Window: timeline.Segment{End: 362}, Subtitles: lines}
-	input := transcriptInput{AID: 100, BVID: bvidForAid(100), Title: task.entry.Title, Duration: 720, TranscriptSource: "openai", TranscriptionModel: "whisper-1"}
+	input := transcriptInput{AID: 100, BVID: bvidForAid(100), Title: task.entry.Title, Duration: 720, TranscriptSource: "openai", TranscriptionModel: "whisper-1", checkedEmptySubtitleURL: "https://aisubtitle.hdslb.com/private-empty-track"}
 	p.cacheTranscript(task, input, part)
+	cachedURL := p.transcripts.entries[key].input.checkedEmptySubtitleURL
+	if cachedURL != input.checkedEmptySubtitleURL || unsafe.StringData(cachedURL) == unsafe.StringData(input.checkedEmptySubtitleURL) {
+		t.Fatal("cache did not own the checked-empty URL storage")
+	}
 	lines[0].Content = "changed after caching"
 	input, hit := p.cachedTranscript(task)
-	if !hit || input.Parts[0].Subtitles[0].Content != "private transcript" {
-		t.Fatal("cache did not own an immutable subtitle snapshot")
+	if !hit || input.Parts[0].Subtitles[0].Content != "private transcript" || input.checkedEmptySubtitleURL != cachedURL || unsafe.StringData(input.checkedEmptySubtitleURL) == unsafe.StringData(cachedURL) {
+		t.Fatal("cache did not return an owned subtitle and provenance snapshot")
 	}
 	input.Parts[0].Subtitles[0].Content = "changed after reading"
 	if input, hit := p.cachedTranscript(task); !hit || input.Parts[0].Subtitles[0].Content != "private transcript" {
@@ -247,8 +433,8 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 		t.Fatal("a new plugin instance inherited nonpersistent transcripts")
 	}
 	report, _ := json.Marshal(p.Report())
-	if bytes.Contains(report, []byte("private transcript")) {
-		t.Fatal("status exposed cached transcript content")
+	if bytes.Contains(report, []byte("private transcript")) || bytes.Contains(report, []byte("private-empty-track")) {
+		t.Fatal("status exposed cached transcript content or private provenance")
 	}
 	if err := p.Close(); err != nil {
 		t.Fatal(err)

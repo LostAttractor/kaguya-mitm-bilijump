@@ -55,6 +55,7 @@ type taskReport struct {
 	taskStatus
 	Segments []timeline.Segment `json:"segments,omitempty"`
 	Danmaku  *danmakuStatus     `json:"danmaku,omitempty"`
+	Chapters *danmakuStatus     `json:"chapters,omitempty"`
 	// Present only for a video with multiple request contexts. The first is
 	// the representative shown in the table; each retains its own outcome.
 	Contexts []taskContext `json:"contexts,omitempty"`
@@ -64,6 +65,7 @@ type taskContext struct {
 	taskStatus
 	Segments []timeline.Segment `json:"segments,omitempty"`
 	Danmaku  *danmakuStatus     `json:"danmaku,omitempty"`
+	Chapters *danmakuStatus     `json:"chapters,omitempty"`
 }
 
 type totals struct {
@@ -159,7 +161,7 @@ func (p *bilijump) Report() any {
 		case stateInvalidCookie:
 			status.InvalidCookie++
 		}
-		task := taskReport{taskStatus: e.snapshot(), Segments: slices.Clone(e.advertisements()), Danmaku: danmakuSnapshot(e, now)}
+		task := taskReport{taskStatus: e.snapshot(), Segments: slices.Clone(e.advertisements()), Danmaku: danmakuSnapshot(e, now, clientAirborne), Chapters: danmakuSnapshot(e, now, clientChapters)}
 		if cached, ok := p.transcripts.entries[key]; ok && now.Before(cached.expires) {
 			for _, part := range cached.input.Parts {
 				task.TranscriptWindows = append(task.TranscriptWindows, part.Window)
@@ -178,7 +180,7 @@ func (p *bilijump) Report() any {
 				task.StageElapsedMS = max(0, end.Sub(task.StageStartedAt).Milliseconds())
 			}
 		}
-		if !e.finished() || !task.FinishedAt.IsZero() || task.Danmaku != nil {
+		if !e.finished() || !task.FinishedAt.IsZero() || task.Danmaku != nil || task.Chapters != nil {
 			tasks = append(tasks, keyedTask{key, task})
 		}
 	}
@@ -203,9 +205,9 @@ func (p *bilijump) Report() any {
 		if index, ok := indices[key]; ok {
 			group := &groups[index]
 			if len(group.Contexts) == 0 {
-				group.Contexts = append(group.Contexts, taskContext{group.taskStatus, slices.Clone(group.Segments), cloneDanmaku(group.Danmaku)})
+				group.Contexts = append(group.Contexts, taskContext{group.taskStatus, slices.Clone(group.Segments), cloneDanmaku(group.Danmaku), cloneDanmaku(group.Chapters)})
 			}
-			group.Contexts = append(group.Contexts, taskContext{task.taskStatus, task.Segments, task.Danmaku})
+			group.Contexts = append(group.Contexts, taskContext{task.taskStatus, task.Segments, task.Danmaku, task.Chapters})
 			// A video title can be filled from another context. State, model,
 			// intervals and timings always belong to the selected attempt.
 			if group.Title == "" {
@@ -262,13 +264,18 @@ func taskReportTime(task taskReport) time.Time {
 	}
 	// Disk results have no recognition timestamps. A newly observed response
 	// should still make their delivery diagnostics visible among recent tasks.
-	if task.Danmaku != nil {
-		if task.Danmaku.ChaptersReturnedAt.After(task.Danmaku.LastResponseAt) {
-			return task.Danmaku.ChaptersReturnedAt
+	var latest time.Time
+	for _, observation := range []*danmakuStatus{task.Danmaku, task.Chapters} {
+		if observation == nil {
+			continue
 		}
-		return task.Danmaku.LastResponseAt
+		for _, when := range []time.Time{observation.LastResponseAt, observation.ChaptersReturnedAt} {
+			if when.After(latest) {
+				latest = when
+			}
+		}
 	}
-	return time.Time{}
+	return latest
 }
 
 func taskVideoKey(task taskStatus, fallback string) string {

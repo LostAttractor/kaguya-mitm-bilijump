@@ -290,28 +290,30 @@ func TestDanmakuObservationsSurviveRetryAndExpire(t *testing.T) {
 	v := biliwire.Video{Aid: 100, CID: 200}
 	e := p.enqueue("client", "SESSDATA=one", v)
 	progress := beginDanmakuForTest(t, p, e)
+	chapters := p.beginDanmaku(p.taskKey("client", "SESSDATA=one", v), clientChapters)
+	p.recordDanmaku(chapters, 3, biliwire.DanmakuResult{Window: timeline.SegmentWindow(3)})
 	p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
 	p.mu.Lock()
 	e.State, e.expires = stateRetryWait, time.Now().Add(-time.Second)
 	p.mu.Unlock()
 	retried := p.enqueue("client", "SESSDATA=one", v)
-	if retried == e || retried.danmaku != progress || progress.owner != retried {
+	if retried == e || retried.danmaku != [2]*danmakuProgress{progress, chapters} || progress.owner != retried || chapters.owner != retried {
 		t.Fatal("retry lost response history")
 	}
 	// Completion of a response holding the previous entry updates this attempt.
 	p.recordDanmaku(progress, 2, biliwire.DanmakuResult{Window: timeline.SegmentWindow(2)})
-	if dm := danmakuSnapshot(retried, time.Now()); dm == nil || dm.ContiguousThrough != 720 {
+	if dm := danmakuSnapshot(retried, time.Now(), clientAirborne); dm == nil || dm.ContiguousThrough != 720 {
 		t.Fatal("in-flight response lost across retry")
 	}
 	for _, other := range []*entry{p.enqueue("other", "SESSDATA=one", v), p.enqueue("client", "SESSDATA=two", v), p.enqueue("client", "SESSDATA=one", biliwire.Video{Aid: 100, CID: 201})} {
-		if other.danmaku != nil {
+		if other.danmaku != [2]*danmakuProgress{} {
 			t.Fatal("response history leaked across contexts")
 		}
 	}
 	p.mu.Lock()
 	progress.seen = time.Now().Add(-danmakuIdleTTL - time.Second)
 	p.mu.Unlock()
-	if dm := danmakuSnapshot(retried, time.Now()); dm != nil {
+	if dm := danmakuSnapshot(retried, time.Now(), clientAirborne); dm != nil {
 		t.Fatal("stale cache assumption retained")
 	}
 	fresh := beginDanmakuForTest(t, p, retried)
@@ -319,6 +321,20 @@ func TestDanmakuObservationsSurviveRetryAndExpire(t *testing.T) {
 	if fresh == progress || len(fresh.ranges) != 0 {
 		t.Fatal("retired request contaminated fresh observation")
 	}
+	p.mu.Lock()
+	if retried.beginDelivery(time.Now(), clientChapters) != chapters || len(chapters.ranges) != 1 {
+		t.Error("legacy expiry discarded modern observation")
+	}
+	chapters.seen = time.Now().Add(-danmakuIdleTTL - time.Second)
+	if retried.beginDelivery(time.Now(), clientChapters) == chapters || retried.danmaku[0] != fresh {
+		t.Error("modern expiry discarded legacy observation")
+	}
+	for client := range 256 {
+		if clientPlayback(client) != clientChapters && retried.beginDelivery(time.Now(), clientPlayback(client)) != fresh {
+			t.Error("unknown delivery category did not normalize to legacy")
+		}
+	}
+	p.mu.Unlock()
 }
 
 func TestDanmakuCompletionResponseRace(t *testing.T) {
@@ -331,7 +347,7 @@ func TestDanmakuCompletionResponseRace(t *testing.T) {
 	})
 	work.Go(func() {
 		p.mu.Lock()
-		e.State = stateSuccess
+		e.State, e.expires = stateSuccess, time.Now().Add(time.Hour)
 		e.ads = []timeline.Segment{{Start: 300, End: 420}}
 		warnings := takeDanmakuWarnings(e)
 		snapshot := e.taskStatus
@@ -360,11 +376,11 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 	}
 	p.recordDanmaku(progress, 1, result)
 	p.mu.Lock()
-	e.State = stateSuccess
+	e.State, e.expires = stateSuccess, time.Now().Add(time.Hour)
 	e.ads = []timeline.Segment{{Start: 300, End: 420}}
 	warnings := takeDanmakuWarnings(e)
 	snapshot := e.taskStatus
-	dm := danmakuSnapshot(e, time.Now())
+	dm := danmakuSnapshot(e, time.Now(), clientAirborne)
 	p.mu.Unlock()
 	p.logDanmakuWarnings(snapshot, warnings)
 	if dm.Ads[0].State != "cue_returned" || dm.Ads[0].CueAt != 302 {
@@ -508,7 +524,7 @@ func beginDanmakuForTest(t *testing.T, p *bilijump, e *entry) *danmakuProgress {
 	if key == "" {
 		t.Fatal("entry not found")
 	}
-	progress := p.beginDanmaku(key)
+	progress := p.beginDanmaku(key, clientAirborne)
 	return progress
 }
 
@@ -520,12 +536,12 @@ func TestDanmakuBindsCurrentAttemptAfterEnqueue(t *testing.T) {
 	old.State, old.expires = stateRetryWait, time.Now().Add(-time.Second)
 	p.mu.Unlock()
 	current := p.enqueue("client", "", v)
-	progress := p.beginDanmaku(p.taskKey("client", "", v))
+	progress := p.beginDanmaku(p.taskKey("client", "", v), clientAirborne)
 	if progress.owner != current || old == current {
 		t.Fatal("bound a stale entry")
 	}
 	p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
-	if current.danmaku == nil || old.danmaku != nil {
+	if current.danmaku[0] == nil || old.danmaku[0] != nil {
 		t.Fatal("response attached to the wrong attempt")
 	}
 }

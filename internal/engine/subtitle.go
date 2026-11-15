@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+var errEmptySubtitle = &failure{kind: stateNoSubtitle, message: "subtitle track contains no text"}
+
 type subtitle struct {
 	From    float64 `json:"from"`
 	To      float64 `json:"to"`
@@ -58,6 +60,7 @@ func (p *bilijump) readSubtitles(ctx context.Context, client *http.Client, task 
 	p.mu.Lock()
 	v.Aid = task.entry.AID
 	v.SubtitleURL = task.entry.subtitleURL
+	task.entry.subtitleAttempted = v.SubtitleURL
 	task.entry.TranscriptSource = "bilibili"
 	task.entry.TranscriptionModel = ""
 	p.mu.Unlock()
@@ -82,8 +85,8 @@ func (p *bilijump) readSubtitles(ctx context.Context, client *http.Client, task 
 	if !ok {
 		return nil, errors.New("unsupported subtitle URL")
 	}
-	task.video.SubtitleURL = v.SubtitleURL // Actual URL used, for recovery on a fresh observation.
 	p.mu.Lock()
+	task.entry.subtitleAttempted = v.SubtitleURL
 	if task.entry.subtitleURL == "" {
 		// Remember a background lookup too, so observing this same failed URL
 		// does not count as fresh metadata. Keep any newer observation intact.
@@ -100,7 +103,7 @@ func (p *bilijump) readSubtitles(ctx context.Context, client *http.Client, task 
 		return nil, errors.New("missing or oversized transcript")
 	}
 	if len(transcript.Body) == 0 {
-		return nil, &failure{kind: stateNoSubtitle, message: "subtitle track contains no text"}
+		return nil, errEmptySubtitle
 	}
 	textBytes := 0
 	for _, line := range transcript.Body {
@@ -110,7 +113,7 @@ func (p *bilijump) readSubtitles(ctx context.Context, client *http.Client, task 
 		textBytes += len(strings.TrimSpace(line.Content))
 	}
 	if textBytes == 0 {
-		return nil, &failure{kind: stateNoSubtitle, message: "subtitle track contains no text"}
+		return nil, errEmptySubtitle
 	}
 	return transcript.Body, nil
 }

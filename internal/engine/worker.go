@@ -37,10 +37,11 @@ func (p *bilijump) observeVideo(source, cookie string, v biliwire.Video) {
 		p.entries[key] = state
 	}
 	p.applyMetadataLocked(key, state)
-	recover := state.needsSubtitle() && v.SubtitleURL != "" && v.SubtitleURL != state.subtitleURL
-	if !recover && v.SubtitleURL != "" {
+	if v.SubtitleURL != "" {
 		state.subtitleURL = v.SubtitleURL
 	}
+	recover := state.canRecoverSubtitle()
+	v.SubtitleURL = "" // Admission consumes the latest observation, not this request snapshot.
 	p.mu.Unlock()
 	if recover {
 		p.enqueue(source, cookie, v)
@@ -74,7 +75,8 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 	}
 	now := time.Now()
 	attempt := 1
-	var progress *danmakuProgress
+	var progress [2]*danmakuProgress
+	var policyHandoffUsed, subtitleHandoffUsed bool
 	if v.BVID == "" {
 		v.BVID = bvidForAid(v.Aid)
 	}
@@ -82,7 +84,7 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 	var demand timeline.Window
 	var blocks []recognitionResult
 	if previous != nil {
-		demand, blocks = previous.demand, slices.Clone(previous.blocks)
+		demand = previous.demand
 		if v.SubtitleURL == "" {
 			v.SubtitleURL = previous.subtitleURL
 		}
@@ -105,8 +107,10 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 			}
 			if previous != nil {
 				state.danmaku = previous.danmaku
-				if state.danmaku != nil {
-					state.danmaku.owner = state
+				for _, observation := range state.danmaku {
+					if observation != nil {
+						observation.owner = state
+					}
 				}
 			}
 			delete(p.entries, victim)
@@ -116,6 +120,17 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 	}
 	if state := p.entries[key]; state != nil {
 		state.demand = demand
+		if refresh {
+			state.policyHandoffUsed, state.subtitleHandoffUsed = false, false
+			state.blocks = slices.DeleteFunc(state.blocks, func(block recognitionResult) bool {
+				return block.window.Start >= demand.Start && block.window.Start < demand.End && !now.Before(block.expires)
+			})
+		}
+		blocks = slices.Clone(state.blocks)
+		policyHandoffUsed, subtitleHandoffUsed = state.policyHandoffUsed, state.subtitleHandoffUsed
+		if v.SubtitleURL != "" {
+			state.subtitleURL = v.SubtitleURL
+		}
 		if !state.finished() && !state.RecognitionWindow.Valid() {
 			if next, needed := state.nextRecognition(now, refresh); needed {
 				state.position = next
@@ -128,14 +143,8 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 			p.updateResultLocked(state)
 		}
 		newMetadata := state.failedAt("video_metadata") && timeline.ValidDuration(state.Duration) || state.canRecoverDuration()
-		longerVideo := state.State == stateSkipped && !shortVideo(state.Duration)
-		if newMetadata && v.SubtitleURL == "" {
-			v.SubtitleURL = state.subtitleURL
-		}
-		newSubtitle := v.SubtitleURL != "" && v.SubtitleURL != state.subtitleURL
-		if newSubtitle && !state.finished() {
-			state.subtitleURL = v.SubtitleURL
-		}
+		longerVideo := state.canRecoverPolicy()
+		newSubtitle := state.canRecoverSubtitle()
 		needsDuration := state.State == stateSuccess && state.Source == "cache" && len(state.ads) > 0 && !timeline.ValidDuration(state.Duration) && !state.durationChecked
 		if needsDuration && now.Before(state.expires) {
 			select {
@@ -149,14 +158,11 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 			position = next
 		}
 		if !needed && !(newMetadata && shortVideo(state.Duration)) {
-			if newSubtitle {
-				state.subtitleURL = v.SubtitleURL
-			}
 			state.used = now
 			return state
 		}
 		newWindow := needed && (state.State == statePartial || state.State == stateObserved || state.State == stateFailed && (state.RecognitionWindow.Valid() || state.Reason == "recognition_position"))
-		if !state.finished() || now.Before(state.expires) && (state.result == nil || state.result.Valid()) && !(state.needsSubtitle() && newSubtitle) && !newMetadata && !longerVideo && !newWindow {
+		if !state.finished() || now.Before(state.expires) && (state.result == nil || state.result.Valid()) && !newSubtitle && !newMetadata && !longerVideo && !newWindow {
 			state.used = now
 			if state.result != nil {
 				p.results.touch(state.result, now)
@@ -166,6 +172,8 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 			}
 			return state
 		}
+		policyHandoffUsed = policyHandoffUsed || longerVideo
+		subtitleHandoffUsed = subtitleHandoffUsed || newSubtitle
 		if state.State == stateRetryWait || state.State == stateFailed {
 			attempt = state.Attempt + 1
 		}
@@ -174,15 +182,24 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 	if !available {
 		return nil
 	}
-	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, position: position, demand: demand, blocks: blocks, State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}
+	state := &entry{done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, policyHandoffUsed: policyHandoffUsed, subtitleHandoffUsed: subtitleHandoffUsed, position: position, demand: demand, blocks: blocks, State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: attempt, QueuedAt: now}
 	if p.conf.CloudCache {
 		state.cacheReady = make(chan struct{})
 	}
 	p.applyMetadataLocked(key, state)
+	// Recovery evidence authorizes this attempt, not another prerequisite failure.
+	for i := range blocks {
+		block := &blocks[i]
+		if block.window.Start == position && block.durationFailure != nil {
+			block.durationFailure, block.failed, block.complete = nil, false, false
+		}
+	}
 	if shortVideo(state.Duration) {
 		state.danmaku = progress
-		if progress != nil {
-			progress.owner = state
+		for _, observation := range progress {
+			if observation != nil {
+				observation.owner = state
+			}
 		}
 		delete(p.entries, victim)
 		delete(p.entries, key)
@@ -196,8 +213,10 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 	select {
 	case p.queue <- job{key: key, video: v, cookie: cookie, entry: state}:
 		state.danmaku = progress
-		if progress != nil {
-			progress.owner = state
+		for _, observation := range progress {
+			if observation != nil {
+				observation.owner = state
+			}
 		}
 		delete(p.entries, victim)
 		delete(p.entries, key)
@@ -311,7 +330,6 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	}
 	p.mu.Lock()
 	task.entry.State, task.entry.StartedAt = stateRunning, time.Now()
-	task.video.SubtitleURL = task.entry.subtitleURL
 	p.totals.Started++
 	if task.entry.Attempt > 1 {
 		p.totals.Retries++
@@ -323,7 +341,7 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	p.mu.Lock()
 	snapshot = p.finishTaskLocked(task.entry, ads, err, ctx.Err() != nil)
 	p.rememberResultLocked(task.key, task.entry)
-	recoverDuration := task.entry.canRecoverDuration() && ctx.Err() == nil
+	recoverPrerequisite := task.entry.canRecoverDuration() || task.entry.canRecoverPolicy() || task.entry.canRecoverSubtitle()
 	p.mu.Unlock()
 	p.logTaskCompletion(snapshot, ads)
 	p.mu.Lock()
@@ -332,8 +350,10 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 	p.logDanmakuWarnings(snapshot, warnings)
 	// Publish completion after its diagnostic, so status/tests can observe both.
 	close(task.entry.done)
-	if ctx.Err() == nil && (recoverDuration || snapshot.State == statePartial || snapshot.State == stateFailed && snapshot.RecognitionWindow.Valid()) {
-		p.enqueueKey(task.key, task.cookie, task.video, noRecognitionPosition)
+	if ctx.Err() == nil && (recoverPrerequisite || snapshot.State == statePartial || snapshot.State == stateFailed && snapshot.RecognitionWindow.Valid()) {
+		video := task.video
+		video.SubtitleURL = ""
+		p.enqueueKey(task.key, task.cookie, video, noRecognitionPosition)
 	}
 	if snapshot.CloudWrite == "pending" {
 		p.storeCloud(ctx, client, &task, ads)

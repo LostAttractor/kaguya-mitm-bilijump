@@ -17,11 +17,12 @@ const (
 )
 
 type recognitionResult struct {
-	window   timeline.Window
-	ads      []timeline.Segment
-	expires  time.Time
-	complete bool
-	failed   bool // Non-retryable failure of this block, independent of the latest task.
+	window          timeline.Window
+	ads             []timeline.Segment
+	expires         time.Time
+	complete        bool
+	failed          bool // Non-retryable failure of this block, independent of the latest task.
+	durationFailure *durationRequirement
 }
 
 func recognitionPosition(request biliwire.DMRequest) uint64 {
@@ -64,6 +65,9 @@ func (e *entry) nextRecognition(now time.Time, refresh bool) (uint64, bool) {
 
 // Caller holds p.mu. Each result keeps its own age when the next task starts.
 func (e *entry) advertisements() []timeline.Segment {
+	if e.result != nil && !e.result.Valid() || e.State == stateSuccess && !time.Now().Before(e.expires) {
+		return nil
+	}
 	if len(e.blocks) == 0 && (e.State == stateSuccess || !e.RecognitionWindow.Valid()) {
 		return e.ads
 	}
@@ -118,7 +122,10 @@ func (e *entry) recordRecognition(ads []timeline.Segment, expires time.Time, com
 		if attempted && complete {
 			block = recognitionResult{window: window, ads: incoming, expires: expires, complete: true}
 		} else {
-			block.failed = block.failed || attempted && e.State == stateFailed
+			if attempted {
+				block.failed = e.State == stateFailed
+				block.durationFailure = e.durationFailure
+			}
 			if len(incoming) > 0 {
 				if merged, err := timeline.Normalize(append(slices.Clone(block.ads), incoming...), e.Duration); err == nil {
 					block.ads = merged
@@ -128,7 +135,7 @@ func (e *entry) recordRecognition(ads []timeline.Segment, expires time.Time, com
 				block.expires = expires
 			}
 		}
-		if block.complete || block.failed || len(block.ads) > 0 {
+		if block.complete || block.failed || block.durationFailure != nil || len(block.ads) > 0 {
 			e.blocks = append(e.blocks, block)
 		}
 	}
@@ -149,7 +156,12 @@ func (p *bilijump) advanceRecognition(key, cookie string, video biliwire.Video, 
 
 func (e *entry) recognitionReady(window timeline.Window, now time.Time, refresh bool) bool {
 	inAttempt := e.RecognitionWindow.Valid() && window.Start >= e.RecognitionWindow.Start && window.Start < e.RecognitionWindow.End
-	if inAttempt && e.canRecoverDuration() {
+	if inAttempt && (e.State == stateFailed || e.State == stateRetryWait) && e.durationFailure.satisfied(e.Duration) {
+		return false
+	}
+	if slices.ContainsFunc(e.blocks, func(result recognitionResult) bool {
+		return result.window.Start == window.Start && result.durationFailure.satisfied(e.Duration)
+	}) {
 		return false
 	}
 	return slices.ContainsFunc(e.blocks, func(result recognitionResult) bool {

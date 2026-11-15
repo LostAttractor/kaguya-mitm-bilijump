@@ -148,7 +148,7 @@ func TestCompletedResultTracksLateDurationWithoutCompletingAgain(t *testing.T) {
 				t.Fatalf("diagnostics still advise invalid delivery: %+v", status)
 			}
 			p.mu.Lock()
-			pending := state.danmaku.pendingAds(state.ads, timeline.Window{Start: 0, End: 360000})
+			pending := state.danmaku[0].pendingAds(state.ads, timeline.Window{Start: 0, End: 360000})
 			p.mu.Unlock()
 			if len(pending) != 0 {
 				t.Fatal("invalid result still has pending advertisements")

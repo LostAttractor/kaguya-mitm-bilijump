@@ -45,7 +45,7 @@ func (p *bilijump) identifyAds(ctx context.Context, client *http.Client, task *j
 	p.mu.Lock()
 	if shortVideo(task.entry.Duration) {
 		p.mu.Unlock()
-		return []timeline.Segment{}, nil
+		return nil, errRecognitionPolicyStopped
 	}
 	input.Title = task.entry.Title
 	p.mu.Unlock()
@@ -66,10 +66,6 @@ func (p *bilijump) identifyAds(ctx context.Context, client *http.Client, task *j
 		task.entry.RecognitionWindow = timeline.Window{End: uint64(math.Ceil(input.Duration * 1000))}
 		p.mu.Unlock()
 	}
-	p.mu.Lock()
-	task.entry.Source, task.entry.Model = "model", safeTitle(p.conf.Model)
-	task.entry.RequestedModel = task.entry.Model
-	p.mu.Unlock()
 	for round := 0; ; round++ {
 		options := make(map[string]timeline.Segment)
 		if partial && round < maxContextBlocks {
@@ -79,7 +75,6 @@ func (p *bilijump) identifyAds(ctx context.Context, client *http.Client, task *j
 		if err != nil {
 			return nil, err
 		}
-		p.stage(task, "model")
 		content, err := p.completeModel(ctx, client, task, messages, round)
 		if err != nil {
 			return nil, err
@@ -194,6 +189,18 @@ func recognitionMessages(input transcriptInput, target timeline.Segment, options
 }
 
 func (p *bilijump) completeModel(ctx context.Context, client *http.Client, task *job, messages []modelMessage, round int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	p.mu.Lock()
+	if shortVideo(task.entry.Duration) {
+		p.mu.Unlock()
+		return "", errRecognitionPolicyStopped
+	}
+	task.entry.Source, task.entry.Model = "model", safeTitle(p.conf.Model)
+	task.entry.RequestedModel = task.entry.Model
+	p.mu.Unlock()
+	p.stage(task, "model")
 	ctx, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
 	defer cancel()
 	body, _ := json.Marshal(map[string]any{

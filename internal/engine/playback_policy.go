@@ -25,7 +25,6 @@ const (
 	skipShortVideo      = "short_video"
 	skipInvalidResult   = "invalid_result"
 	skipPartialResult   = "manual_partial"
-	skipManualChapters  = "manual_chapters"
 )
 
 func shortVideo(duration float64) bool {
@@ -66,9 +65,6 @@ func (e *entry) playbackPolicy() playbackPolicy {
 			fraction += ad.End - ad.Start
 		}
 		fraction /= e.Duration
-	}
-	if e.danmaku != nil && e.danmaku.chapterOnly {
-		return playbackPolicy{mode: skipManualChapters, fraction: fraction}
 	}
 	if e.State != stateSuccess {
 		return playbackPolicy{mode: skipPartialResult, content: biliwire.ManualCueText}

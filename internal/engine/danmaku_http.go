@@ -20,15 +20,10 @@ func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source,
 	if e.Request.Head.Context().Err() != nil || position == noRecognitionPosition || p.enqueueKey(key, cookie, info.video, position) == nil {
 		return next(e)
 	}
-	progress := p.beginDanmaku(key)
+	progress := p.beginDanmaku(key, info.client)
 	if progress == nil {
 		return next(e)
 	}
-	p.mu.Lock()
-	if info.client != clientUnknown {
-		progress.chapterOnly = info.client == clientChapters
-	}
-	p.mu.Unlock()
 	r := e.Request.Head
 	var cacheKey [32]byte
 	var response *plugin.Response

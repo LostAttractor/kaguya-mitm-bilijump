@@ -29,7 +29,7 @@ type danmakuProgress struct {
 	warned             map[timeline.Segment]skipAdvice
 	ranges             []timeline.Window // Sorted, merged response coverage.
 	coverageIncomplete bool
-	chapterOnly        bool
+	slot               int
 	chaptersReturnedAt time.Time
 }
 
@@ -53,7 +53,7 @@ type skipAdvice struct {
 	CueAt   float64          `json:"cue_at,omitzero"`
 }
 
-func (p *bilijump) beginDanmaku(key string) *danmakuProgress {
+func (p *bilijump) beginDanmaku(key string, client clientPlayback) *danmakuProgress {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// A fresh subtitle or retry may replace the entry after enqueue returns.
@@ -62,17 +62,18 @@ func (p *bilijump) beginDanmaku(key string) *danmakuProgress {
 	if e == nil {
 		return nil
 	}
-	return e.beginDelivery(time.Now())
+	return e.beginDelivery(time.Now(), client)
 }
 
-// Caller holds p.mu. Chapter returns and danmaku responses share the same
-// observation lifetime, but neither timestamp stands in for the other.
-func (e *entry) beginDelivery(now time.Time) *danmakuProgress {
-	if e.danmaku == nil || now.Sub(e.danmaku.lastActivity()) > danmakuIdleTTL {
-		chapters := e.danmaku != nil && e.danmaku.chapterOnly
-		e.danmaku = &danmakuProgress{owner: e, seen: now, chapterOnly: chapters, closed: make(map[uint64]bool), cues: make(map[uint64]uint64), warned: make(map[timeline.Segment]skipAdvice)}
+// Caller holds p.mu. Each delivery category has an independent observation lifetime.
+func (e *entry) beginDelivery(now time.Time, client clientPlayback) *danmakuProgress {
+	slot := deliverySlot(client)
+	progress := e.danmaku[slot]
+	if progress == nil || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
+		progress = &danmakuProgress{owner: e, slot: slot, seen: now, closed: make(map[uint64]bool), cues: make(map[uint64]uint64), warned: make(map[timeline.Segment]skipAdvice)}
+		e.danmaku[slot] = progress
 	}
-	return e.danmaku
+	return progress
 }
 
 func (progress *danmakuProgress) lastActivity() time.Time {
@@ -89,7 +90,7 @@ func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timel
 	if progress.owner.playbackPolicy().content == "" {
 		return nil
 	}
-	if progress.owner.danmaku != progress || window.Start == 0 {
+	if progress.owner.danmaku[progress.slot] != progress || window.Start == 0 {
 		return ads
 	}
 	boundary := window.Start
@@ -108,7 +109,7 @@ func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timel
 func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, response biliwire.DanmakuResult) {
 	p.mu.Lock()
 	// An idle expiry can retire an observation while an old request is in flight.
-	if p.stopped || progress.owner.danmaku != progress {
+	if p.stopped || progress.owner.danmaku[progress.slot] != progress {
 		p.mu.Unlock()
 		return
 	}
@@ -135,18 +136,21 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 			progress.cues[cue.End] = cue.At
 		}
 	}
-	warnings := takeDanmakuWarnings(progress.owner)
+	var warnings *danmakuStatus
+	if progress.slot == deliverySlot(clientAirborne) {
+		warnings = takeDanmakuWarnings(progress.owner)
+	}
 	snapshot := progress.owner.snapshot()
 	p.mu.Unlock()
 	p.logDanmakuWarnings(snapshot, warnings)
 }
 
-func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
-	progress := e.danmaku
-	if progress == nil || len(progress.ranges) == 0 && !progress.chapterOnly || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
+func danmakuSnapshot(e *entry, now time.Time, client clientPlayback) *danmakuStatus {
+	progress := e.danmaku[deliverySlot(client)]
+	if progress == nil || len(progress.ranges) == 0 && client != clientChapters || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
 		return nil
 	}
-	status := &danmakuStatus{ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete, ChapterOnly: progress.chapterOnly, ChaptersReturnedAt: progress.chaptersReturnedAt}
+	status := &danmakuStatus{ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete, ChapterOnly: client == clientChapters, ChaptersReturnedAt: progress.chaptersReturnedAt}
 	if len(progress.ranges) > 0 {
 		status.LastResponseAt = progress.seen
 	}
@@ -162,7 +166,7 @@ func danmakuSnapshot(e *entry, now time.Time) *danmakuStatus {
 			}
 		}
 	}
-	if e.playbackPolicy().content != "" {
+	if client != clientChapters && e.playbackPolicy().content != "" {
 		for _, ad := range e.advertisements() {
 			status.Ads = append(status.Ads, progress.advice(ad))
 		}
@@ -210,7 +214,7 @@ func (progress *danmakuProgress) advice(ad timeline.Segment) skipAdvice {
 // so their race cannot lose or duplicate a notice. Logging uses the owned result
 // after unlocking; log hooks may themselves request a status snapshot.
 func takeDanmakuWarnings(e *entry) *danmakuStatus {
-	status := danmakuSnapshot(e, time.Now())
+	status := danmakuSnapshot(e, time.Now(), clientAirborne)
 	if status == nil {
 		return nil
 	}
@@ -219,13 +223,13 @@ func takeDanmakuWarnings(e *entry) *danmakuStatus {
 		if advice.State != "late_partial" && advice.State != "late_unrecoverable" {
 			continue
 		}
-		if previous, ok := e.danmaku.warned[advice.Ad]; ok && previous == advice {
+		if previous, ok := e.danmaku[deliverySlot(clientAirborne)].warned[advice.Ad]; ok && previous == advice {
 			continue
 		}
-		if _, known := e.danmaku.warned[advice.Ad]; !known && len(e.danmaku.warned) >= timeline.MaxSegments {
-			clear(e.danmaku.warned)
+		if _, known := e.danmaku[deliverySlot(clientAirborne)].warned[advice.Ad]; !known && len(e.danmaku[deliverySlot(clientAirborne)].warned) >= timeline.MaxSegments {
+			clear(e.danmaku[deliverySlot(clientAirborne)].warned)
 		}
-		e.danmaku.warned[advice.Ad] = advice
+		e.danmaku[deliverySlot(clientAirborne)].warned[advice.Ad] = advice
 		warnings = append(warnings, advice)
 	}
 	status.Ads = warnings

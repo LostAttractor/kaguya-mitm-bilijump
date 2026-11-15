@@ -39,6 +39,8 @@ type transcriptInput struct {
 	Parts              []transcriptPart
 	TranscriptSource   string
 	TranscriptionModel string
+
+	checkedEmptySubtitleURL string
 }
 
 // 只依据实际转写范围判断覆盖；字幕之间的静音不是未转写空洞。
@@ -64,7 +66,7 @@ func (input transcriptInput) missing(window timeline.Segment) []timeline.Segment
 }
 
 func (input transcriptInput) size() int {
-	size := int(unsafe.Sizeof(input)) + len(input.BVID) + len(input.Title) + len(input.TranscriptSource) + len(input.TranscriptionModel)
+	size := int(unsafe.Sizeof(input)) + len(input.BVID) + len(input.Title) + len(input.TranscriptSource) + len(input.TranscriptionModel) + len(input.checkedEmptySubtitleURL)
 	for _, part := range input.Parts {
 		size += int(unsafe.Sizeof(part))
 		for _, line := range part.Subtitles {
@@ -77,6 +79,7 @@ func (input transcriptInput) size() int {
 func (input transcriptInput) clone() transcriptInput {
 	input.BVID, input.Title = strings.Clone(input.BVID), strings.Clone(input.Title)
 	input.TranscriptSource, input.TranscriptionModel = strings.Clone(input.TranscriptSource), strings.Clone(input.TranscriptionModel)
+	input.checkedEmptySubtitleURL = strings.Clone(input.checkedEmptySubtitleURL)
 	input.Parts = slices.Clone(input.Parts)
 	for i := range input.Parts {
 		input.Parts[i].Subtitles = slices.Clone(input.Parts[i].Subtitles)
