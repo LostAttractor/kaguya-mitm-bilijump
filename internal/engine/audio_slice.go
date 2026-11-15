@@ -182,7 +182,27 @@ func (p *bilijump) audioSource(client *http.Client, endpoint string) *audioRange
 	return &audioRangeSource{client: isolated, endpoint: endpoint, budget: p.budget, limit: int64(p.conf.ASRMaxAudioBytes)}
 }
 
-// fetch 串行计量探测及全部范围读取，额外一个字节也计入预算以检测超长响应。
+// A wildcard, list or malformed tag must not become an identity precondition.
+func audioETagKind(value string) string {
+	if value == "" {
+		return "absent"
+	}
+	value, weak := strings.CutPrefix(value, "W/")
+	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
+		return "invalid"
+	}
+	for i := 1; i < len(value)-1; i++ {
+		if c := value[i]; c < 0x21 || c == '"' || c == 0x7f {
+			return "invalid"
+		}
+	}
+	if weak {
+		return "weak"
+	}
+	return "strong"
+}
+
+// fetch serializes probes and ranges, counting the extra byte used to detect overflow.
 func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuffer.View, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,10 +222,12 @@ func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuf
 	req.Header.Set("Referer", "https://www.bilibili.com/")
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-	if s.etag != "" && !strings.HasPrefix(s.etag, "W/") {
+	etagKind := audioETagKind(s.etag)
+	previousTime, previousDateErr := http.ParseTime(s.modified)
+	if etagKind == "strong" {
 		req.Header.Set("If-Match", s.etag)
-	} else if s.modified != "" {
-		req.Header.Set("If-Unmodified-Since", s.modified)
+	} else if previousDateErr == nil {
+		req.Header.Set("If-Unmodified-Since", previousTime.UTC().Format(http.TimeFormat))
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -228,10 +250,17 @@ func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuf
 	etag, modified := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
 	if s.size != 0 {
 		var changed []string
+		dateDetail := ""
+		currentTime, currentDateErr := http.ParseTime(modified)
+		sameTime := previousDateErr == nil && currentDateErr == nil && previousTime.Equal(currentTime)
 		if size != s.size {
 			changed = append(changed, "size")
 		}
 		for _, field := range []struct{ name, before, after string }{{"etag", s.etag, etag}, {"last_modified", s.modified, modified}} {
+			// Strong tags identify representation bytes; dates are the fallback.
+			if field.name == "last_modified" && (etagKind == "strong" || sameTime) {
+				continue
+			}
 			if field.before != field.after {
 				name := field.name
 				if field.before == "" {
@@ -240,10 +269,17 @@ func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuf
 					name += "_removed"
 				}
 				changed = append(changed, name)
+				if field.name == "last_modified" {
+					delta := "unavailable"
+					if previousDateErr == nil && currentDateErr == nil {
+						delta = strconv.FormatInt(currentTime.Unix()-previousTime.Unix(), 10)
+					}
+					dateDetail = " last_modified_delta_seconds=" + delta
+				}
 			}
 		}
 		if len(changed) > 0 {
-			return nil, &failure{kind: "invalid_response", message: fmt.Sprintf("audio object changed between range requests: fields=%s requests=%d bytes=%d", strings.Join(changed, ","), s.requests, s.downloaded)}
+			return nil, &failure{kind: "invalid_response", message: fmt.Sprintf("audio object validators changed between range requests: fields=%s etag=%s range=%d-%d requests=%d bytes=%d%s", strings.Join(changed, ","), etagKind, start, end, s.requests, s.downloaded, dateDetail)}
 		}
 	}
 	s.size, s.etag, s.modified = size, etag, modified
