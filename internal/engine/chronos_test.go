@@ -100,27 +100,69 @@ func TestViewProgressEnablesAutomaticSkipping(t *testing.T) {
 	}
 }
 
+func TestViewProgressPreservesUnknownChronos(t *testing.T) {
+	for _, path := range []string{viewProgressPath, viewUniteProgressPath} {
+		for _, ua := range []string{"", "bili-universal/fixture", "bili-hd/fixture", "bili-inter/fixture"} {
+			t.Run(path+ua, func(t *testing.T) {
+				p := newTestPlugin(t, testConfig(t))
+				payload := nestedMessage(2, chronosFixture("af31f8279eeb6299c85e0c9131aa0881"))
+				payload = append(payload, biliwire.AppendString(nil, 4, "original dm metadata")...)
+				response := progressResponse(payload)
+				raw, err := io.ReadAll(response.Body)
+				response.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				response.Body = io.NopCloser(bytes.NewReader(raw))
+				response.ContentLength = int64(len(raw))
+				header, trailer := response.Header.Clone(), response.Trailer.Clone()
+				rawRequest := []byte("opaque ViewProgress request")
+				r, _ := http.NewRequestWithContext(t.Context(), "POST", "https://grpc.biliapi.net"+path, bytes.NewReader(rawRequest))
+				r.Header.Set("Content-Type", "application/grpc")
+				r.Header.Set("User-Agent", ua)
+				got, err := callHTTP(t, p, plugin.Flow{}, r, func(r *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(r.Body)
+					r.Body.Close()
+					if err != nil || !bytes.Equal(body, rawRequest) {
+						t.Fatal("ViewProgress request was changed")
+					}
+					return response, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(got.Body)
+				got.Body.Close()
+				if err != nil || !bytes.Equal(body, raw) || got.ContentLength != int64(len(raw)) || !reflect.DeepEqual(got.Header, header) || !reflect.DeepEqual(got.Trailer, trailer) {
+					t.Fatal("unknown Chronos changed body, framing, headers or trailers")
+				}
+				if len(p.entries) != 0 || len(p.queue) != 0 {
+					t.Fatal("ViewProgress created a recognition task")
+				}
+			})
+		}
+	}
+}
+
 func TestChronosVersionSelection(t *testing.T) {
-	for _, tc := range []struct{ md5, ua, want, fallback string }{
-		{"45b564f5ba1fdd3746406937059addd8", "bili-hd", chronosUniversal, ""},
-		{"c29bd8f2b64a8f57f49c3622c0f763db", "", "ecca73e42e160074e0caf4b3ddb54a52", ""},
-		{"c218977c14e5dfdafd51edf3ae49ed02", "", chronosHD, ""},
-		{"8232ffb6ee43b687b5fe5add5b3e97de", "", "feaca416bbc1174b8e935cf87ff8f0b5", ""},
-		{"325e7073ffc6fb5263682fecdcd1058f", "", "932002070dc1b51241198a074d2279fc", ""},
-		{"3a14beddd23328eaddfe9f0eb048d713", "", chronosInter, ""},
-		{chronosHD, "bili-inter", chronosHD, ""},
-		{strings.Repeat("a", 32), "bili-hd/fixture", chronosHD, "hd"},
-		{strings.Repeat("b", 32), "bili-inter/fixture", chronosInter, "inter"},
-		{strings.Repeat("c", 32), "", chronosUniversal, "universal"},
-		{"e69d438bd71f425ec90b347b8ee720a5", "bili-universal", chronosUniversal, "universal"},
+	for _, tc := range []struct{ md5, want string }{
+		{"45b564f5ba1fdd3746406937059addd8", chronosUniversal},
+		{"c29bd8f2b64a8f57f49c3622c0f763db", "ecca73e42e160074e0caf4b3ddb54a52"},
+		{"c218977c14e5dfdafd51edf3ae49ed02", chronosHD},
+		{"8232ffb6ee43b687b5fe5add5b3e97de", "feaca416bbc1174b8e935cf87ff8f0b5"},
+		{"325e7073ffc6fb5263682fecdcd1058f", "932002070dc1b51241198a074d2279fc"},
+		{"3a14beddd23328eaddfe9f0eb048d713", chronosInter},
+		{chronosHD, chronosHD},
+		{strings.ToUpper("45b564f5ba1fdd3746406937059addd8"), chronosUniversal},
+		{strings.ToUpper(chronosHD), chronosHD},
 	} {
-		t.Run(tc.md5+tc.ua, func(t *testing.T) {
+		t.Run(tc.md5, func(t *testing.T) {
 			logger, hook := test.NewNullLogger()
 			p := newTestPlugin(t, testConfig(t))
 			p.log = log.NewEntry(logger)
 			response := progressResponse(nestedMessage(2, chronosFixture(tc.md5)))
 			controlled := plugin.NewResponse(response, p.budget)
-			p.rewriteChronos(controlled, tc.ua)
+			p.rewriteChronos(controlled)
 			response = takeResponse(t, controlled)
 			payload := readProgress(t, response)
 			md5, _ := biliwire.BytesField(payload, 2, 1)
@@ -130,8 +172,8 @@ func TestChronosVersionSelection(t *testing.T) {
 				t.Fatalf("wrong resource: %s %s signed=%t", md5, file, signed)
 			}
 			entry := hook.LastEntry()
-			if entry == nil || (entry.Level == log.WarnLevel) != (tc.fallback != "") || (tc.fallback != "" && entry.Data["edition"] != tc.fallback) {
-				t.Fatalf("missing resource/fallback diagnostic: %+v", entry)
+			if entry == nil || entry.Level != log.InfoLevel || entry.Data["selection"] != "version_map" {
+				t.Fatalf("missing mapped resource diagnostic: %+v", entry)
 			}
 			if strings.Contains(entry.Message, "secret") || strings.Contains(fmt.Sprint(entry.Data), "secret") {
 				t.Fatal("logged the upstream resource URL")
@@ -140,30 +182,35 @@ func TestChronosVersionSelection(t *testing.T) {
 	}
 }
 
-func TestChronosRepeatedFallbackStillRewrites(t *testing.T) {
+func TestChronosUnknownVersionWarnings(t *testing.T) {
 	logger, hook := test.NewNullLogger()
 	logger.SetLevel(log.DebugLevel)
 	p := newTestPlugin(t, testConfig(t))
 	p.log = log.NewEntry(logger)
+	const unknown = "af31f8279eeb6299c85e0c9131aa0881"
 	var workers sync.WaitGroup
-	for range 32 {
+	for i := range 32 {
 		workers.Go(func() {
-			response := progressResponse(nestedMessage(2, chronosFixture("e69d438bd71f425ec90b347b8ee720a5")))
-			controlled := plugin.NewResponse(response, p.budget)
-			p.rewriteChronos(controlled, "bili-universal")
-			response = takeResponse(t, controlled)
-			payload := readProgress(t, response)
-			md5, _ := biliwire.BytesField(payload, 2, 1)
-			if string(md5) != chronosUniversal {
-				t.Errorf("suppressed warning also suppressed rewriting: %s", md5)
+			version := unknown
+			if i%2 == 0 {
+				version = strings.ToUpper(version)
+			}
+			original := nestedMessage(2, chronosFixture(version))
+			controlled := plugin.NewResponse(progressResponse(original), p.budget)
+			p.rewriteChronos(controlled)
+			if payload := readProgress(t, takeResponse(t, controlled)); !bytes.Equal(payload, original) {
+				t.Error("unknown resource was changed")
 			}
 		})
 	}
 	workers.Wait()
 	warnings, repeats := 0, 0
 	for _, entry := range hook.AllEntries() {
-		if entry.Data["compatibility"] != "unverified" || entry.Data["selection"] != "edition_fallback" {
-			t.Fatalf("fallback was presented as verified compatibility: %+v", entry)
+		if entry.Data["original_md5"] != unknown || entry.Data["compatibility"] != "unverified" || entry.Data["selection"] != "unknown_version" {
+			t.Fatalf("incorrect unknown-version diagnostic: %+v", entry)
+		}
+		if strings.Contains(entry.Message+fmt.Sprint(entry.Data), "secret") || strings.Contains(fmt.Sprint(entry.Data), "fixture-signature") {
+			t.Fatal("logged upstream resource credentials")
 		}
 		if entry.Level == log.WarnLevel {
 			warnings++
@@ -172,15 +219,22 @@ func TestChronosRepeatedFallbackStillRewrites(t *testing.T) {
 		}
 	}
 	if warnings != 1 || repeats != 31 {
-		t.Fatalf("repeated fallback diagnostics: warnings=%d debug=%d", warnings, repeats)
+		t.Fatalf("repeated unknown-version diagnostics: warnings=%d debug=%d", warnings, repeats)
 	}
-	response := progressResponse(nestedMessage(2, chronosFixture("e69d438bd71f425ec90b347b8ee720a5")))
-	controlled := plugin.NewResponse(response, p.budget)
-	p.rewriteChronos(controlled, "bili-hd")
-	response = takeResponse(t, controlled)
-	defer response.Body.Close()
-	if entry := hook.LastEntry(); entry.Level != log.WarnLevel || entry.Data["edition"] != "hd" {
-		t.Fatalf("distinct client edition lost warning: %+v", entry)
+	const other = "e69d438bd71f425ec90b347b8ee720a5"
+	controlled := plugin.NewResponse(progressResponse(nestedMessage(2, chronosFixture(other))), p.budget)
+	p.rewriteChronos(controlled)
+	controlled.Close()
+	if entry := hook.LastEntry(); entry.Level != log.WarnLevel || entry.Data["original_md5"] != other {
+		t.Fatalf("distinct version lost warning: %+v", entry)
+	}
+	for i := range 64 {
+		if !p.firstChronosWarning(fmt.Sprintf("%032x", i)) {
+			t.Fatal("new version lost warning")
+		}
+	}
+	if len(p.chronosWarnings) != 64 || p.firstChronosWarning(fmt.Sprintf("%032x", 63)) || !p.firstChronosWarning(unknown) {
+		t.Fatal("unknown-version warnings were not bounded and deduplicated")
 	}
 }
 
@@ -237,7 +291,7 @@ func TestChronosFallbackPreservesOriginalResponse(t *testing.T) {
 			response.Body = io.NopCloser(bytes.NewReader(raw))
 			header, trailer := response.Header.Clone(), response.Trailer.Clone()
 			controlled := plugin.NewResponse(response, p.budget)
-			p.rewriteChronos(controlled, "bili-universal")
+			p.rewriteChronos(controlled)
 			response = takeResponse(t, controlled)
 			got, err := io.ReadAll(response.Body)
 			response.Body.Close()

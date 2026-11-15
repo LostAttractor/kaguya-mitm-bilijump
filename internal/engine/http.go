@@ -104,7 +104,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 				p.observePlayer(source, cookie, r, response)
 			}
 		case viewProgressPath, viewUniteProgressPath:
-			p.rewriteChronos(response, r.UserAgent())
+			p.rewriteChronos(response)
 		case mobileViewPath:
 			p.observeMobileView(source, cookie, info.payload, response)
 		case dmViewPath:

@@ -36,45 +36,35 @@ var chronosVersions = map[string]string{
 	"3a14beddd23328eaddfe9f0eb048d713": chronosInter,                       // international 2.7.3
 }
 
-func selectChronos(md5, userAgent string) (target, fallbackEdition string) {
+func selectChronos(md5 string) string {
 	if target := chronosVersions[md5]; target != "" {
-		return target, ""
+		return target
 	}
 	for _, target := range chronosVersions {
 		if md5 == target {
-			return target, "" // Already patched by this or another instance.
+			return target // Already patched by this or another instance.
 		}
 	}
-	switch {
-	case strings.HasPrefix(userAgent, "bili-hd"):
-		return chronosHD, "hd"
-	case strings.HasPrefix(userAgent, "bili-inter"):
-		return chronosInter, "inter"
-	default:
-		return chronosUniversal, "universal"
-	}
+	return ""
 }
 
-type chronosWarning struct{ md5, edition string }
-
-func (p *bilijump) firstChronosWarning(md5, edition string) bool {
+func (p *bilijump) firstChronosWarning(md5 string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	key := chronosWarning{md5, edition}
-	if slices.Contains(p.chronosWarnings, key) {
+	if slices.Contains(p.chronosWarnings, md5) {
 		return false
 	}
 	if len(p.chronosWarnings) == 64 {
 		p.chronosWarnings = p.chronosWarnings[1:]
 	}
-	p.chronosWarnings = append(p.chronosWarnings, key)
+	p.chronosWarnings = append(p.chronosWarnings, md5)
 	return true
 }
 
 // Both ViewProgressReply variants put Chronos at field 2, with md5/file/sign
 // at fields 1/2/3. Only these fields change; unrelated metadata stays intact.
 // The App downloads and executes the resource. dae does not run this JavaScript.
-func (p *bilijump) rewriteChronos(response *plugin.Response, userAgent string) {
+func (p *bilijump) rewriteChronos(response *plugin.Response) {
 	message, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return
@@ -95,7 +85,19 @@ func (p *bilijump) rewriteChronos(response *plugin.Response, userAgent string) {
 	if file, ok := biliwire.BytesField(chronos, 2); !ok || len(file) == 0 {
 		return
 	}
-	target, fallback := selectChronos(strings.ToLower(string(md5)), userAgent)
+	version := strings.ToLower(string(md5))
+	target := selectChronos(version)
+	if target == "" {
+		if p.log != nil {
+			entry := p.log.WithFields(log.Fields{"original_md5": version, "selection": "unknown_version", "compatibility": "unverified"})
+			if p.firstChronosWarning(version) {
+				entry.Warn("Chronos version not in mapping; original resource preserved; automatic skipping compatibility is unverified")
+			} else {
+				entry.Debug("Unknown Chronos resource preserved")
+			}
+		}
+		return
+	}
 	updatedChronos, ok := biliwire.ReplaceBytesFields(chronos, map[protowire.Number][]byte{
 		1: biliwire.AppendString(nil, 1, target),
 		2: biliwire.AppendString(nil, 2, chronosBaseURL+target+".zip"),
@@ -114,16 +116,6 @@ func (p *bilijump) rewriteChronos(response *plugin.Response, userAgent string) {
 		return
 	}
 	if p.log != nil {
-		entry := p.log.WithFields(log.Fields{"chronos": target, "original_md5": string(md5)})
-		if fallback != "" {
-			entry = entry.WithFields(log.Fields{"edition": fallback, "selection": "edition_fallback", "compatibility": "unverified"})
-			if p.firstChronosWarning(strings.ToLower(string(md5)), fallback) {
-				entry.Warn("Chronos version not in mapping; fallback resource written to response; client compatibility is unverified")
-			} else {
-				entry.Debug("Chronos fallback resource written to response")
-			}
-		} else {
-			entry.WithField("selection", "version_map").Info("Chronos resource updated for automatic skipping")
-		}
+		p.log.WithFields(log.Fields{"chronos": target, "original_md5": version, "selection": "version_map"}).Info("Chronos resource updated for automatic skipping")
 	}
 }

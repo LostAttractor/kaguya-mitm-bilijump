@@ -71,8 +71,8 @@ type bilijump struct {
 	queue        chan job
 	stopped      bool
 	results      *resultCacheLease
-	// Protected by mu; only recent version/edition fallback warnings are kept.
-	chronosWarnings []chronosWarning
+	// Protected by mu; only recent unknown-version warnings are kept.
+	chronosWarnings []string
 }
 
 func newPlugin(ctx context.Context, conf config, services plugin.Services) (*bilijump, error) {

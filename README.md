@@ -1,6 +1,6 @@
 # dae-mitm-bilijump
 
-A standalone dae Go MITM plugin: it queries shared Bilijump ad intervals and, on a miss, recognizes embedded ads from Bilibili subtitles, with optional audio transcription through an OpenAI Whisper-compatible API or Cloudflare Workers AI. It appends airborne actions to mobile danmaku and replaces Chronos resources to support automatic skipping on the client.
+A standalone dae Go MITM plugin that queries shared Bilijump ad intervals and recognizes embedded ads from Bilibili subtitles on cache misses, with optional OpenAI Whisper-compatible or Cloudflare Workers AI transcription. It appends airborne actions to mobile danmaku and replaces explicitly mapped Chronos versions for automatic skipping. Unknown Chronos versions keep their original resources and signatures; automatic skipping is not guaranteed for them.
 
 Recognition runs in the background by default, and danmaku responses do not wait for the model; traditional fixed segments can be configured with a bounded wait through `wait_timeout`. The first rewritable segment table waits a bounded time for the cloud query so that a hit can be used directly. Segments already returned cannot be rewritten later; later segments can receive a catch-up skip action while the ad has not ended. End-to-end compatibility with the real App still needs verification. See the [usage guide](docs/configuration.md) for configuration, caching, Cookie persistence and skipping limitations.
 
