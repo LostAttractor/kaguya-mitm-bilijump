@@ -32,7 +32,7 @@ While recognition is not yet complete, [short danmaku windows](docs/configuratio
 
 Add `bilijump:example.com/dae-mitm-bilijump` to dae's `plugins.cfg`, then run `make` in the dae directory. See dae's `docs/en/user-guide/build-by-yourself.md` for Go workspace and multi-plugin build steps. The module path and the dae `v0.0.0` dependency are development placeholders; replace them with the actual path and a compatible version when publishing.
 
-Merge the [example configuration](examples/dae.conf) into the dae configuration, set the model, keys and client scope, and install the CA. The plugin goes in the top-level `plugins {}`, and `mitm {}` configures the certificate and client switches. `dae plugins bilijump status` shows the subtitle source, transcription model, cache hits, stage and ad intervals; `--json` provides full details.
+Merge the [example configuration](examples/bilijump.dae) into the dae configuration, set the model, keys and client scope, and install the CA. Declare the plugin in `plugins {}`, select the CA in `certificate {}`, and set client admission in `mitm {}`. `dae plugins bilijump status` shows the subtitle source, transcription model, cache hits, stage and ad intervals; `--json` provides full details.
 
 After setting up a Go workspace containing dae and this plugin, run the offline tests in this project:
 
