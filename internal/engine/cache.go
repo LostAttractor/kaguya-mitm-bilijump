@@ -65,6 +65,8 @@ type resultCache struct {
 	path            string
 	log             *log.Entry
 	loaded, closed  bool
+	pending         map[string]bool // Removed keys while the disk snapshot was unreadable. Live entries shadow disk directly.
+	pendingOverflow bool
 	entries         map[string]*resultRecord
 	active          map[*resultCacheLease]int
 	limit, bytes    int
@@ -128,10 +130,18 @@ func (l *resultCacheLease) load() {
 	l.active = true
 	c.active[l] = l.limit
 	c.budgetLocked()
-	failed := c.loadLocked()
-	c.trimLocked()
+	var err error
+	if !c.loaded && c.pending == nil {
+		var data map[string]cachedResult
+		data, err = readResultCache(c.path)
+		if err == nil {
+			c.restoreLocked(data)
+		} else {
+			c.pending = make(map[string]bool)
+		}
+	}
 	c.mu.Unlock()
-	if failed {
+	if err != nil {
 		c.warn()
 	}
 }
@@ -164,29 +174,30 @@ func (c *resultCache) budgetLocked() {
 	c.trimLocked()
 }
 
-// Caller holds mu; only the first actual use restores persisted results.
-func (c *resultCache) loadLocked() bool {
-	if c.loaded {
-		return false
-	}
-	c.loaded = true
-	f, err := os.Open(c.path)
+func readResultCache(path string) (map[string]cachedResult, error) {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false
+		return nil, nil
 	}
 	if err != nil {
-		c.revision++
-		return true
+		return nil, errors.New("cannot load result cache")
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxCacheBytes+1))
 	var data map[string]cachedResult
-	if err != nil || len(raw) > maxCacheBytes || json.Unmarshal(raw, &data) != nil {
-		c.revision++
-		return true
+	if err != nil || len(raw) > maxCacheBytes || json.Unmarshal(raw, &data) != nil || data == nil {
+		return nil, errors.New("cannot load result cache")
 	}
+	return data, nil
+}
+
+// Caller holds mu. A later restore cannot replace or revive an in-memory publication.
+func (c *resultCache) restoreLocked(data map[string]cachedResult) {
 	now := time.Now()
 	for key, result := range data {
+		if c.pending[key] || c.entries[key] != nil {
+			continue
+		}
 		if !validResultKey(key) || !validResultAge(result, now) || result.Duration != 0 && !timeline.ValidDuration(result.Duration) {
 			c.revision++
 			continue
@@ -207,7 +218,8 @@ func (c *resultCache) loadLocked() bool {
 		c.entries[key] = record
 		c.bytes += len(key) + 4 + len(encoded)
 	}
-	return false
+	c.pending, c.pendingOverflow, c.loaded = nil, false, true
+	c.trimLocked()
 }
 
 func validResultKey(key string) bool {
@@ -262,7 +274,11 @@ func (l *resultCacheLease) publish(key string, result cachedResult) *resultRecor
 
 // Caller holds mu; replacement and eviction revoke the old record, never revive it.
 func (c *resultCache) publishLocked(key string, result cachedResult, raw json.RawMessage) *resultRecord {
-	c.removeLocked(key)
+	if old := c.entries[key]; old != nil {
+		old.valid.Store(false)
+		c.bytes -= len(key) + 4 + len(old.raw)
+	}
+	delete(c.pending, key)
 	c.sequence++
 	record := &resultRecord{cachedResult: result, key: key, sequence: c.sequence, used: time.Now(), raw: raw}
 	record.valid.Store(true)
@@ -318,6 +334,13 @@ func (l *resultCacheLease) invalidate(record *resultRecord) {
 // Caller holds mu; every removal invalidates local and in-flight references too.
 func (c *resultCache) removeLocked(key string) {
 	if record := c.entries[key]; record != nil {
+		if c.pending != nil {
+			if len(c.pending) < c.limit {
+				c.pending[key] = true
+			} else {
+				c.pendingOverflow = true
+			}
+		}
 		record.valid.Store(false)
 		delete(c.entries, key)
 		c.bytes -= len(key) + 4 + len(record.raw)
@@ -376,9 +399,32 @@ func (c *resultCache) Flush() error {
 // Caller holds writeMu; expiration maintenance is outside request-path lookups.
 func (c *resultCache) flushLocked() (error, bool) {
 	c.mu.Lock()
-	if !c.loaded || c.closed {
+	if c.closed || !c.loaded && c.pending == nil {
 		c.mu.Unlock()
 		return nil, false
+	}
+	if !c.loaded {
+		c.mu.Unlock()
+		data, err := readResultCache(c.path)
+		if err != nil {
+			return err, false // The initial failure was already reported. Never write over an unknown snapshot.
+		}
+		c.mu.Lock()
+		if c.pendingOverflow {
+			// Unknown live disk keys might be revoked. Preserve the file and retry after expiry or repair.
+			now := time.Now()
+			for key, result := range data {
+				if c.entries[key] == nil && !c.pending[key] && validResultAge(result, now) {
+					warn := c.saveErr == nil
+					c.saveErr = errors.New("cannot reconcile result cache after recovery journal overflow")
+					err := c.saveErr
+					c.mu.Unlock()
+					return err, warn
+				}
+			}
+			data = nil // Every usable disk key already has a known in-memory decision.
+		}
+		c.restoreLocked(data)
 	}
 	now := time.Now()
 	for key, record := range c.entries {
