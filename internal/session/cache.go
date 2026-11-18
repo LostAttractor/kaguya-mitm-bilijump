@@ -118,18 +118,55 @@ func New(ctx context.Context, capture bool, configured string, storage plugin.St
 // Sanitize retains supported Bilibili credentials in a stable order.
 func Sanitize(raw string) string {
 	r := &http.Request{Header: http.Header{"Cookie": {raw}}}
+	cookie, _ := parseCookies(r, 0)
+	return cookie
+}
+
+// net/http silently drops malformed cookies (or all cookies at its count limit).
+// Missing device fields are harmless; a missing identity field is not.
+func parseCookies(r *http.Request, limit int) (string, bool) {
+	var size, identities int
+	for i, line := range r.Header.Values("Cookie") {
+		if i > 0 {
+			size += len("; ")
+		}
+		size += len(line)
+		for part := range strings.SplitSeq(line, ";") {
+			name, _, hasValue := strings.Cut(part, "=")
+			switch strings.TrimSpace(name) {
+			case "SESSDATA", "DedeUserID":
+				if !hasValue {
+					return "", false
+				}
+				identities++
+			}
+		}
+	}
+	if limit > 0 && size > limit {
+		return "", identities == 0
+	}
 	values := make(map[string]string)
 	for _, c := range r.Cookies() {
 		switch c.Name {
-		case "SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "buvid3", "buvid4":
-			values[c.Name] = c.Value
+		case "SESSDATA", "DedeUserID":
+			if previous, ok := values[c.Name]; ok && previous != c.Value {
+				return "", false
+			}
+			identities--
+		case "bili_jct", "DedeUserID__ckMd5", "buvid3", "buvid4":
+		default:
+			continue
 		}
+		values[c.Name] = c.Value
+	}
+	if identities != 0 {
+		return "", false
 	}
 	var out []string
 	for _, k := range slices.Sorted(maps.Keys(values)) {
 		out = append(out, (&http.Cookie{Name: k, Value: values[k]}).String())
 	}
-	return strings.Join(out, "; ")
+	return strings.Join(out, "; "), true
 }
 
 func cookieValue(raw, name string) (string, bool) {
@@ -143,12 +180,9 @@ func cookieValue(raw, name string) (string, bool) {
 
 // SelectFor observes the request's login and selects credentials for its source.
 func (c *Cache) SelectFor(source string, r *http.Request) string {
-	current := ""
+	current, identityOK := "", true
 	if c.capture {
-		// HTTP/2 may split Cookie across multiple header fields.
-		if raw := strings.Join(r.Header.Values("Cookie"), "; "); len(raw) <= maxCookieSize {
-			current = Sanitize(raw)
-		}
+		current, identityOK = parseCookies(r, maxCookieSize)
 	}
 	s := c.state
 	s.mu.Lock()
@@ -192,7 +226,7 @@ func (c *Cache) SelectFor(source string, r *http.Request) string {
 			_, cleared := cookieValue(current, "SESSDATA")
 			account, identified := cookieValue(current, "DedeUserID")
 			previous, _ := cookieValue(cached.Cookie, "DedeUserID")
-			if cleared || identified && (account == "" || account != previous) {
+			if !identityOK || cleared || identified && (account == "" || account != previous) {
 				delete(s.sessions, source)
 				c.stats.Invalidated++
 				s.revision++
@@ -200,6 +234,10 @@ func (c *Cache) SelectFor(source string, r *http.Request) string {
 				c.stats.FromCache++
 				return cached.Cookie
 			}
+		}
+		if !identityOK {
+			c.stats.Missing++
+			return ""
 		}
 	}
 	if HasSession(c.configured) {

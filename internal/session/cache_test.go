@@ -5,6 +5,7 @@ package session
 import (
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,11 @@ func TestCookieSelectionPreservesLogin(t *testing.T) {
 	}{
 		{"no Cookie", login, "", nil, login},
 		{"device only", login, "", []string{"buvid3=new-device; buvid4=another"}, login},
+		{"malformed unrelated field", login, "", []string{`tracking="bad; buvid3=ok`}, login},
+		{"malformed tracking alongside new login", login, "", []string{`tracking="bad; SESSDATA=renewed; DedeUserID=2`}, "SESSDATA=renewed; DedeUserID=2"},
+		{"oversized tracking only", login, "", []string{"tracking=" + strings.Repeat("a", maxCookieSize)}, login},
 		{"same account", login, "", []string{"DedeUserID=1; buvid3=new-device"}, login},
+		{"identical account in split headers", login, "", []string{`DedeUserID="1"`, "DedeUserID=1"}, login},
 		{"cache before configuration", login, "SESSDATA=fallback", []string{"buvid3=device"}, login},
 		{"configuration before device", "", "SESSDATA=fallback", []string{"buvid3=device"}, "SESSDATA=fallback"},
 		{"configuration without header", "", "SESSDATA=fallback", nil, "SESSDATA=fallback"},
@@ -44,6 +49,45 @@ func TestCookieSelectionPreservesLogin(t *testing.T) {
 			}
 			if other := selectTestCookie(c, "other"); other != Sanitize(tc.configured) {
 				t.Fatal("captured credentials crossed source boundaries")
+			}
+		})
+	}
+}
+
+func TestCookieUncertainIdentity(t *testing.T) {
+	const session = "SESSDATA=current"
+	padding := "x=" + strings.Repeat("a", maxCookieSize-len(session)-len("; x="))
+	for _, tc := range []struct {
+		name    string
+		headers []string
+	}{
+		{"one byte over limit across headers", []string{padding + "a", session}},
+		{"invalid session", []string{`SESSDATA="unterminated`}},
+		{"invalid account with valid session", []string{session, `DedeUserID=bad\value`}},
+		{"bare account", []string{"DedeUserID"}},
+		{"conflicting sessions", []string{session, "SESSDATA="}},
+		{"conflicting accounts", []string{"DedeUserID=1; DedeUserID=2"}},
+		{"parser drops all cookies", []string{strings.Repeat("x=;", 3000) + session}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GODEBUG", "httpcookiemaxnum=3000")
+			c := newTestCache(t, true, "SESSDATA=fixed", nil, nil)
+			selectTestCookie(c, "other", "SESSDATA=other")
+			if got := selectTestCookie(c, "client", padding, session); got != session {
+				t.Fatal("failed to capture a valid login exactly at the size limit")
+			}
+			if got := selectTestCookie(c, "client", tc.headers...); got != "" {
+				t.Fatal("uncertain identity selected credentials")
+			}
+			if s := c.Report(time.Now()); s.CachedSessions != 1 || s.Invalidated != 1 || s.Missing != 1 || s.FromConfig != 0 {
+				t.Fatalf("unexpected invalidation: %+v", s)
+			}
+			if selectTestCookie(c, "other") != "SESSDATA=other" || selectTestCookie(c, "client") != "SESSDATA=fixed" {
+				t.Fatal("invalidation changed unrelated credentials or retained old login")
+			}
+			selectTestCookie(c, "client", "SESSDATA=next")
+			if selectTestCookie(c, "client", "buvid3=device") != "SESSDATA=next" {
+				t.Fatal("valid login did not restore normal caching")
 			}
 		})
 	}
@@ -73,6 +117,9 @@ func TestCookieCaptureBoundaries(t *testing.T) {
 	c := newTestCache(t, false, "SESSDATA=fixed", nil, nil)
 	if got := selectTestCookie(c, "client", "SESSDATA=captured"); got != "SESSDATA=fixed" || len(c.state.sessions) != 0 {
 		t.Fatal("captured cookies while capture is disabled")
+	}
+	if got := selectTestCookie(c, "client", `SESSDATA="invalid`); got != "SESSDATA=fixed" {
+		t.Fatal("request affected fixed credentials with capture disabled")
 	}
 	c = newTestCache(t, true, "", nil, nil)
 	if !HasSession(selectTestCookie(c, "", "SESSDATA=request-only")) || HasSession(selectTestCookie(c, "")) || len(c.state.sessions) != 0 {

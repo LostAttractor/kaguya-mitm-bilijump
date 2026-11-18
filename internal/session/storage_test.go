@@ -275,7 +275,7 @@ func TestSharedCookieDisabledCaptureAndPersistenceAreIsolated(t *testing.T) {
 }
 
 func TestSharedCookieFailedCloseRetainsLatestState(t *testing.T) {
-	for _, change := range []string{"SESSDATA=", "DedeUserID=2", "SESSDATA=new-private-session; DedeUserID=2"} {
+	for _, change := range []string{"SESSDATA=", "DedeUserID=2", `DedeUserID="invalid`, "SESSDATA=new-private-session; DedeUserID=2"} {
 		t.Run(change, func(t *testing.T) {
 			storage := &observedStorage{Storage: new(memoryStorage)}
 			pool := new(pluginhost.StatePool)
@@ -288,6 +288,7 @@ func TestSharedCookieFailedCloseRetainsLatestState(t *testing.T) {
 			}
 			t.Cleanup(first.Close)
 			selectTestCookie(first, "192.0.2.1", "SESSDATA=old-private-session; DedeUserID=1")
+			selectTestCookie(first, "192.0.2.2", "SESSDATA=unaffected")
 			if err := first.Flush(); err != nil {
 				t.Fatal(err)
 			}
@@ -332,6 +333,9 @@ func TestSharedCookieFailedCloseRetainsLatestState(t *testing.T) {
 			restarted := newTestCache(t, true, "", storage, pool)
 			if got := selectTestCookie(restarted, "192.0.2.1"); got != want || storage.gets.Load() != 2 {
 				t.Fatalf("restart did not restore persisted credentials: %q, want %q, reads=%d", got, want, storage.gets.Load())
+			}
+			if got := selectTestCookie(restarted, "192.0.2.2", "buvid3=device"); got != "SESSDATA=unaffected" {
+				t.Fatal("one source's invalidation or replacement lost another source's persisted login")
 			}
 		})
 	}
