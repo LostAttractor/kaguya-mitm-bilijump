@@ -3,9 +3,13 @@
 package engine
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"example.com/dae-mitm-bilijump/internal/timeline"
 )
 
 func hasTaskError(task taskStatus) bool {
@@ -80,7 +84,7 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 			lines = append(lines, "Model: not called")
 		}
 	}
-	if hasDiagnostic || task.grouped {
+	if hasDiagnostic || task.contextNumber > 0 {
 		if transcript := transcriptDescription(task.taskStatus); transcript != "" {
 			lines = append(lines, "Subtitles: "+transcript)
 		}
@@ -89,13 +93,13 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 		lines = append(lines, "Waiting for a danmaku request; no recognition queued")
 	}
 	if window := task.RecognitionWindow; window.Valid() {
-		lines = append(lines, fmt.Sprintf("Recognition window: %s–%s", videoTimestamp(float64(window.Start)/1000), videoTimestamp(float64(window.End)/1000)))
+		lines = append(lines, "Recognition window: "+windowTimeRange(window))
 	}
 	if len(task.TranscriptWindows) > 0 {
 		lines = append(lines, "Cached transcript coverage: "+strings.Join(adTimeRanges(task.TranscriptWindows), ", "))
 	}
 	for _, window := range task.ReadyWindows {
-		lines = append(lines, fmt.Sprintf("Ready window: %s–%s; target only", videoTimestamp(float64(window.Start)/1000), videoTimestamp(float64(window.End)/1000)))
+		lines = append(lines, "Ready window: "+windowTimeRange(window)+"; target only")
 	}
 	if usage := task.Usage; usage != nil {
 		var counts []string
@@ -112,6 +116,11 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 	for _, ad := range task.Segments {
 		if description := ad.Description(); description != "" {
 			lines = append(lines, fmt.Sprintf("Ad %s–%s: %s", videoTimestamp(ad.Start), videoTimestamp(ad.End), description))
+		} else if task.contextNumber > 1 {
+			if task.Danmaku != nil && slices.ContainsFunc(task.Danmaku.Ads, func(a skipAdvice) bool { return a.Ad.Start == ad.Start && a.Ad.End == ad.End }) {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("Ad %s–%s", videoTimestamp(ad.Start), videoTimestamp(ad.End)))
 		}
 	}
 	if policy := playbackDescription(task.taskStatus); policy != "" {
@@ -149,11 +158,11 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 	if task.MetadataError != "" {
 		lines = append(lines, "Duration unavailable: "+safeTitle(task.MetadataError)+"; ads retained; manual skipping until App duration arrives")
 	}
-	if len(lines) == 0 && !task.grouped {
+	if len(lines) == 0 && task.contextNumber == 0 {
 		return ""
 	}
 	heading := task.identity
-	if task.grouped {
+	if task.contextNumber > 0 {
 		heading += fmt.Sprintf(": %s (%s)", taskStateLabel(task.taskStatus, now), taskElapsed(task.taskStatus))
 	}
 	return strings.Join(append([]string{heading}, lines...), "\n")
@@ -176,12 +185,24 @@ func playbackDescription(task taskStatus) string {
 	}
 }
 
+func returnedCoverage(dm *danmakuStatus) string {
+	segmentMS := timeline.SegmentWindow(1).End
+	if slices.ContainsFunc(dm.ReturnedRanges, func(w timeline.Window) bool { return w.Start%segmentMS != 0 || w.End%segmentMS != 0 }) {
+		ranges := make([]string, 0, len(dm.ReturnedRanges))
+		for _, w := range dm.ReturnedRanges {
+			ranges = append(ranges, windowTimeRange(w))
+		}
+		return strings.Join(ranges, ", ")
+	}
+	return cmp.Or(segmentNumbers(dm.ReturnedSegments), "unknown")
+}
+
 func danmakuDetail(dm *danmakuStatus) []string {
 	label := "Danmaku"
 	if dm.ChapterOnly {
 		label = "Chapters danmaku"
 	}
-	line := fmt.Sprintf(label+": returned=%s; contiguous=%s", segmentNumbers(dm.ReturnedSegments), videoTimestamp(dm.ContiguousThrough))
+	line := fmt.Sprintf(label+": returned=%s; contiguous=%s", returnedCoverage(dm), videoTimestamp(dm.ContiguousThrough))
 	if dm.FurthestThrough > dm.ContiguousThrough {
 		line += "; furthest=" + videoTimestamp(dm.FurthestThrough)
 	}

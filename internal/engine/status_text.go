@@ -157,8 +157,8 @@ func taskElapsed(task taskStatus) string {
 // failure remains visible even when it is not the representative table row.
 type taskView struct {
 	taskReport
-	identity string
-	grouped  bool
+	identity      string
+	contextNumber int // Zero for ungrouped tasks; context 1 owns the table row.
 }
 
 func taskViews(tasks []taskReport) []taskView {
@@ -171,9 +171,9 @@ func taskViews(tasks []taskReport) []taskView {
 		}
 		for i, context := range task.Contexts {
 			views = append(views, taskView{
-				taskReport: taskReport{taskStatus: context.taskStatus, Segments: context.Segments, Danmaku: context.Danmaku, Chapters: context.Chapters},
-				identity:   fmt.Sprintf("%s [context %d/%d]", identity, i+1, len(task.Contexts)),
-				grouped:    true,
+				taskReport:    taskReport{taskStatus: context.taskStatus, Segments: context.Segments, Danmaku: context.Danmaku, Chapters: context.Chapters},
+				identity:      fmt.Sprintf("%s [context %d/%d]", identity, i+1, len(task.Contexts)),
+				contextNumber: i + 1,
 			})
 		}
 	}
@@ -267,6 +267,10 @@ func adTimeRanges(ads []timeline.Segment) []string {
 		ranges = append(ranges, videoTimestamp(ad.Start)+"–"+videoTimestamp(ad.End))
 	}
 	return ranges
+}
+
+func windowTimeRange(w timeline.Window) string {
+	return videoTimestamp(float64(w.Start)/1000) + "–" + videoTimestamp(float64(w.End)/1000)
 }
 
 func videoTimestamp(seconds float64) string {

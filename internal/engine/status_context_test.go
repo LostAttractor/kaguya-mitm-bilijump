@@ -68,6 +68,47 @@ func TestTaskDetailsKeepDiagnosticsWithSharedAdvice(t *testing.T) {
 	t.Log("\n" + output)
 }
 
+func TestStatusAdsOutsideRepresentativeRow(t *testing.T) {
+	first := taskContext{State: statePartial, Segments: []timeline.Segment{{Start: 1, End: 2}}}
+	second := taskContext{State: stateSuccess, Segments: []timeline.Segment{
+		{Start: 10.125, End: 20.25}, {Start: 30, End: 40, Summary: "sponsor"},
+	}}
+	third := taskContext{State: stateSuccess, Segments: []timeline.Segment{{Start: 50, End: 60}}}
+	third.Danmaku = &danmakuStatus{Ads: []skipAdvice{{Ad: third.Segments[0], State: "cue_returned", CueAt: 52}}}
+	got := renderReport(report{Tasks: []taskReport{{
+		State: first.State, Segments: first.Segments, Contexts: []taskContext{first, second, third},
+	}}})
+	if !strings.Contains(got, "[context 2/3]: success (-)\nAd 00:10.125–00:20.25\nAd 00:30–00:40: sponsor") {
+		t.Fatalf("missing ad details in their context:\n%s", got)
+	}
+	for _, interval := range []string{"00:01–00:02", "00:10.125–00:20.25", "00:30–00:40", "00:50–01:00"} {
+		if strings.Count(got, interval) != 1 {
+			t.Errorf("expected %s exactly once:\n%s", interval, got)
+		}
+	}
+}
+
+func TestStatusReturnedDanmakuRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dm   danmakuStatus
+		want string
+	}{
+		{"partial", danmakuStatus{ChapterOnly: true, ReturnedRanges: []timeline.Window{{Start: 60000, End: 75000}}, FurthestThrough: 75},
+			"Chapters danmaku: returned=01:00–01:15; contiguous=00:00; furthest=01:15"},
+		{"whole", danmakuStatus{ReturnedRanges: []timeline.Window{{End: 720000}}, ReturnedSegments: []uint64{1, 2}, ContiguousThrough: 720},
+			"Danmaku: returned=1–2; contiguous=12:00"},
+		{"mixed", danmakuStatus{ReturnedRanges: []timeline.Window{{End: 360000}, {Start: 400000, End: 410000}}, ReturnedSegments: []uint64{1}, ContiguousThrough: 360, FurthestThrough: 410},
+			"Danmaku: returned=00:00–06:00, 06:40–06:50; contiguous=06:00; furthest=06:50"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := danmakuDetail(&tc.dm); len(got) == 0 || got[0] != tc.want {
+				t.Errorf("got %q, want first line %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReportGroupsConflictingVideoContexts(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	now := time.Now().Add(-time.Minute)
