@@ -362,7 +362,7 @@ func TestASRSegmentPipelineUsesOnlyDemandedAudioAndAbsoluteTimes(t *testing.T) {
 			if models != 1 || transcriptions != 1 || len(p.queue) != 0 || p.entries[key].State != statePartial {
 				t.Fatal("first demand transcribed the next block without authorization")
 			}
-			p.advanceRecognition(key, "", v, timeline.Window{Start: 720000, End: 735000})
+			p.advanceRecognition(key, "", v, p.entries[key], timeline.Window{Start: 720000, End: 735000})
 			if len(p.queue) != 1 {
 				t.Fatal("delivered current block did not authorize one lookahead")
 			}

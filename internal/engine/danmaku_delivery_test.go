@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -19,8 +20,6 @@ import (
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/component/plugin"
 	"github.com/daeuniverse/dae/pkg/membuffer"
-	log "github.com/sirupsen/logrus"
-	"github.com/sirupsen/logrus/hooks/test"
 )
 
 func cacheDanmakuAds(t *testing.T, p *bilijump, source, cookie string, cid uint64, ads []timeline.Segment) *entry {
@@ -304,24 +303,6 @@ func TestDanmakuCueSuppressionContextAndExpiry(t *testing.T) {
 	}
 }
 
-type danmakuReleaseHook struct {
-	entered, release chan struct{}
-	segment          uint64
-	once             sync.Once
-}
-
-func (*danmakuReleaseHook) Levels() []log.Level { return []log.Level{log.InfoLevel} }
-
-func (hook *danmakuReleaseHook) Fire(event *log.Entry) error {
-	if event.Message == "airborne cues added to danmaku" && event.Data["segment"] == hook.segment {
-		hook.once.Do(func() {
-			close(hook.entered)
-			<-hook.release
-		})
-	}
-	return nil
-}
-
 func TestDanmakuConcurrentCueSelectionAndRecording(t *testing.T) {
 	for _, firstIndex := range []uint64{1, 2, 3} {
 		for _, cancelOriginal := range []bool{false, true} {
@@ -329,17 +310,21 @@ func TestDanmakuConcurrentCueSelectionAndRecording(t *testing.T) {
 				p := newTestPlugin(t, testConfig(t))
 				e := cacheDanmakuAds(t, p, "192.0.2.1", "", 200, []timeline.Segment{{Start: 300, End: 800}})
 				progress := beginDanmakuForTest(t, p, e)
-				logger, _ := test.NewNullLogger()
-				hook := &danmakuReleaseHook{entered: make(chan struct{}), release: make(chan struct{}), segment: firstIndex}
-				logger.AddHook(hook)
-				p.log = log.NewEntry(logger)
-				release := sync.OnceFunc(func() { close(hook.release) })
+				entered, resume := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
 				t.Cleanup(release)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				first, second := make(chan *http.Response, 1), make(chan *http.Response, 1)
-				go func() { first <- callMobile(t, p, dmRequest(ctx, 200, firstIndex), nil) }()
-				await(t, hook.entered)
+				go func() {
+					first <- callMobile(t, p, dmRequest(ctx, 200, firstIndex), func(r *http.Request) (*http.Response, error) {
+						r.Body.Close()
+						upstream := dmResponse()
+						upstream.Body = &chapterCloseProbe{ReadCloser: upstream.Body, plugin: p, onClose: func() { close(entered); <-resume }}
+						return upstream, nil
+					})
+				}()
+				await(t, entered)
 				// The earlier response has selected its cue but has not recorded it.
 				// Selection by another handler must remain serialized until recording.
 				if progress.releaseMu.TryLock() {
@@ -364,6 +349,9 @@ func TestDanmakuConcurrentCueSelectionAndRecording(t *testing.T) {
 					select {
 					case response := <-done:
 						cues := readCues(t, response)
+						if i == 0 && (cancelOriginal && len(cues) != 0 || !cancelOriginal && len(cues) != 1) {
+							t.Fatalf("first response canceled=%t, cues=%v", cancelOriginal, cues)
+						}
 						if i == 1 {
 							var want []timeline.Cue
 							if cancelOriginal {
@@ -377,8 +365,104 @@ func TestDanmakuConcurrentCueSelectionAndRecording(t *testing.T) {
 						t.Fatal("response blocked")
 					}
 				}
+				if p.Report().(report).Totals.Injected != 1 {
+					t.Fatal("only the committed cue should count")
+				}
 			})
 		}
+	}
+}
+
+func TestDanmakuCloseRollback(t *testing.T) {
+	for _, change := range []string{"revoked", "duration", "ads", "expired", "canceled", "stopped", "replaced", "transferred", "notice-only", "partition-only"} {
+		t.Run(change, func(t *testing.T) {
+			p := newTestPlugin(t, testConfig(t))
+			p.results = newTestResultCache(t, p.conf.CacheEntries)
+			video := biliwire.Video{Aid: 100, CID: 200}
+			key := p.taskKey("client", "", video)
+			ads := []timeline.Segment{{Start: 30, End: 45, Summary: "fixture"}}
+			state := &entry{State: stateSuccess, Duration: 720, ads: ads, expires: time.Now().Add(time.Hour)}
+			state.result = p.results.publish(key, testCachedResult(ads, state.Duration, time.Hour))
+			p.entries[key] = state
+			request := biliwire.DMRequest{Index: 1, PullMode: 1}
+			rules := []uint64{0, 360000}
+			if change == "notice-only" {
+				request.PS, request.PE = 45000, 60000
+				rules = []uint64{request.PS, request.PE}
+			}
+			if change == "partition-only" {
+				state.State, state.result, state.ads = stateRunning, nil, nil
+			}
+			progress := p.beginDanmaku(key, clientAirborne)
+			r := rangeRequest(t, video.CID, request)
+			defer r.Body.Close()
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			r = r.WithContext(ctx)
+			raw := zipped(frame(zipped(readProgress(t, rangeResponse(rules))), true))
+			probe := &chapterCloseProbe{ReadCloser: io.NopCloser(bytes.NewReader(raw)), plugin: p, onClose: func() {
+				_ = p.Report()
+				switch change {
+				case "revoked", "notice-only":
+					p.results.invalidate(state.result)
+				case "duration":
+					state.Duration++ // Still a valid ad with the same skip policy.
+				case "ads":
+					state.ads[0].End++
+				case "expired":
+					state.expires = time.Now()
+				case "canceled":
+					cancel()
+				case "stopped":
+					p.stopped = true
+				case "replaced", "transferred":
+					next := &entry{State: stateRunning}
+					p.entries[key] = next
+					if change == "transferred" {
+						next.danmaku, progress.owner = state.danmaku, next
+					}
+				case "partition-only":
+					state.State = stateSuccess
+				}
+			}}
+			head := &http.Response{StatusCode: 200, Request: r, Body: probe, ContentLength: -1, TransferEncoding: []string{"chunked"},
+				Header:  http.Header{"Content-Type": {"application/grpc"}, "Content-Encoding": {"gzip"}, "Grpc-Encoding": {"gzip"}, "Etag": {"original"}},
+				Trailer: http.Header{"Grpc-Status": {"0"}, "Digest": {"keep"}}}
+			response := plugin.NewResponse(head, p.budget)
+			response.SetDelivery(plugin.DeliveryStreaming)
+			original := *head
+			original.Header, original.Trailer, original.TransferEncoding = head.Header.Clone(), head.Trailer.Clone(), slices.Clone(head.TransferEncoding)
+			delivered, owner := p.processDanmaku(r, response, interceptedRequest{video: video, danmaku: request}, time.Now(), key, progress, [32]byte{})
+			if probe.closes != 1 || probe.closedWithLock || !reflect.DeepEqual(*response.Head, original) || response.Delivery() != plugin.DeliveryStreaming {
+				t.Fatal("provisional write did not close upstream unlocked and restore all response metadata")
+			}
+			body := takeResponse(t, response).Body
+			got, err := io.ReadAll(body)
+			body.Close()
+			if err != nil || !bytes.Equal(got, raw) || p.budget.Status().Used != 0 || probe.closes != 1 {
+				t.Fatal("rollback changed compressed bytes or leaked body resources")
+			}
+			if p.totals.Injected != 0 || len(progress.cues) != 0 || len(p.danmakuCache.entries) != 0 {
+				t.Fatal("rollback retained a synthetic cue or partition")
+			}
+			if change == "canceled" || change == "stopped" || p.entries[key] != state {
+				if delivered.Valid() || owner != nil || len(progress.ranges) != 0 {
+					t.Fatal("inactive request claimed coverage")
+				}
+			} else if want := (timeline.Window{Start: rules[0], End: rules[1]}); owner != state || delivered != want || !slices.Equal(progress.ranges, []timeline.Window{want}) {
+				t.Fatalf("original segment not recorded: delivered=%v ranges=%v", delivered, progress.ranges)
+			}
+			if change == "revoked" {
+				// A task can also be replaced after coverage commits but before lookahead.
+				demand := timeline.SegmentWindow(1)
+				next := &entry{State: stateRunning, demand: demand}
+				p.entries[key] = next
+				p.advanceRecognition(key, "", video, owner, delivered)
+				if next.demand != demand || len(p.queue) != 0 {
+					t.Fatal("a committed old window authorized a replacement task")
+				}
+			}
+		})
 	}
 }
 
@@ -430,7 +514,7 @@ func TestPartialDanmakuLandingNoticeAfterReturnedCue(t *testing.T) {
 		r := rangeRequest(t, video.CID, request)
 		response := plugin.NewResponse(rangeResponse(nil), p.budget)
 		info := interceptedRequest{video: video, danmaku: request}
-		if got := p.processDanmaku(r, response, info, time.Now(), progress, [32]byte{}); got != window {
+		if got, owner := p.processDanmaku(r, response, info, time.Now(), key, progress, [32]byte{}); got != window || owner != state {
 			t.Fatalf("wrong returned window: %+v", got)
 		}
 		payload := readProgress(t, takeResponse(t, response))

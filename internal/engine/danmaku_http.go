@@ -42,8 +42,8 @@ func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source,
 	}
 	// Cached bytes contain only upstream comments. Both sources select cues
 	// from the latest recognition result and share the same delivery record.
-	if delivered := p.processDanmaku(r, response, info, started, progress, cacheKey); delivered.Valid() {
-		p.advanceRecognition(key, cookie, info.video, delivered)
+	if delivered, owner := p.processDanmaku(r, response, info, started, key, progress, cacheKey); delivered.Valid() {
+		p.advanceRecognition(key, cookie, info.video, owner, delivered)
 	}
 	return response, nil
 }

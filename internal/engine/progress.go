@@ -14,6 +14,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/membuffer"
 )
 
 type clientPlayback uint8
@@ -97,29 +98,40 @@ func (e *entry) chapterAds(now time.Time) []timeline.Segment {
 	return ads
 }
 
-// ViewProgress only consumes existing results. It never queues recognition,
-// fetches duration, or waits for a model to populate this response.
-func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, info interceptedRequest, source, cookie string) {
-	if response == nil || response.Head.StatusCode != http.StatusOK || !biliwire.IsGRPC(response.Head.Header) {
-		return
-	}
-	// Keep HTTP-compressed bytes, not the decoded gRPC message, for rollback.
+type responseBackup struct {
+	raw      *membuffer.View
+	head     http.Response
+	delivery plugin.Delivery
+}
+
+// After ReadResponse the body is replayable and the upstream trailers are complete.
+func backupResponse(response *plugin.Response) *responseBackup {
 	raw, err := response.Body().Snapshot(biliwire.MaxBody)
 	if err != nil {
 		raw.Close()
-		return
+		return nil
 	}
-	defer raw.Close()
+	head := *response.Head
+	head.Header, head.Trailer = head.Header.Clone(), head.Trailer.Clone()
+	head.TransferEncoding = slices.Clone(head.TransferEncoding)
+	return &responseBackup{raw: raw, head: head, delivery: response.Delivery()}
+}
+
+func (b *responseBackup) restore(response *plugin.Response) {
+	// Only the provisional memory body is closed; upstream is already closed.
+	_ = response.Body().Replace(b.raw)
+	*response.Head = b.head
+	response.SetDelivery(b.delivery)
+}
+
+// ViewProgress only consumes existing results. It never queues recognition,
+// fetches duration, or waits for a model to populate this response.
+func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, info interceptedRequest, source, cookie string) {
 	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return
 	}
 	defer decoded.Close()
-	// Trailers are complete only after reading the upstream body.
-	head := *response.Head
-	head.Header, head.Trailer = head.Header.Clone(), head.Trailer.Clone()
-	head.TransferEncoding = slices.Clone(head.TransferEncoding)
-	delivery := response.Delivery()
 
 	key := p.taskKey(source, cookie, info.video)
 	p.mu.Lock()
@@ -153,10 +165,17 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 		progress.releaseMu.Lock()
 		defer progress.releaseMu.Unlock()
 	}
-	changed := !bytes.Equal(payload, updated)
+	var backup *responseBackup
 	// Installation is provisional: Close may call status or change result validity.
-	if changed && !biliwire.WriteResponse(response, p.budget, updated) {
-		return
+	if !bytes.Equal(payload, updated) {
+		backup = backupResponse(response)
+		if backup == nil {
+			return
+		}
+		defer backup.raw.Close()
+		if !biliwire.WriteResponse(response, p.budget, updated) {
+			return
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -172,11 +191,8 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 		victim, valid = p.cacheVictimLocked(key)
 	}
 	if !valid {
-		if changed {
-			// Only the newly installed memory body is closed; upstream is already closed.
-			_ = response.Body().Replace(raw)
-			*response.Head = head
-			response.SetDelivery(delivery)
+		if backup != nil {
+			backup.restore(response)
 		}
 		return
 	}

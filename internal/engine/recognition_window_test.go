@@ -380,10 +380,10 @@ func TestRecognitionCoalescesSeeksAndStopsAtVideoEnd(t *testing.T) {
 		if len(targets) == 1 {
 			for _, at := range []uint64{720000, 1800000, 3240000} {
 				p.enqueueKey(key, "", v, at)
-				p.advanceRecognition(key, "", v, timeline.Window{Start: at, End: at + 15000})
+				p.advanceRecognition(key, "", v, state, timeline.Window{Start: at, End: at + 15000})
 			}
 			// A response that started before the seeks must not replace their latest demand.
-			p.advanceRecognition(key, "", v, timeline.Window{Start: 0, End: 15000})
+			p.advanceRecognition(key, "", v, state, timeline.Window{Start: 0, End: 15000})
 			if len(p.queue) != 0 {
 				t.Fatal("seeks appended multiple jobs")
 			}
@@ -459,17 +459,17 @@ func TestRecognitionAuthorizationDoesNotLoop(t *testing.T) {
 				key := p.taskKey("client", "", v)
 				p.recordMetadata("client", "", v, observedMetadata{Duration: 1800})
 				seedASRTranscript(p, key, 1800)
-				p.enqueueKey(key, "", v, 0)
+				state := p.enqueueKey(key, "", v, 0)
 				preauthorized := name == "both_fail"
 				if preauthorized {
-					p.advanceRecognition(key, "", v, timeline.Window{Start: 0, End: 15000})
+					p.advanceRecognition(key, "", v, state, timeline.Window{Start: 0, End: 15000})
 				}
 				var targets []timeline.Segment
 				client := fixtureClient(t, func(r *http.Request) (*http.Response, error) {
 					targets = append(targets, requestModelInput(t, r).Target)
 					call := len(targets)
 					if !preauthorized && call == 1 {
-						p.advanceRecognition(key, "", v, timeline.Window{Start: 0, End: 15000})
+						p.advanceRecognition(key, "", v, state, timeline.Window{Start: 0, End: 15000})
 					}
 					if name == "expires_during_scan" {
 						time.Sleep(2 * time.Second)

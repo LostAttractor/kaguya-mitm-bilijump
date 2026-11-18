@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
@@ -18,7 +19,7 @@ const (
 	danmakuPrefix   = 2 * time.Minute
 )
 
-func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, info interceptedRequest, started time.Time, progress *danmakuProgress, cacheKey [32]byte) (delivered timeline.Window) {
+func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, info interceptedRequest, started time.Time, key string, progress *danmakuProgress, cacheKey [32]byte) (delivered timeline.Window, owner *entry) {
 	if r.Context().Err() != nil {
 		return
 	}
@@ -42,9 +43,9 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 		progress.releaseMu.Lock()
 		defer progress.releaseMu.Unlock()
 		if r.Context().Err() == nil {
-			result := message.Inject(response, info.video.CID, nil, nil, "", p.budget)
-			p.recordDanmaku(progress, request.Index, result)
-			if !result.Closed {
+			result := message.OriginalResult()
+			owner = p.recordDanmaku(progress, request.Index, result)
+			if owner != nil && !result.Closed {
 				delivered = result.Window
 			}
 		}
@@ -89,36 +90,53 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 		// the original response and its full cue range whenever it is ready.
 		message = original
 	}
-	snapshot := active.snapshot()
+	duration := active.Duration
 	var ads, pending []timeline.Segment
-	delivery := active.result
-	if policy.content != "" && r.Context().Err() == nil {
-		ads = active.advertisements()
+	record := active.result
+	if policy.content != "" {
+		ads = slices.Clone(active.advertisements())
 		pending = progress.pendingAds(ads, message.Window())
 	}
 	p.mu.Unlock()
-	if r.Context().Err() != nil || delivery != nil && !delivery.Valid() {
-		ads, pending = nil, nil
+	result := original.OriginalResult()
+	var backup *responseBackup
+	if (message != original || len(ads) > 0) && r.Context().Err() == nil {
+		backup = backupResponse(response)
+		if backup != nil {
+			defer backup.raw.Close()
+			result = message.Inject(response, info.video.CID, pending, ads, policy.content, p.budget)
+		}
 	}
-	result := message.Inject(response, info.video.CID, pending, ads, policy.content, p.budget)
-	if result.Added > 0 {
-		p.mu.Lock()
-		p.totals.Injected += uint64(result.Added)
+	// Replace closes upstream without p.mu. Decide what was delivered only after its callbacks.
+	p.mu.Lock()
+	now := time.Now()
+	live := !p.stopped && r.Context().Err() == nil && p.entries[key] == active && progress.owner == active &&
+		active.danmaku[progress.slot] == progress && now.Sub(progress.lastActivity()) <= danmakuIdleTTL
+	if result.Rewritten {
+		valid := live && active.Duration == duration && active.result == record && (record == nil || record.Valid()) &&
+			(message == original || !active.finished()) && active.playbackPolicy().content == policy.content &&
+			(policy.content == "" || slices.Equal(active.advertisements(), ads))
+		if !valid {
+			backup.restore(response)
+			result = original.OriginalResult()
+		}
+	}
+	if !live {
 		p.mu.Unlock()
+		return
+	}
+	p.totals.Injected += uint64(result.Added)
+	if result.Window.End < window.End {
+		p.danmakuCache.put(cacheKey, payload, window, now, p.conf.CacheEntries, p.budget)
+	}
+	snapshot, warnings := p.recordDanmakuLocked(progress, request.Index, result)
+	p.mu.Unlock()
+	p.logDanmakuWarnings(snapshot, warnings)
+	if result.Added > 0 {
 		p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "cues": result.Added, "continuation_cues": result.Continuations})
 	}
-	if r.Context().Err() == nil {
-		if result.Window.End < window.End {
-			p.mu.Lock()
-			if !p.stopped {
-				p.danmakuCache.put(cacheKey, payload, window, time.Now(), p.conf.CacheEntries, p.budget)
-			}
-			p.mu.Unlock()
-		}
-		p.recordDanmaku(progress, request.Index, result)
-		if !result.Closed {
-			delivered = result.Window
-		}
+	if !result.Closed {
+		delivered, owner = result.Window, active
 	}
 	return
 }

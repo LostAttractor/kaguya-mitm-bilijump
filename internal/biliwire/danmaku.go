@@ -23,6 +23,7 @@ const (
 // DanmakuResult describes cues present in the response, without claiming client playback.
 type DanmakuResult struct {
 	Closed        bool
+	Rewritten     bool // Includes notice-only and partition-only rewrites.
 	Window        timeline.Window
 	Added         int
 	Continuations int
@@ -98,6 +99,13 @@ func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
 
 func (m *DanmakuMessage) Window() timeline.Window { return m.result.Window }
 
+func (m *DanmakuMessage) OriginalResult() DanmakuResult {
+	if m.original != nil {
+		return *m.original
+	}
+	return m.result
+}
+
 // Inject adds pending cues and landing descriptions, retaining original fields.
 func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
@@ -144,11 +152,9 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, 
 		written = WriteResponse(response, budget, m.payload, addition[:cueBytes])
 	}
 	if !written {
-		if m.original != nil {
-			return *m.original
-		}
-		return result
+		return m.OriginalResult()
 	}
+	result.Rewritten = true
 	result.Added = len(added)
 	result.Continuations = continuations
 	result.Cues = append(result.Cues, added...)

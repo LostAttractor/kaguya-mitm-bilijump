@@ -106,13 +106,21 @@ func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timel
 }
 
 // recordDanmaku records the validated interval actually returned by Inject.
-func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, response biliwire.DanmakuResult) {
+func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, response biliwire.DanmakuResult) *entry {
 	p.mu.Lock()
 	// An idle expiry can retire an observation while an old request is in flight.
 	if p.stopped || progress.owner.danmaku[progress.slot] != progress {
 		p.mu.Unlock()
-		return
+		return nil
 	}
+	owner := progress.owner
+	snapshot, warnings := p.recordDanmakuLocked(progress, index, response)
+	p.mu.Unlock()
+	p.logDanmakuWarnings(snapshot, warnings)
+	return owner
+}
+
+func (p *bilijump) recordDanmakuLocked(progress *danmakuProgress, index uint64, response biliwire.DanmakuResult) (taskStatus, *danmakuStatus) {
 	progress.seen = time.Now()
 	window := response.Window
 	if index > 0 && window == timeline.SegmentWindow(index) {
@@ -140,9 +148,7 @@ func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, respon
 	if progress.slot == deliverySlot(clientAirborne) {
 		warnings = takeDanmakuWarnings(progress.owner)
 	}
-	snapshot := progress.owner.snapshot()
-	p.mu.Unlock()
-	p.logDanmakuWarnings(snapshot, warnings)
+	return progress.owner.snapshot(), warnings
 }
 
 func danmakuSnapshot(e *entry, now time.Time, client clientPlayback) *danmakuStatus {

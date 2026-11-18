@@ -141,10 +141,10 @@ func (e *entry) recordRecognition(ads []timeline.Segment, expires time.Time, com
 	}
 }
 
-func (p *bilijump) advanceRecognition(key, cookie string, video biliwire.Video, delivered timeline.Window) {
+func (p *bilijump) advanceRecognition(key, cookie string, video biliwire.Video, owner *entry, delivered timeline.Window) {
 	p.mu.Lock()
 	state := p.entries[key]
-	if state == nil || !delivered.Valid() || state.demand.Start != recognitionWindow(delivered.Start, 0).Start || shortVideo(state.Duration) || state.State == stateSuccess || p.stopped {
+	if state == nil || state != owner || !delivered.Valid() || state.demand.Start != recognitionWindow(delivered.Start, 0).Start || shortVideo(state.Duration) || state.State == stateSuccess || p.stopped {
 		p.mu.Unlock()
 		return
 	}
