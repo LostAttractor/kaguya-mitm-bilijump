@@ -97,12 +97,9 @@ func (e *entry) snapshot() taskStatus {
 // A shared or old disk result can lack duration. Resolve it once, reusing App
 // metadata first. A failed lookup retains the advertisement result for manual
 // delivery; later App metadata can still select automatic or advertisement mode.
-func (p *bilijump) resolveResultDuration(ctx context.Context, client *http.Client, task *job, ads []timeline.Segment) []timeline.Segment {
+func (p *bilijump) resolveResultDuration(ctx context.Context, client *http.Client, task *job) {
 	ctx, cancel := context.WithTimeout(ctx, p.conf.TaskTimeout)
 	defer cancel()
-	if len(ads) == 0 {
-		return ads
-	}
 	_, err := p.videoMetadata(ctx, client, task)
 	p.mu.Lock()
 	task.entry.durationChecked = true
@@ -112,7 +109,6 @@ func (p *bilijump) resolveResultDuration(ctx context.Context, client *http.Clien
 	snapshot := task.entry.snapshot()
 	p.mu.Unlock()
 	if err != nil {
-		p.logTask(log.WarnLevel, "video duration unavailable; retaining advertisement result for manual skipping", snapshot, log.Fields{"error": err.Error()})
+		p.logTask(log.WarnLevel, "video duration unavailable for cached result", snapshot, log.Fields{"error": err.Error()})
 	}
-	return ads
 }

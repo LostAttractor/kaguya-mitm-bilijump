@@ -29,6 +29,7 @@ type cachedResult struct {
 	Expires     time.Time          `json:"expires"`
 	CompletedAt time.Time          `json:"completed_at"`
 	Duration    float64            `json:"duration,omitzero"`
+	ASREndMS    uint64             `json:"asr_end_ms,omitzero"`
 }
 
 // Published content is immutable. Removing a record revokes every holder at once.
@@ -198,7 +199,7 @@ func (c *resultCache) restoreLocked(data map[string]cachedResult) {
 		if c.pending[key] || c.entries[key] != nil {
 			continue
 		}
-		if !validResultKey(key) || !validResultAge(result, now) || result.Duration != 0 && !timeline.ValidDuration(result.Duration) {
+		if !validResultKey(key) || !validResultAge(result, now) || !result.validDuration(result.Duration) {
 			c.revision++
 			continue
 		}
@@ -231,6 +232,10 @@ func validResultAge(result cachedResult, now time.Time) bool {
 	return !result.CompletedAt.IsZero() && !result.CompletedAt.After(now) && result.Expires.After(result.CompletedAt) && result.Expires.After(now)
 }
 
+func (r cachedResult) validDuration(duration float64) bool {
+	return (duration == 0 || timeline.ValidDuration(duration)) && asrCoversDuration(r.ASREndMS, duration)
+}
+
 func (l *resultCacheLease) compatible(result cachedResult, now time.Time) bool {
 	return validResultAge(result, now) && result.Expires.Sub(result.CompletedAt) <= l.ttl
 }
@@ -255,7 +260,7 @@ func (l *resultCacheLease) lookup(key string, now time.Time) *resultRecord {
 
 func (l *resultCacheLease) publish(key string, result cachedResult) *resultRecord {
 	if l == nil || !l.compatible(result, time.Now()) ||
-		result.Duration != 0 && !timeline.ValidDuration(result.Duration) || timeline.Validate(result.Ads, result.Duration) != nil {
+		!result.validDuration(result.Duration) || timeline.Validate(result.Ads, result.Duration) != nil {
 		return nil
 	}
 	result.Ads = slices.Clone(result.Ads)
@@ -297,7 +302,7 @@ func (l *resultCacheLease) revise(record *resultRecord, duration float64) *resul
 	if l.closed || c.closed || c.entries[record.key] != record || !l.compatible(record.cachedResult, time.Now()) {
 		return nil
 	}
-	if duration != 0 && !timeline.ValidDuration(duration) || timeline.Validate(record.Ads, duration) != nil {
+	if !record.validDuration(duration) || timeline.Validate(record.Ads, duration) != nil {
 		c.removeLocked(record.key)
 		return nil
 	}
@@ -322,13 +327,16 @@ func (l *resultCacheLease) touch(record *resultRecord, now time.Time) {
 	}
 }
 
-func (l *resultCacheLease) invalidate(record *resultRecord) {
+func (l *resultCacheLease) invalidate(record *resultRecord) bool {
 	c := l.state
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !l.closed && c.entries[record.key] == record {
+		valid := record.Valid()
 		c.removeLocked(record.key)
+		return valid
 	}
+	return false
 }
 
 // Caller holds mu; every removal invalidates local and in-flight references too.

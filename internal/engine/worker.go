@@ -320,7 +320,7 @@ func (p *bilijump) runTask(ctx context.Context, client *http.Client, task job) {
 		if !current {
 			return
 		}
-		p.resolveResultDuration(ctx, client, &task, task.entry.ads)
+		p.resolveResultDuration(ctx, client, &task)
 		p.mu.Lock()
 		if p.entries[task.key] == task.entry && time.Now().Before(task.entry.expires) {
 			p.updateResultLocked(task.entry)

@@ -32,9 +32,10 @@ type cloudStatus struct {
 }
 
 type cloudRow struct {
-	Data  string `json:"data"`
-	Model string `json:"model"`
-	Title string `json:"title"`
+	Data     string `json:"data"`
+	Model    string `json:"model"`
+	Title    string `json:"title"`
+	asrEndMS uint64
 }
 
 // Check both levels: D1 can return HTTP 200 with a failed SQL statement.
@@ -78,14 +79,15 @@ func (p *bilijump) lookupCloud(ctx context.Context, client *http.Client, cid uin
 		return nil, cloudRow{}, false, errors.New("invalid shared cache row")
 	}
 	var result struct {
-		Ads []timeline.Segment `json:"ads"`
+		Ads      []timeline.Segment `json:"ads"`
+		ASREndMS uint64             `json:"asr_end_ms"`
 	}
-	if json.Unmarshal([]byte(row.Data), &result) != nil {
+	if json.Unmarshal([]byte(row.Data), &result) != nil || result.ASREndMS > uint64(recognitionSpan.Milliseconds()) {
 		return nil, cloudRow{}, false, errors.New("invalid shared cache result")
 	}
-	// Match Surge: a cloud hit does not require Bilibili metadata or a Cookie.
-	// Unlike the permissive JS parser, malformed/missing intervals are not a hit.
-	ads, err := timeline.Normalize(result.Ads, timeline.MaxVideoSeconds)
+	// Legacy rows have no coverage bound. Marked rows cannot contain ads beyond their ASR input.
+	row.asrEndMS = result.ASREndMS
+	ads, err := timeline.Normalize(result.Ads, float64(row.asrEndMS)/1000)
 	if err != nil {
 		return nil, cloudRow{}, false, errors.New("invalid shared cache intervals")
 	}
@@ -107,10 +109,13 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 	if p.conf.CloudCache {
 		p.stage(task, "cloud_cache")
 		ads, row, hit, err := p.lookupCloud(ctx, client, task.video.CID)
-		if hit {
-			ads = p.resolveResultDuration(ctx, client, task, ads)
+		if hit && (len(ads) > 0 || row.asrEndMS != 0) {
+			p.resolveResultDuration(ctx, client, task)
 		}
 		p.mu.Lock()
+		if hit && !asrCoversDuration(row.asrEndMS, task.entry.Duration) {
+			hit = false
+		}
 		if hit && !shortVideo(task.entry.Duration) {
 			if err = validateAdvertisementDuration(ads, task.entry.Duration); err != nil {
 				hit = false
@@ -123,6 +128,7 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 		case hit:
 			p.cloud.Hits++
 			task.entry.Source, task.entry.Model = "cloud", row.Model
+			task.entry.RecognitionWindow = timeline.Window{End: row.asrEndMS}
 			if task.entry.Title == "" {
 				task.entry.Title = row.Title
 			}
@@ -167,6 +173,7 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 		return
 	}
 	snapshot := task.entry.snapshot()
+	endMS := task.entry.asrEndMS()
 	p.mu.Unlock()
 	type cloudAd struct {
 		Start       float64 `json:"start_time"`
@@ -175,9 +182,10 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 		AdContent   string  `json:"ad_content"`
 	}
 	result := struct {
-		Ads []cloudAd `json:"ads"`
-		Msg string    `json:"msg"`
-	}{Ads: make([]cloudAd, 0, len(ads)), Msg: "未识别到广告"}
+		Ads      []cloudAd `json:"ads"`
+		Msg      string    `json:"msg"`
+		ASREndMS uint64    `json:"asr_end_ms,omitzero"`
+	}{Ads: make([]cloudAd, 0, len(ads)), Msg: "未识别到广告", ASREndMS: endMS}
 	if len(ads) > 0 {
 		result.Msg = "识别到广告"
 	}
@@ -193,7 +201,11 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 	}
 	// Validate after preparation and logging, which may overlap revocation.
 	p.mu.Lock()
-	if task.entry.result != nil && !task.entry.result.Valid() || shortVideo(task.entry.Duration) || timeline.Validate(ads, task.entry.Duration) != nil {
+	if endMS != 0 && p.entries[task.key] != task.entry {
+		p.applyMetadataLocked(task.key, task.entry)
+		p.updateResultLocked(task.entry)
+	}
+	if task.entry.State != stateSuccess || task.entry.result != nil && !task.entry.result.Valid() || shortVideo(task.entry.Duration) || timeline.Validate(ads, task.entry.Duration) != nil {
 		task.entry.CloudWrite = skipInvalidResult
 		if shortVideo(task.entry.Duration) {
 			task.entry.CloudWrite = skipShortVideo
