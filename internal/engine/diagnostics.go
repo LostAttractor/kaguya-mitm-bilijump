@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -87,21 +88,45 @@ func requestFailure(stage string, err error, cookie string) error {
 }
 
 // BV encoding constants and permutation: https://github.com/Colerar/abv/blob/main/src/lib.rs
+const (
+	bvAlphabet = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+	bvXOR      = 23442827791579
+	aidLimit   = 1 << 51
+)
+
+var bvDigits = [...]int{9, 7, 5, 6, 4, 8, 3, 10, 11} // Most significant first.
+
 // Derive the identifier before network access, so metadata failures still show a BV.
 func bvidForAid(aid uint64) string {
-	if aid == 0 || aid >= 1<<51 {
+	if aid == 0 || aid >= aidLimit {
 		return ""
 	}
-	const alphabet = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
 	out := []byte("BV1000000000")
-	value := (uint64(1)<<51 | aid) ^ 23442827791579
-	for i := 11; i >= 3; i-- {
-		out[i] = alphabet[value%58]
+	value := (aidLimit | aid) ^ bvXOR
+	for _, i := range slices.Backward(bvDigits[:]) {
+		out[i] = bvAlphabet[value%58]
 		value /= 58
 	}
-	out[3], out[9] = out[9], out[3]
-	out[4], out[7] = out[7], out[4]
 	return string(out)
+}
+
+func aidForBVID(bvid string) uint64 {
+	if len(bvid) != 12 || !strings.HasPrefix(bvid, "BV1") {
+		return 0
+	}
+	var value uint64
+	for _, i := range bvDigits {
+		digit := strings.IndexByte(bvAlphabet, bvid[i])
+		if digit < 0 {
+			return 0
+		}
+		value = value*58 + uint64(digit)
+	}
+	value ^= bvXOR
+	if value <= aidLimit || value >= 2*aidLimit {
+		return 0
+	}
+	return value - aidLimit
 }
 
 func safeTitle(title string) string {

@@ -209,7 +209,7 @@ Local recognition now prefers to reuse metadata the client has already obtained:
 
 - The current CID duration in `PlayView` / `PlayViewUnite` playback responses (milliseconds converted to seconds).
 - The video title and each CID's part duration in `View` responses; the total video duration is never used in place of the current part.
-- Valid subtitle URLs in `DmView` or web player responses.
+- Valid subtitle URLs in `DmView` or web player responses. A canonical BVID and its numeric AID identify the same video, but the CID and client/Cookie context must still match.
 
 Once a reliable duration is available, `/x/web-interface/view` is no longer requested just to get video info. If the title has not appeared yet, recognition starts with the subtitles; a title arriving later can be added to the task. The web info API is requested only when a reliable duration is missing. Web video info already obtained is also reused within the same task, so it does not need to be queried again after a subtitle URL arrives.
 

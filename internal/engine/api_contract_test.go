@@ -367,6 +367,39 @@ func TestExpiredSubtitleRetryRediscoversRejectedURL(t *testing.T) {
 	}
 }
 
+func TestBVOnlySubtitleConsumedByAVDanmaku(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	bvid := bvidForAid(100)
+	r, _ := http.NewRequestWithContext(t.Context(), "GET", "https://api.bilibili.com/x/player/v2?bvid="+bvid+"&cid=200", nil)
+	callMobile(t, p, r, func(*http.Request) (*http.Response, error) {
+		return jsonResponse(json.RawMessage(`{"code":0,"data":{"bvid":"` + bvid + `","cid":200,"subtitle":{"subtitles":[{"subtitle_url":"//aisubtitle.hdslb.com/observed"}]}}}`)), nil
+	}).Body.Close()
+	if len(p.entries) != 1 || len(p.queue) != 0 {
+		t.Fatal("player response did not passively capture the track")
+	}
+	callMobile(t, p, dmRequest(t.Context(), 200, 1), nil).Body.Close()
+	if len(p.queue) != 1 || len(p.entries) != 1 {
+		t.Fatal("danmaku did not admit a single task for the observed video")
+	}
+	task := <-p.queue
+	if task.key != p.taskKey("192.0.2.1", "", biliwire.Video{BVID: bvid, CID: 200}) || task.entry.AID != 100 {
+		t.Fatal("BV and AV requests do not share the numeric identity")
+	}
+	var observed int
+	client := fixtureClient(t, func(*http.Request) (*http.Response, error) { return modelResponse(`{"ads":[]}`), nil }, func(r *http.Request) {
+		if r.URL.Path == "/x/player/wbi/v2" {
+			t.Error("AV task queried metadata for an already observed subtitle")
+		}
+		if r.URL.Path == "/observed" {
+			observed++
+		}
+	})
+	p.runTask(t.Context(), client, task)
+	if task.entry.State != stateSuccess || observed != 1 {
+		t.Fatalf("observed track not consumed: state=%s downloads=%d", task.entry.State, observed)
+	}
+}
+
 func TestDocumentedIDsAreNotTruncatedTo32Bits(t *testing.T) {
 	// The archived VideoVod schema says int32, while observed mobile CIDs are
 	// already larger. Retain 64-bit IDs rather than generating from that type.

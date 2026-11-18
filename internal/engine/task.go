@@ -192,6 +192,9 @@ func (p *bilijump) taskKey(source, cookie string, v biliwire.Video) string {
 	// Include the prompt/provider/model and credential context. Negative
 	// results from anonymous viewing must not suppress a newly logged-in job.
 	id := v.BVID
+	if v.Aid == 0 {
+		v.Aid = aidForBVID(v.BVID)
+	}
 	if v.Aid != 0 {
 		id = strconv.FormatUint(v.Aid, 10)
 	}

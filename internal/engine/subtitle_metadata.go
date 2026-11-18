@@ -181,10 +181,18 @@ func mobileSubtitleURL(payload []byte) string {
 }
 
 func (p *bilijump) observePlayer(source, cookie string, r *http.Request, response *plugin.Response) {
-	v := biliwire.Video{BVID: r.URL.Query().Get("bvid")}
-	v.Aid, _ = strconv.ParseUint(r.URL.Query().Get("aid"), 10, 63)
-	v.CID, _ = strconv.ParseUint(r.URL.Query().Get("cid"), 10, 63)
-	if v.CID == 0 || v.Aid == 0 && (len(v.BVID) != 12 || !strings.HasPrefix(v.BVID, "BV")) {
+	query := r.URL.Query()
+	v := biliwire.Video{BVID: query.Get("bvid")}
+	v.Aid, _ = strconv.ParseUint(query.Get("aid"), 10, 63)
+	v.CID, _ = strconv.ParseUint(query.Get("cid"), 10, 63)
+	if v.BVID != "" {
+		aid := aidForBVID(v.BVID)
+		if aid == 0 || v.Aid != 0 && v.Aid != aid {
+			return
+		}
+		v.Aid = aid
+	}
+	if v.CID == 0 || v.Aid == 0 {
 		return
 	}
 	view, err := response.Body().Snapshot(biliwire.MaxBody)
@@ -200,9 +208,6 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	var player playerMetadata
 	if json.Unmarshal(decoded.Bytes(), &player) != nil || !player.matchesVideo(v, true) {
 		return
-	}
-	if v.Aid == 0 {
-		v.Aid = player.Data.AID
 	}
 	v.SubtitleURL, err = player.subtitleURL(cookie)
 	if err == nil {

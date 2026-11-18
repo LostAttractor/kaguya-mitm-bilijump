@@ -20,9 +20,22 @@ func TestBVIDBeforeMetadata(t *testing.T) {
 		if got := bvidForAid(aid); got != want {
 			t.Fatalf("aid %d: %s != %s", aid, got, want)
 		}
+		if got := aidForBVID(want); got != aid {
+			t.Fatalf("%s decoded as %d, want %d", want, got, aid)
+		}
 	}
 	if bvidForAid(0) != "" || bvidForAid(1<<51) != "" {
 		t.Fatal("out of range AID produced a BV")
+	}
+	for _, aid := range []uint64{1, aidLimit - 1} {
+		if aidForBVID(bvidForAid(aid)) != aid {
+			t.Fatalf("AID %d did not round trip", aid)
+		}
+	}
+	for _, bad := range []string{"", "AV17x411w7KC", "BV17x411w7K0", "BV1FFFFFFFFF", "BV1fffffffff"} {
+		if got := aidForBVID(bad); got != 0 {
+			t.Fatalf("noncanonical BVID %q decoded as %d", bad, got)
+		}
 	}
 }
 
