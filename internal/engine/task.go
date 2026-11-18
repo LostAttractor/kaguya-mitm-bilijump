@@ -73,7 +73,6 @@ type job struct {
 	video        biliwire.Video
 	cookie       string
 	entry        *entry
-	metadata     *observedMetadata
 	durationOnly bool // Enrich a completed disk result without rerunning recognition.
 }
 

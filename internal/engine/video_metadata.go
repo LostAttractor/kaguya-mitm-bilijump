@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -21,10 +22,19 @@ import (
 const mobileViewPath = "/bilibili.app.view.v1.View/View"
 
 type observedMetadata struct {
-	Title    string
-	Duration float64
-	sequence uint64
-	expires  time.Time
+	Title       string
+	Duration    float64
+	viewSeconds bool
+	sequence    uint64
+	expires     time.Time
+}
+
+// View cannot distinguish two durations within one whole second; PlayView can.
+func (m observedMetadata) durationWith(known float64) float64 {
+	if m.viewSeconds && m.Duration == math.Trunc(known) {
+		return known
+	}
+	return m.Duration
 }
 
 type videoMetadataResponse struct {
@@ -68,8 +78,9 @@ func (p *bilijump) recordMetadata(source, cookie string, v biliwire.Video, info 
 			delete(p.metadata, k)
 		}
 	}
-	if previous, exists := p.metadata[key]; exists && info.Title == "" {
-		info.Title = previous.Title
+	if previous, exists := p.metadata[key]; exists {
+		info.Title = cmp.Or(info.Title, previous.Title)
+		info.Duration = info.durationWith(previous.Duration)
 	}
 	if _, exists := p.metadata[key]; !exists && len(p.metadata) >= p.conf.CacheEntries {
 		oldest := ""
@@ -107,6 +118,10 @@ func (p *bilijump) applyMetadataLocked(key string, state *entry) {
 	}
 	// Private observations must not overwrite a result published by a newer generation.
 	if state.result == nil || info.sequence > state.result.sequence {
+		if duration := info.durationWith(state.Duration); duration != info.Duration && (state.result == nil || state.result.Valid()) {
+			info.Duration = duration
+			p.metadata[key] = info
+		}
 		state.Duration = info.Duration
 		state.MetadataSource, state.MetadataError = "playback", ""
 	}
@@ -132,9 +147,6 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 	if info, ok := p.playbackMetadata(task); ok {
 		p.stage(task, "playback_metadata")
 		return info, nil
-	}
-	if task.metadata != nil {
-		return *task.metadata, nil
 	}
 	p.stage(task, "video_metadata")
 	v := task.video
@@ -188,9 +200,9 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 		task.entry.Title = safeTitle(view.Data.Title)
 	}
 	task.entry.MetadataError = ""
-	task.metadata = &observedMetadata{Title: task.entry.Title, Duration: task.entry.Duration}
+	info := observedMetadata{Title: task.entry.Title, Duration: task.entry.Duration}
 	p.mu.Unlock()
-	return *task.metadata, nil
+	return info, nil
 }
 
 // A known singular field must not be duplicated or encoded with another wire
@@ -300,6 +312,6 @@ func (p *bilijump) observeMobileView(source, cookie string, request []byte, resp
 		return
 	}
 	for _, page := range pages {
-		p.recordMetadata(source, cookie, biliwire.Video{Aid: aid, CID: page.cid}, observedMetadata{Title: string(title), Duration: page.duration})
+		p.recordMetadata(source, cookie, biliwire.Video{Aid: aid, CID: page.cid}, observedMetadata{Title: string(title), Duration: page.duration, viewSeconds: true})
 	}
 }

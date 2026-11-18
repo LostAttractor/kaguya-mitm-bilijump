@@ -206,6 +206,58 @@ func TestObservedViewMetadataIsPageAndContextBound(t *testing.T) {
 	}
 }
 
+func TestViewPreservesMatchingPlayViewPrecision(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		p := newTestPlugin(t, testConfig(t))
+		p.results = newTestResultCache(t, p.conf.CacheEntries)
+		v := biliwire.Video{Aid: 100, CID: 200}
+		key := p.taskKey("192.0.2.1", "", v)
+		observePlaybackForTest(t, p, playViewPath, 720450)
+		state := cacheDanmakuAds(t, p, "192.0.2.1", "", v.CID, []timeline.Segment{{Start: 705, End: 720.4}})
+		record := state.result
+		if restored {
+			delete(p.entries, key)
+			delete(p.metadata, key)
+		}
+		observeViewForTest(t, p, biliwire.AppendNumber(nil, 1, 100), viewMetadataFixture(100))
+		state = p.enqueue("192.0.2.1", "", v)
+		if state.Duration != 720.45 || state.result != record || !record.Valid() || state.Title != "fixture title" {
+			t.Fatalf("restored=%t: View lost the precise result or page title: %+v", restored, state.taskStatus)
+		}
+		if p.metadata[key].Duration != state.Duration {
+			t.Fatal("a subsequent task would inherit only the whole-second estimate")
+		}
+		// Unlike View, a PlayView that says exactly 720 s is an actual correction.
+		observePlaybackForTest(t, p, playViewPath, 720000)
+		if state.Duration != 720 || record.Valid() {
+			t.Fatalf("restored=%t: precise correction ignored", restored)
+		}
+		observePlaybackForTest(t, p, playViewPath, 719450)
+		observeViewForTest(t, p, biliwire.AppendNumber(nil, 1, 100), viewMetadataFixture(100))
+		if state.Duration != 720 {
+			t.Fatal("View correction to a different second ignored")
+		}
+	}
+}
+
+func TestMergedViewPrecisionSurvivesOlderCachedResult(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	p.results = newTestResultCache(t, p.conf.CacheEntries)
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("192.0.2.1", "", v)
+	p.results.publish(key, testCachedResult([]timeline.Segment{}, 720.15, time.Hour))
+
+	observePlaybackForTest(t, p, playViewPath, 720450)
+	observeViewForTest(t, p, biliwire.AppendNumber(nil, 1, 100), viewMetadataFixture(100))
+	state := p.enqueue("192.0.2.1", "", v)
+	if state == nil || state.Source != "cache" {
+		t.Fatal("expected to restore the older cached result")
+	}
+	if got := p.metadata[key].Duration; got != 720.45 || state.Duration != 720.45 {
+		t.Fatalf("restoring older result changed merged precision: metadata=%v task=%v", got, state.Duration)
+	}
+}
+
 func TestLatePlaybackMetadataRescues412(t *testing.T) {
 	for _, when := range []string{"in-flight", "after-failure"} {
 		t.Run(when, func(t *testing.T) {
