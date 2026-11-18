@@ -177,6 +177,10 @@ func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uin
 		if state.State == stateRetryWait || state.State == stateFailed {
 			attempt = state.Attempt + 1
 		}
+		// A new attempt must rediscover a rejected signature, but keep a newer observation.
+		if state.Reason == "subtitle_auth" && v.SubtitleURL == state.subtitleAttempted {
+			v.SubtitleURL = ""
+		}
 	}
 	victim, available := p.cacheVictimLocked(key)
 	if !available {

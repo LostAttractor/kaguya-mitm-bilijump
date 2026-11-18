@@ -324,6 +324,49 @@ func TestFreshSubtitleURLRecoversDownloadFailure(t *testing.T) {
 	}
 }
 
+func TestExpiredSubtitleRetryRediscoversRejectedURL(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			p := newTestPlugin(t, testConfig(t))
+			client := fixtureClient(t, func(*http.Request) (*http.Response, error) { return modelResponse(`{"ads":[]}`), nil }, nil)
+			base := client.Transport
+			var old, lookups int
+			client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/expired":
+					old++
+					if old == 1 || status != http.StatusServiceUnavailable {
+						return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+					}
+				case "/x/player/wbi/v2":
+					lookups++
+				}
+				return base.RoundTrip(r)
+			})
+			v := biliwire.Video{Aid: 100, CID: 200, SubtitleURL: "https://aisubtitle.hdslb.com/expired"}
+			first := p.enqueue("client", "", v)
+			p.runTask(t.Context(), client, <-p.queue)
+			v.SubtitleURL = ""
+			if first.Stage != "subtitle_download" || p.enqueue("client", "", v) != first || len(p.queue) != 0 {
+				t.Fatal("download failure bypassed its negative cache")
+			}
+			first.expires = time.Now().Add(-time.Second)
+			next := p.enqueue("client", "", v)
+			if next == first || len(p.queue) != 1 {
+				t.Fatal("expired failure did not admit a retry")
+			}
+			p.runTask(t.Context(), client, <-p.queue)
+			wantOld, wantLookups := 1, 1
+			if status == http.StatusServiceUnavailable {
+				wantOld, wantLookups = 2, 0
+			}
+			if next.State != stateSuccess || old != wantOld || lookups != wantLookups {
+				t.Fatalf("retry state=%s, old downloads=%d, metadata lookups=%d", next.State, old, lookups)
+			}
+		})
+	}
+}
+
 func TestDocumentedIDsAreNotTruncatedTo32Bits(t *testing.T) {
 	// The archived VideoVod schema says int32, while observed mobile CIDs are
 	// already larger. Retain 64-bit IDs rather than generating from that type.
