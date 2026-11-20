@@ -81,7 +81,7 @@ func requestFailure(stage string, err error, cookie string) error {
 		return &failure{kind: kind, retryable: status == 408 || status == 412 || status == 429 || status >= 500,
 			message: stage + ": " + err.Error()}
 	}
-	if _, ok := errors.AsType[*failure](err); ok {
+	if _, ok := errors.AsType[*failure](err); ok || errors.Is(err, errRecognitionPolicyStopped) {
 		return err
 	}
 	return &failure{kind: "request_error", retryable: true, message: stage + ": " + err.Error()}
@@ -229,6 +229,8 @@ func taskRecoveryHint(task taskStatus) string {
 		return "Refresh the login Cookie."
 	case task.Reason == "model_auth":
 		return "Check api_key/api_key_env and permission to use the configured model."
+	case task.Reason == "asr_auth" && task.TranscriptSource == "google_cloud":
+		return "Check asr_google_credentials_env or the configured access token, and permissions on the recognizer and quota project."
 	case task.Reason == "asr_auth":
 		return "Check asr_api_key/asr_api_key_env and permission to use the transcription model."
 	case task.Stage == "transcription" && task.Reason == "invalid_response":

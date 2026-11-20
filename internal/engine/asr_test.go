@@ -34,8 +34,13 @@ func asrTestConfig(t *testing.T, provider string) config {
 	c := testConfig(t)
 	c.ASRProvider, c.ASRAPIKey = provider, "asr-secret"
 	c.ASRAPIURL = "https://asr.test/v1/audio/transcriptions"
-	if provider == "cloudflare" {
+	switch provider {
+	case "cloudflare":
 		c.ASRAPIURL = "https://asr.test/client/v4/accounts/fixture/ai/run"
+	case "gemini":
+		c.ASRAPIURL = "https://asr.test/v1beta/interactions"
+	case "google_cloud":
+		c.ASRAPIURL = "https://asr.test/v2/projects/fixture/locations/us/recognizers/_:recognize"
 	}
 	return c
 }
@@ -68,6 +73,32 @@ type deferredBodyTransport struct {
 func (d *deferredBodyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	d.body, d.length = r.Body, r.ContentLength
 	return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+}
+
+func TestGeminiSixMinuteUploadFits32MiB(t *testing.T) {
+	const seconds = 360
+	p := newTestPlugin(t, asrTestConfig(t, "gemini"))
+	p.budget = membuffer.NewBudget(32 << 20)
+	wav := make([]byte, wavHeaderSize+seconds*audioSampleRate*2)
+	copy(wav, fixtureAudio)
+	setWAVLengths((*[wavHeaderSize]byte)(wav), len(wav)-wavHeaderSize)
+	audio, err := membuffer.Copy(wav, p.budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil || n != r.ContentLength || n <= int64(base64.StdEncoding.EncodedLen(len(wav))) {
+			t.Fatalf("incomplete upload: bytes=%d declared=%d err=%v", n, r.ContentLength, err)
+		}
+		return rawASRResponse(`{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hi","annotations":[{"type":"word_info","text":"hi","start_offset":"0s","end_offset":"1s"}]}]}]}`), nil
+	})}
+	lines, err := p.transcribe(t.Context(), client, audio, seconds)
+	audio.Close()
+	if err != nil || len(lines) != 1 || p.budget.Status().Used != 0 {
+		t.Fatalf("six-minute upload: lines=%v err=%v budget=%+v", lines, err, p.budget.Status())
+	}
 }
 
 func TestASRUploadBudgetFollowsTransportOwnership(t *testing.T) {
@@ -106,14 +137,21 @@ func TestASRUploadBudgetFollowsTransportOwnership(t *testing.T) {
 
 func inspectTranscriptionRequest(t *testing.T, r *http.Request, c config) []byte {
 	t.Helper()
-	if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer asr-secret" || r.Header.Get("Cookie") != "" || r.Header.Get("Referer") != "" {
+	auth, key, project := "Bearer asr-secret", "", ""
+	if c.ASRProvider == "gemini" {
+		auth, key = "", "asr-secret"
+	} else if c.ASRProvider == "google_cloud" {
+		project = "fixture"
+	}
+	if r.Method != http.MethodPost || r.Header.Get("Authorization") != auth || r.Header.Get("x-goog-api-key") != key || r.Header.Get("x-goog-user-project") != project || r.Header.Get("Cookie") != "" || r.Header.Get("Referer") != "" {
 		t.Error("transcription headers did not isolate credentials")
 	}
 	var audio []byte
-	if c.ASRProvider == "openai" {
-		if r.URL.String() != c.ASRAPIURL {
-			t.Error("changed the configured complete transcription endpoint")
-		}
+	if c.ASRProvider != "cloudflare" && r.URL.String() != c.ASRAPIURL {
+		t.Error("changed the configured complete transcription endpoint")
+	}
+	switch c.ASRProvider {
+	case "openai":
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Error(err)
 			return nil
@@ -137,7 +175,24 @@ func inspectTranscriptionRequest(t *testing.T, r *http.Request, c config) []byte
 			t.Error("missing WAV format metadata")
 		}
 		audio, _ = io.ReadAll(file)
-	} else {
+	case "gemini", "google_cloud":
+		var payload struct {
+			Content []byte `json:"content"`
+			Input   []struct {
+				Data []byte `json:"data"`
+			} `json:"input"`
+		}
+		if r.Header.Get("Content-Type") != "application/json" || json.UnmarshalRead(r.Body, &payload) != nil {
+			t.Fatal("invalid Google transcription upload")
+		}
+		audio = payload.Content
+		if c.ASRProvider == "gemini" {
+			if len(payload.Input) != 1 {
+				t.Fatal("expected a single inline audio input")
+			}
+			audio = payload.Input[0].Data
+		}
+	case "cloudflare":
 		if r.URL.String() != c.ASRAPIURL+"/"+c.ASRModel {
 			t.Errorf("unexpected Cloudflare endpoint %s", r.URL)
 		}
@@ -199,14 +254,15 @@ func TestASRUploadPreservesWAVForEveryProvider(t *testing.T) {
 
 func TestASRFallbackPipelineAndCloudWriteback(t *testing.T) {
 	audio := fixtureM4A(t, fixtureDuration)
-	for _, provider := range []string{"openai", "cloudflare", "cloudflare-legacy"} {
+	for _, provider := range []string{"openai", "cloudflare", "cloudflare-legacy", "gemini", "google_cloud"} {
 		t.Run(provider, func(t *testing.T) {
-			c := asrTestConfig(t, "openai")
-			if strings.HasPrefix(provider, "cloudflare") {
-				c = asrTestConfig(t, "cloudflare")
-			}
+			c := asrTestConfig(t, strings.TrimSuffix(provider, "-legacy"))
 			if provider == "cloudflare-legacy" {
 				c.ASRModel = cloudflareWhisper
+			}
+			uploadSeconds, wantUploads := fixtureDuration, 1
+			if provider == "google_cloud" {
+				uploadSeconds, wantUploads = 60, fixtureDuration/60
 			}
 			c.CloudCache, c.CloudWriteback, c.CloudAPIURL, c.CloudAPIKey = true, true, "https://cache.test/query", "cloud-secret"
 			p := newTestPlugin(t, c)
@@ -234,8 +290,8 @@ func TestASRFallbackPipelineAndCloudWriteback(t *testing.T) {
 				case r.URL.Hostname() == "asr.test":
 					transcriptions.Add(1)
 					wav := inspectTranscriptionRequest(t, r, p.conf)
-					if len(wav) != 44+fixtureDuration*16000*2 {
-						t.Errorf("whole single-block WAV duration changed: %d bytes", len(wav))
+					if len(wav) != 44+uploadSeconds*audioSampleRate*2 {
+						t.Errorf("unexpected WAV duration: %d bytes", len(wav))
 					}
 					result := `{"text":"sponsor promotion","segments":[{"start":10,"end":20,"text":"sponsor promotion"}]}`
 					if provider == "cloudflare-legacy" {
@@ -243,6 +299,10 @@ func TestASRFallbackPipelineAndCloudWriteback(t *testing.T) {
 					}
 					if c.ASRProvider == "cloudflare" {
 						result = `{"success":true,"errors":[],"result":` + result + `}`
+					} else if provider == "gemini" {
+						result = `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"sponsor","annotations":[{"type":"word_info","text":"sponsor","start_offset":"10s","end_offset":"20s"}]}]}]}`
+					} else if provider == "google_cloud" {
+						result = `{"results":[{"alternatives":[{"transcript":"sponsor","words":[{"word":"sponsor","startOffset":"10s","endOffset":"20s"}]}]}]}`
 					}
 					return rawASRResponse(result), nil
 				}
@@ -266,7 +326,7 @@ func TestASRFallbackPipelineAndCloudWriteback(t *testing.T) {
 			if state.State != stateSuccess || state.TranscriptSource != c.ASRProvider || !reflect.DeepEqual(state.ads, []timeline.Segment{{Start: 10, End: 20}}) {
 				t.Fatalf("ASR did not reach advertisement recognition: %+v", state.taskStatus)
 			}
-			if p.enqueue("client", "SESSDATA=secret-session", v) != state || transcriptions.Load() != 1 || models.Load() != 1 || writes.Load() != 1 {
+			if p.enqueue("client", "SESSDATA=secret-session", v) != state || int(transcriptions.Load()) != wantUploads || models.Load() != 1 || writes.Load() != 1 {
 				t.Fatal("successful ASR result was not cached")
 			}
 			stop()
@@ -557,6 +617,16 @@ func TestASRConfigAndCacheIsolation(t *testing.T) {
 		`asr_provider: cloudflare asr_api_url: 'https://asr.test/ai/run'`,
 		`asr_provider: cloudflare asr_api_key: private-value asr_api_url: 'https://asr.test/wrong'`,
 		`asr_provider: cloudflare asr_api_key: private-value asr_api_url: 'https://asr.test/ai/run' asr_model: other`,
+		`asr_provider: gemini`,
+		`asr_provider: gemini asr_api_key: private-value asr_api_url: 'http://asr.test/v1beta/interactions'`,
+		`asr_provider: google_cloud asr_api_key: private-value asr_api_url: 'http://asr.test/v2/projects/test/locations/us/recognizers/_:recognize'`,
+		`asr_provider: openai asr_google_credentials_env: 'BILIJUMP_TEST_CREDENTIALS'`,
+		`asr_provider: google_cloud asr_api_key: private-value asr_google_credentials_env: 'BILIJUMP_TEST_CREDENTIALS' asr_api_url: 'https://asr.test/v2/projects/test/locations/us/recognizers/_:recognize'`,
+		`asr_provider: gemini asr_api_key: private-value asr_language: en-US`,
+		`asr_provider: google_cloud asr_api_key: private-value`,
+		`asr_provider: google_cloud asr_api_url: 'https://asr.test/v2/projects/test/locations/us/recognizers/_:recognize'`,
+		`asr_provider: google_cloud asr_api_key: private-value asr_api_url: 'https://asr.test/v2/projects/test/locations/us/recognizers/_:batchRecognize'`,
+		`asr_provider: google_cloud asr_api_key: private-value asr_api_url: 'https://asr.test/v2/projects/test/locations/us/recognizers/_:recognize' asr_language: 'en_US'`,
 	} {
 		sections, err := config_parser.Parse(`bilijump { api_url:'https://model.test/chat' model:fixture ` + settings + ` }`)
 		if err != nil {
@@ -571,6 +641,7 @@ func TestASRConfigAndCacheIsolation(t *testing.T) {
 		}
 	}
 	c := asrTestConfig(t, "openai")
+	c.ASRAPIURL = "http://127.0.0.1:8080/v1/audio/transcriptions"
 	c.ASRAPIKey, c.ASRAPIKeyEnv = "", "BILIJUMP_TEST_ASR_KEY"
 	t.Setenv(c.ASRAPIKeyEnv, "asr-secret")
 	p := newTestPlugin(t, c)
@@ -591,5 +662,42 @@ func TestASRConfigAndCacheIsolation(t *testing.T) {
 		if copy.taskKey("client", "", v) == before {
 			t.Fatal("ASR configurations shared a cache key")
 		}
+	}
+	gemini := asrTestConfig(t, "gemini")
+	gemini.ASRAPIURL = ""
+	if err := gemini.validate(); err != nil || gemini.ASRAPIURL != "https://generativelanguage.googleapis.com/v1beta/interactions" || gemini.ASRModel != "gemini-3.5-transcribe" {
+		t.Fatalf("invalid Gemini defaults: %v", err)
+	}
+	cloud := asrTestConfig(t, "google_cloud")
+	if err := cloud.validate(); err != nil || cloud.ASRModel != "chirp_3" || cloud.ASRLanguage != "auto" {
+		t.Fatalf("invalid Google Cloud defaults: %v", err)
+	}
+	auto := cloud.asrNamespace()
+	cloud.ASRLanguage = "cmn-Hans-CN"
+	if auto == cloud.asrNamespace() {
+		t.Fatal("different recognition languages shared a cache key")
+	}
+}
+
+func TestGoogleCloudCredentialsCacheIsolation(t *testing.T) {
+	const envName = "BILIJUMP_TEST_GOOGLE_CREDENTIALS"
+	key := func(envName, refresh, access string) string {
+		t.Helper()
+		t.Setenv(envName, fmt.Sprintf(`{"type":"authorized_user","client_id":"app","client_secret":"secret","refresh_token":%q,"access_token":%q}`, refresh, access))
+		c := asrTestConfig(t, "google_cloud")
+		c.ASRAPIKey, c.ASRGoogleCredentialsEnv = "", envName
+		p := newTestPlugin(t, c)
+		return p.taskKey("client", "", biliwire.Video{Aid: 100, CID: 200})
+	}
+	initial := key(envName, "grant-a", "token-1")
+	if initial != key(envName+"_RENAMED", "grant-a", "token-2") {
+		t.Fatal("access token rotation or renaming the environment variable invalidated the cache")
+	}
+	if initial == key(envName, "grant-b", "token-1") {
+		t.Fatal("a different OAuth grant reused the cache")
+	}
+	static := newTestPlugin(t, asrTestConfig(t, "google_cloud"))
+	if initial == static.taskKey("client", "", biliwire.Video{Aid: 100, CID: 200}) {
+		t.Fatal("static and refreshable credentials shared a cache key")
 	}
 }

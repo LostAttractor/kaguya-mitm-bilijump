@@ -3,6 +3,8 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -169,14 +171,62 @@ func (p *bilijump) cachedTranscript(task *job) (transcriptInput, bool) {
 	return input, true
 }
 
+func (p *bilijump) googleChunkProgress(task *job, duration float64, window timeline.Segment) *googleChunkProgress {
+	// Progress cannot satisfy a model coverage lookup until the whole window completes.
+	key := fmt.Sprintf("%s/google-progress/%g/%g/%g", task.key, duration, window.Start, window.End)
+	progress := &googleChunkProgress{key: key, window: window}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if previous, ok := p.transcripts.get(key, time.Now()); ok {
+		part := previous.Parts[0]
+		progress.expires = p.transcripts.entries[key].expires
+		progress.chunks = int(math.Round((part.Window.End - window.Start) / googleCloudChunkSeconds))
+		progress.lines = part.Subtitles
+	}
+	return progress
+}
+
+func (p *bilijump) cacheGoogleChunkFailure(progress *googleChunkProgress, completed int, err error) {
+	detail, ok := errors.AsType[*failure](err)
+	if !ok || detail.retryable && progress.chunks == completed || !detail.retryable && progress.expires.IsZero() {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if p.stopped || !p.progressIsCurrent(progress, now) {
+		return
+	}
+	if !detail.retryable {
+		p.transcripts.remove(progress.key)
+		return
+	}
+	p.transcripts.put(progress.key, transcriptInput{Parts: []transcriptPart{{
+		Window: timeline.Segment{Start: progress.window.Start, End: progress.window.Start + float64(progress.chunks*googleCloudChunkSeconds)}, Subtitles: progress.lines,
+	}}}, now, p.conf.CacheTTL, p.conf.CacheEntries)
+}
+
+// Caller holds p.mu.
+func (p *bilijump) progressIsCurrent(progress *googleChunkProgress, now time.Time) bool {
+	return progress.expires.IsZero() || now.Before(progress.expires) && p.transcripts.entries[progress.key].expires == progress.expires
+}
+
 // 只追加刚取得的片段；旧缓存已过期或被淘汰时，不能从在途快照恢复它。
-func (p *bilijump) cacheTranscript(task *job, input transcriptInput, part transcriptPart) {
+func (p *bilijump) cacheTranscript(task *job, input transcriptInput, part transcriptPart, progress *googleChunkProgress) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.stopped {
 		return
 	}
 	now := time.Now()
+	ttl := p.conf.CacheTTL
+	if progress != nil && !progress.expires.IsZero() {
+		if !p.progressIsCurrent(progress, now) {
+			return
+		}
+		ttl = min(ttl, progress.expires.Sub(now))
+		p.transcripts.remove(progress.key)
+	}
 	input.Parts = nil
 	if input.TranscriptSource != "bilibili" {
 		if previous, ok := p.transcripts.get(task.key, now); ok && previous.TranscriptSource == input.TranscriptSource && math.Abs(previous.Duration-input.Duration) <= 1 {
@@ -186,5 +236,5 @@ func (p *bilijump) cacheTranscript(task *job, input transcriptInput, part transc
 		p.transcripts.remove(task.key)
 	}
 	input.Parts = append(input.Parts, part)
-	p.transcripts.put(task.key, input, now, p.conf.CacheTTL, p.conf.CacheEntries)
+	p.transcripts.put(task.key, input, now, ttl, p.conf.CacheEntries)
 }

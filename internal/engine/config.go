@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ type config struct {
 	ASRAPIKey        string        `plugin:"asr_api_key"`
 	ASRAPIKeyEnv     string        `plugin:"asr_api_key_env"`
 	ASRModel         string        `plugin:"asr_model"`
+	ASRLanguage      string        `plugin:"asr_language"`
 	ASRMaxAudioBytes int           `plugin:"asr_max_audio_bytes" default:"25165824"`
 	Cookie           string        `plugin:"cookie"`
 	CookieEnv        string        `plugin:"cookie_env"`
@@ -45,6 +47,9 @@ type config struct {
 	Workers          int           `plugin:"workers" default:"2"`
 	QueueSize        int           `plugin:"queue_size" default:"32"`
 	CacheEntries     int           `plugin:"cache_entries" default:"512"`
+
+	ASRGoogleCredentialsEnv string `plugin:"asr_google_credentials_env"`
+	googleCredentials       *googleCredentials
 }
 
 func parseConfig(section *config_parser.Section) (config, error) {
@@ -72,7 +77,7 @@ func (c *config) validate() error {
 		}
 	}
 	if c.CloudCache {
-		if !validAPIEndpoint(c.CloudAPIURL) {
+		if parseAPIEndpoint(c.CloudAPIURL) == nil {
 			return errors.New("cloud_api_url must be a complete HTTP(S) D1 query endpoint")
 		}
 		if c.CloudAPIKey == "" && c.CloudAPIURL == defaultCloudAPIURL {
@@ -80,7 +85,7 @@ func (c *config) validate() error {
 		}
 	}
 	if !c.CloudCache || c.APIURL != "" || c.Model != "" || c.APIKey != "" {
-		if !validAPIEndpoint(c.APIURL) {
+		if parseAPIEndpoint(c.APIURL) == nil {
 			return errors.New("api_url must be a complete HTTP(S) chat completions endpoint")
 		}
 		if strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 {
@@ -111,16 +116,35 @@ func (c *config) validate() error {
 	return nil
 }
 
-func validAPIEndpoint(endpoint string) bool {
+func parseAPIEndpoint(endpoint string) *url.URL {
 	u, err := url.Parse(endpoint)
-	return err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Fragment == ""
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" {
+		return nil
+	}
+	return u
 }
 
 const cloudflareWhisper = "@cf/openai/whisper"
 
 const cloudflareWhisperTurbo = "@cf/openai/whisper-large-v3-turbo"
 
+var googleRecognizerPath = regexp.MustCompile(`^/v2/projects/[A-Za-z0-9.:-]+/locations/[a-z0-9-]+/recognizers/[a-z0-9_-]+:recognize$`)
+var googleLanguageCode = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
+
 func (c *config) validateASR() error {
+	if c.ASRGoogleCredentialsEnv != "" {
+		if c.ASRProvider != "google_cloud" || c.ASRAPIKey != "" || c.ASRAPIKeyEnv != "" {
+			return errors.New("asr_google_credentials_env requires google_cloud and is mutually exclusive with asr_api_key and asr_api_key_env")
+		}
+		credentials, err := parseGoogleCredentials(os.Getenv(c.ASRGoogleCredentialsEnv))
+		if err != nil {
+			return err
+		}
+		c.googleCredentials = credentials
+	}
+	if c.ASRLanguage != "" && c.ASRProvider != "google_cloud" {
+		return errors.New("asr_language is only supported by google_cloud")
+	}
 	switch c.ASRProvider {
 	case "":
 		if c.ASRAPIURL != "" || c.ASRAPIKey != "" || c.ASRModel != "" {
@@ -130,6 +154,21 @@ func (c *config) validateASR() error {
 	case "openai":
 		c.ASRAPIURL = cmp.Or(c.ASRAPIURL, "https://api.openai.com/v1/audio/transcriptions")
 		c.ASRModel = cmp.Or(c.ASRModel, "whisper-1")
+	case "gemini":
+		c.ASRAPIURL = cmp.Or(c.ASRAPIURL, "https://generativelanguage.googleapis.com/v1beta/interactions")
+		c.ASRModel = cmp.Or(c.ASRModel, "gemini-3.5-transcribe")
+		if c.ASRAPIKey == "" {
+			return errors.New("gemini transcription requires asr_api_key or asr_api_key_env")
+		}
+	case "google_cloud":
+		c.ASRModel = cmp.Or(c.ASRModel, "chirp_3")
+		c.ASRLanguage = cmp.Or(c.ASRLanguage, "auto")
+		if len(c.ASRLanguage) > 63 || !googleLanguageCode.MatchString(c.ASRLanguage) {
+			return errors.New("google_cloud asr_language must be auto or a single language code")
+		}
+		if c.googleCredentials == nil && c.ASRAPIKey == "" {
+			return errors.New("google_cloud transcription requires asr_google_credentials_env or an OAuth access token in asr_api_key or asr_api_key_env")
+		}
 	case "cloudflare":
 		c.ASRModel = cmp.Or(c.ASRModel, cloudflareWhisperTurbo)
 		if c.ASRModel != cloudflareWhisper && c.ASRModel != cloudflareWhisperTurbo {
@@ -138,18 +177,28 @@ func (c *config) validateASR() error {
 		if c.ASRAPIKey == "" {
 			return errors.New("cloudflare transcription requires asr_api_key or asr_api_key_env")
 		}
-		u, err := url.Parse(c.ASRAPIURL)
-		if err != nil || u.RawQuery != "" || !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/ai/run") {
-			return errors.New("cloudflare asr_api_url must end in /ai/run without a query")
-		}
 	default:
-		return errors.New("asr_provider must be openai or cloudflare, or omitted to disable transcription")
+		return errors.New("asr_provider must be openai, cloudflare, gemini or google_cloud, or omitted to disable transcription")
 	}
 	if c.APIURL == "" || c.Model == "" {
 		return errors.New("transcription requires api_url and model for advertisement recognition")
 	}
-	if !validAPIEndpoint(c.ASRAPIURL) {
+	u := parseAPIEndpoint(c.ASRAPIURL)
+	if u == nil {
 		return errors.New("asr_api_url must be an HTTP(S) transcription endpoint")
+	}
+	if (c.ASRProvider == "google_cloud" || c.ASRProvider == "gemini") && u.Scheme != "https" {
+		return errors.New("Google transcription requires an HTTPS asr_api_url")
+	}
+	switch c.ASRProvider {
+	case "google_cloud":
+		if u.RawQuery != "" || u.ForceQuery || !googleRecognizerPath.MatchString(u.EscapedPath()) {
+			return errors.New("google_cloud asr_api_url must end in /v2/projects/PROJECT/locations/LOCATION/recognizers/RECOGNIZER:recognize without a query")
+		}
+	case "cloudflare":
+		if u.RawQuery != "" || !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/ai/run") {
+			return errors.New("cloudflare asr_api_url must end in /ai/run without a query")
+		}
 	}
 	if strings.TrimSpace(c.ASRModel) == "" || len(c.ASRModel) > 256 || strings.ContainsAny(c.ASRModel, "\r\n") {
 		return errors.New("asr_model must be nonempty and at most 256 bytes")
@@ -164,7 +213,14 @@ func (c config) asrNamespace() string {
 	if c.ASRProvider == "" {
 		return ""
 	}
-	return strings.Join([]string{"asr-segment-wav", c.ASRProvider, c.ASRAPIURL, c.ASRAPIKey, c.ASRModel, strconv.Itoa(c.ASRMaxAudioBytes), ""}, "\x00")
+	fields := []string{"asr-segment-wav", c.ASRProvider, c.ASRAPIURL, c.ASRAPIKey, c.ASRModel, strconv.Itoa(c.ASRMaxAudioBytes)}
+	if c.ASRLanguage != "" {
+		fields = append(fields, c.ASRLanguage)
+	}
+	if c.googleCredentials != nil {
+		fields = append(fields, "google-oauth", c.googleCredentials.cacheID)
+	}
+	return strings.Join(fields, "\x00") + "\x00"
 }
 
 // Public shared-cache client configuration distributed with the browser extension:

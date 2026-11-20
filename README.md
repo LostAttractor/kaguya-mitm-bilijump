@@ -1,6 +1,6 @@
 # dae-mitm-bilijump
 
-A standalone `dae` Go MITM plugin that detects and skips embedded advertisements on Bilibili. It queries shared Bilijump ad intervals first, then falls back to an LLM using Bilibili subtitles or optional audio transcription (OpenAI Whisper-compatible or Cloudflare Workers AI).
+A standalone `dae` Go MITM plugin that detects and skips embedded advertisements on Bilibili. It queries shared Bilijump ad intervals first, then falls back to an LLM using Bilibili subtitles or [optional audio transcription](docs/configuration.md#audio-transcription-asr) from OpenAI Whisper-compatible APIs, Cloudflare Workers AI, Gemini, or Google Cloud Speech-to-Text v2.
 
 Client delivery adapts automatically to the detected App edition:
 

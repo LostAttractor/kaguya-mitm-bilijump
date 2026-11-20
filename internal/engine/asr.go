@@ -41,7 +41,7 @@ type transcriptionResponse struct {
 	} `json:"transcription_info"`
 }
 
-func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, task *job, duration float64, window timeline.Segment) ([]subtitle, error) {
+func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, task *job, duration float64, window timeline.Segment, progress *googleChunkProgress) ([]subtitle, error) {
 	if p.taskIsShort(task) {
 		return nil, errRecognitionPolicyStopped
 	}
@@ -56,7 +56,11 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 		return nil, err
 	}
 	p.stage(task, "audio_download")
-	audio, err := p.sliceAudio(ctx, client, endpoint, window)
+	remaining := window
+	if progress != nil {
+		remaining.Start += float64(progress.chunks * googleCloudChunkSeconds)
+	}
+	audio, err := p.sliceAudio(ctx, client, endpoint, remaining)
 	if err != nil {
 		return nil, requestFailure("audio_download", err, "")
 	}
@@ -65,6 +69,12 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 		return nil, errRecognitionPolicyStopped
 	}
 	p.stage(task, "transcription")
+	if progress != nil {
+		if err := p.transcribeGoogleChunks(ctx, client, task, audio, progress); err != nil {
+			return nil, requestFailure("transcription", err, "")
+		}
+		return progress.lines, nil
+	}
 	lines, err := p.transcribe(ctx, client, audio, window.End-window.Start)
 	if err != nil {
 		return nil, requestFailure("transcription", err, "")
@@ -83,6 +93,8 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio *m
 	body := membuffer.Buffer{Budget: p.budget, Limit: int64(base64.StdEncoding.EncodedLen(len(data))) + 16384}
 	defer body.Close()
 	endpoint, contentType := p.conf.ASRAPIURL, "application/json"
+	var prefix, suffix string
+	var err error
 	switch p.conf.ASRProvider {
 	case "openai":
 		writer := multipart.NewWriter(&body)
@@ -115,7 +127,22 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio *m
 			// whereas its JSON interface requires an array of byte integers.
 			return p.callTranscription(ctx, client, endpoint, "application/octet-stream", audio, duration)
 		}
-		if _, err := body.Write([]byte(`{"task":"transcribe","audio":"`)); err != nil {
+		prefix, suffix = `{"task":"transcribe","audio":"`, `"}`
+	case "gemini":
+		prefix, suffix, err = geminiUpload(p.conf.ASRModel)
+	case "google_cloud":
+		prefix, suffix, err = googleCloudUpload(p.conf.ASRModel, p.conf.ASRLanguage)
+	default:
+		return nil, errors.New("unsupported transcription provider")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if prefix != "" {
+		if err := body.Grow(len(prefix) + base64.StdEncoding.EncodedLen(len(data)) + len(suffix)); err != nil {
+			return nil, errors.New("transcription upload memory budget exhausted")
+		}
+		if _, err := body.Write([]byte(prefix)); err != nil {
 			return nil, errors.New("transcription upload memory budget exhausted")
 		}
 		encoder := base64.NewEncoder(base64.StdEncoding, &body)
@@ -125,11 +152,9 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio *m
 		if err := encoder.Close(); err != nil {
 			return nil, errors.New("transcription upload memory budget exhausted")
 		}
-		if _, err := body.Write([]byte(`"}`)); err != nil {
+		if _, err := body.Write([]byte(suffix)); err != nil {
 			return nil, errors.New("transcription upload memory budget exhausted")
 		}
-	default:
-		return nil, errors.New("unsupported transcription provider")
 	}
 	view := body.View()
 	defer view.Close()
@@ -137,6 +162,14 @@ func (p *bilijump) transcribe(ctx context.Context, client *http.Client, audio *m
 }
 
 func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, endpoint, contentType string, body *membuffer.View, duration float64) ([]subtitle, error) {
+	credential := p.conf.ASRAPIKey
+	if p.conf.googleCredentials != nil {
+		var err error
+		credential, err = p.googleAccessToken(ctx, client)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Each transport reader owns a budget reference until EOF/Close, even when
 	// an early response returns before the transport finishes with the upload.
 	reader := body.Open()
@@ -149,8 +182,14 @@ func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, e
 	req.GetBody = func() (io.ReadCloser, error) { return body.Open(), nil }
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
-	if p.conf.ASRAPIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.conf.ASRAPIKey)
+	if p.conf.ASRProvider == "gemini" {
+		req.Header.Set("x-goog-api-key", credential)
+	} else if credential != "" {
+		req.Header.Set("Authorization", "Bearer "+credential)
+	}
+	if p.conf.ASRProvider == "google_cloud" {
+		project, _, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/v2/projects/"), "/")
+		req.Header.Set("x-goog-user-project", project)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -172,7 +211,12 @@ func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, e
 		return nil, transportFailure(ctx, err, "transcription response read failed")
 	}
 	var transcript transcriptionResponse
-	if p.conf.ASRProvider == "cloudflare" {
+	switch p.conf.ASRProvider {
+	case "gemini":
+		return geminiSubtitles(view.Bytes(), duration)
+	case "google_cloud":
+		return googleCloudSubtitles(view.Bytes(), duration)
+	case "cloudflare":
 		var envelope struct {
 			Success *bool                  `json:"success"`
 			Errors  []any                  `json:"errors"`
@@ -185,8 +229,10 @@ func (p *bilijump) callTranscription(ctx context.Context, client *http.Client, e
 			return nil, &failure{kind: "asr_api_error", message: "Cloudflare transcription did not return a successful result"}
 		}
 		transcript = *envelope.Result
-	} else if json.Unmarshal(view.Bytes(), &transcript) != nil {
-		return nil, &failure{kind: "invalid_response", message: "invalid transcription JSON"}
+	default:
+		if json.Unmarshal(view.Bytes(), &transcript) != nil {
+			return nil, &failure{kind: "invalid_response", message: "invalid transcription JSON"}
+		}
 	}
 	return transcript.subtitles(duration)
 }

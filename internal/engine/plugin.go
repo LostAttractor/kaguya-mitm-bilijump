@@ -62,6 +62,7 @@ type bilijump struct {
 	conf         config
 	log          *log.Entry
 	httpClient   *http.Client
+	googleOAuth  googleOAuthState
 	cloud        cloudStatus
 	api          biliAPIStatus
 	apiGate      chan struct{}

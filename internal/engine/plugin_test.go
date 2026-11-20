@@ -174,7 +174,7 @@ func decodeModelInput(raw []byte) (input modelInput, ok bool) {
 			return input, false
 		}
 	} else {
-		if input.Source != "openai" && input.Source != "cloudflare" || len(fields) != 3 || last < 3 {
+		if input.Source == "" || len(fields) != 3 || last < 3 {
 			return input, false
 		}
 		for _, message := range request.Messages[2:last] {

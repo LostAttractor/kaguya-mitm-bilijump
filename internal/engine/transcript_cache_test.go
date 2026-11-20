@@ -271,7 +271,7 @@ func TestCheckedEmptySubtitleCacheDoesNotRenewOrResurrect(t *testing.T) {
 				p := newTestPlugin(t, asrTestConfig(t, "openai"))
 				p.conf.CacheTTL = time.Minute
 				task := &job{key: "fixture", entry: &entry{AID: 100, Duration: 720, subtitleURL: "https://aisubtitle.hdslb.com/private-empty-track"}}
-				p.cacheTranscript(task, transcriptInput{AID: 100, Duration: 720, TranscriptSource: "openai"}, transcriptPart{Window: timeline.Segment{End: 720}, Subtitles: []subtitle{{10, 20, "cached ASR"}}})
+				p.cacheTranscript(task, transcriptInput{AID: 100, Duration: 720, TranscriptSource: "openai"}, transcriptPart{Window: timeline.Segment{End: 720}, Subtitles: []subtitle{{10, 20, "cached ASR"}}}, nil)
 				before := p.transcripts.entries[task.key]
 				time.Sleep(time.Second)
 				client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -399,7 +399,7 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 	lines := []subtitle{{10, 20, "private transcript"}}
 	part := transcriptPart{Window: timeline.Segment{End: 362}, Subtitles: lines}
 	input := transcriptInput{AID: 100, BVID: bvidForAid(100), Title: task.entry.Title, Duration: 720, TranscriptSource: "openai", TranscriptionModel: "whisper-1", checkedEmptySubtitleURL: "https://aisubtitle.hdslb.com/private-empty-track"}
-	p.cacheTranscript(task, input, part)
+	p.cacheTranscript(task, input, part, nil)
 	cachedURL := p.transcripts.entries[key].input.checkedEmptySubtitleURL
 	if cachedURL != input.checkedEmptySubtitleURL || unsafe.StringData(cachedURL) == unsafe.StringData(input.checkedEmptySubtitleURL) {
 		t.Fatal("cache did not own the checked-empty URL storage")
@@ -439,7 +439,7 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	p.cacheTranscript(task, input, part)
+	p.cacheTranscript(task, input, part, nil)
 	if len(p.transcripts.entries) != 0 || p.transcripts.bytes != 0 {
 		t.Fatal("closed plugin retained or accepted cached transcripts")
 	}
@@ -448,7 +448,7 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 func TestTranscriptCacheRejectsChangedPlaybackDuration(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	task := &job{key: "fixture", entry: &entry{AID: 100}}
-	p.cacheTranscript(task, transcriptInput{AID: 100, Duration: 720, TranscriptSource: "bilibili"}, transcriptPart{Window: timeline.Segment{End: 720}, Subtitles: []subtitle{{10, 20, "sponsor promotion"}}})
+	p.cacheTranscript(task, transcriptInput{AID: 100, Duration: 720, TranscriptSource: "bilibili"}, transcriptPart{Window: timeline.Segment{End: 720}, Subtitles: []subtitle{{10, 20, "sponsor promotion"}}}, nil)
 	task.entry.Duration = 720.125
 	if _, hit := p.cachedTranscript(task); !hit {
 		t.Fatal("whole-second and millisecond metadata invalidated the transcript")
@@ -469,7 +469,7 @@ func TestTranscriptPartsPreserveCoverageGapsAndAcquisitionOrder(t *testing.T) {
 	}
 	for _, part := range parts {
 		input.Parts = append(input.Parts, part)
-		p.cacheTranscript(task, input, part)
+		p.cacheTranscript(task, input, part, nil)
 	}
 	cached, ok := p.cachedTranscript(task)
 	if !ok || !reflect.DeepEqual(cached.Parts, parts) {
@@ -493,12 +493,12 @@ func TestTranscriptAppendDoesNotRenewOrReviveOldParts(t *testing.T) {
 				task := &job{key: "fixture", entry: &entry{Duration: 1800}}
 				first := transcriptPart{Window: timeline.Segment{End: 362}, Subtitles: []subtitle{{10, 20, "first private speech"}}}
 				input := transcriptInput{Duration: 1800, TranscriptSource: "openai", Parts: []transcriptPart{first}}
-				p.cacheTranscript(task, input, first)
+				p.cacheTranscript(task, input, first, nil)
 				expires := p.transcripts.entries[task.key].expires
 				time.Sleep(time.Second)
 				second := transcriptPart{Window: timeline.Segment{Start: 358, End: 722}, Subtitles: []subtitle{{370, 380, "second private speech"}}}
 				input.Parts = append(input.Parts, second)
-				p.cacheTranscript(task, input, second)
+				p.cacheTranscript(task, input, second, nil)
 				if entry := p.transcripts.entries[task.key]; entry.expires != expires || len(entry.input.Parts) != 2 {
 					t.Fatal("append renewed TTL or lost live context")
 				}
@@ -509,7 +509,7 @@ func TestTranscriptAppendDoesNotRenewOrReviveOldParts(t *testing.T) {
 				}
 				last := transcriptPart{Window: timeline.Segment{Start: 1078, End: 1442}, Subtitles: []subtitle{{1090, 1100, "new private speech"}}}
 				input.Parts = append(input.Parts, last) // 在途快照仍带着已经失效的两片。
-				p.cacheTranscript(task, input, last)
+				p.cacheTranscript(task, input, last, nil)
 				cached, ok := p.cachedTranscript(task)
 				if !ok || !reflect.DeepEqual(cached.Parts, []transcriptPart{last}) {
 					t.Fatalf("in-flight append revived disappeared input: %+v", cached.Parts)
@@ -531,7 +531,7 @@ func TestTranscriptStatusCoverageExpiresWithoutExposingText(t *testing.T) {
 			{Window: timeline.Segment{End: 362}, Subtitles: []subtitle{{10, 20, "private cached transcript"}}},
 		}
 		for _, part := range parts {
-			p.cacheTranscript(task, transcriptInput{Duration: 1800, TranscriptSource: "openai"}, part)
+			p.cacheTranscript(task, transcriptInput{Duration: 1800, TranscriptSource: "openai"}, part, nil)
 		}
 		snapshot := p.Report().(report)
 		want := []timeline.Segment{parts[0].Window, parts[1].Window}

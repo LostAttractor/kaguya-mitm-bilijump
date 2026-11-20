@@ -196,7 +196,7 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 	writeStarted := time.Now()
 	p.logTask(log.InfoLevel, "saving recognition result to shared cache", snapshot, nil)
 	recognitionType := "字幕"
-	if snapshot.TranscriptSource == "openai" || snapshot.TranscriptSource == "cloudflare" {
+	if snapshot.TranscriptSource != "" && snapshot.TranscriptSource == p.conf.ASRProvider {
 		recognitionType = "音频"
 	}
 	// Validate after preparation and logging, which may overlap revocation.

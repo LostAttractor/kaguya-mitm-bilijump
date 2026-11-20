@@ -56,7 +56,7 @@ When native subtitles or ASR segments succeed, the timestamped text, actual cove
 - **Reuse on LLM failure**: If the LLM returns `429`, `5xx`, or times out, later requests after `retry_after` reuse cached transcriptions directly instead of re-running ASR. New demand transcribes only missing ranges, and newly obtained native subtitles can replace partial transcriptions. The cloud cache is still queried before local recognition.
 - **Order and gaps**: Partial fragments append in acquisition order; seek gaps stay explicitly unknown, and whole-video coverage is never inferred from the first and last lines.
 - **Budgets**: Follows `cache_ttl` (default `24h`) and `cache_entries` (default `512`), plus a **16 MiB** total memory cap (LRU eviction) and a **1 MiB** cap on serialized video data per LLM submission (fails explicitly without silent truncation; separate from provider token limits).
-- **Isolation and lifecycle**: Access and appends do not extend TTL; expired or evicted fragments are never refilled from in-flight snapshots. Isolated by video, client, Cookie, and recognition/ASR configuration; failed or incomplete fragments are not cached; discarded if new playback info changes duration significantly.
+- **Isolation and lifecycle**: Entries are isolated by video, client, Cookie and recognition configuration. Significant duration changes invalidate cached transcripts. Access and appends preserve the original TTL. An in-flight task cannot restore an expired or evicted fragment. Google Cloud can also retain completed 60-second chunks here to resume a failed window. They share the same expiry and eviction limits, and the model sees the window only after it completes.
 - **Volatility and diagnostics**: Kept only in instance memory (never written to `cache_file`, Cookie storage, or cloud) and cleared on stop, close, or restart. Logs show `using cached transcript`, and JSON status reports `transcript_cached: true` and `metadata_source: transcript_cache` (without subtitle text).
 
 ## Audio transcription (ASR)
@@ -98,13 +98,39 @@ asr_model: '@cf/openai/whisper-large-v3-turbo'
   - [`@cf/openai/whisper-large-v3-turbo`](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo) (default): Base64 JSON upload; reads `result.segments`.
   - [`@cf/openai/whisper`](https://developers.cloudflare.com/workers-ai/models/whisper): Binary audio upload; reads `result.words` and merges adjacent words into short timed lines on the original video timeline.
 
+### Gemini (Google AI Studio)
+
+```dae
+asr_provider: gemini
+asr_api_key_env: 'GEMINI_API_KEY'
+```
+
+Defaults to [Gemini 3.5 Transcribe](https://aistudio.google.com/docs/transcribe) (`asr_model: 'gemini-3.5-transcribe'`) at `https://generativelanguage.googleapis.com/v1beta/interactions`. The plugin sends the key in `x-goog-api-key` and the WAV inline, with `store: false` and verbatim word timestamps. A custom endpoint must use HTTPS.
+
+### Google Cloud Speech-to-Text v2
+
+```dae
+asr_provider: google_cloud
+asr_api_url: 'https://us-speech.googleapis.com/v2/projects/YOUR_PROJECT_ID/locations/us/recognizers/_:recognize'
+asr_google_credentials_env: 'BILIJUMP_GOOGLE_CREDENTIALS'
+# asr_language: 'cmn-Hans-CN'
+```
+
+- Use the full HTTPS [synchronous recognize URL](https://docs.cloud.google.com/speech-to-text/docs/reference/rest/v2/projects.locations.recognizers/recognize). Replace `YOUR_PROJECT_ID` and choose a region that supports the model and language. `_` selects the implicit recognizer. Named recognizers also work; the request replaces their default recognition config so that every response uses the requested model, language and word offsets.
+- Defaults: `asr_model: 'chirp_3'`, `asr_language: 'auto'`. [Chirp 3](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3) detects the dominant language. For another model, select a language code and region that support word timestamps.
+- Set `BILIJUMP_GOOGLE_CREDENTIALS` in the dae service environment to the **JSON contents** of an `authorized_user` or `service_account` credential. The plugin obtains and refreshes access tokens on demand. Routine access-token renewal reuses cached recognition results. Replacing the underlying grant or service-account key starts a separate cache.
+- For a short test, supply the output of `gcloud auth print-access-token` through `asr_api_key_env` or `asr_api_key` in place of `asr_google_credentials_env`. A static token expires, requires a configuration reload with a fresh value, and has its own cache identity.
+- Enable the Speech-to-Text API in the URL's project. The token needs the `cloud-platform` scope. Its principal needs `speech.recognizers.recognize` on the recognizer and [`serviceusage.services.use` on the quota project](https://docs.cloud.google.com/docs/quotas/set-quota-project), which the plugin sets to the URL's project via `x-goog-user-project`.
+- The [synchronous limit](https://docs.cloud.google.com/speech-to-text/docs/quotas) is 60 seconds or 10 MB, whichever comes first. Each decoded window is sent as consecutive WAVs of at most 60 seconds within one `task_timeout`. A word at a chunk boundary may be split. After a retryable error, new demand for the same window resumes at the first unfinished chunk while its progress is cached. Word offsets map back to video time. Silent chunks count toward coverage, and an entirely silent window skips ad recognition.
+
 ### Common ASR options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `asr_provider` | unset | `openai` or `cloudflare`; ASR is disabled when unset |
+| `asr_provider` | unset | `openai`, `cloudflare`, `gemini`, or `google_cloud`; ASR is disabled when unset |
 | `asr_api_key` / `asr_api_key_env` | unset | Separate transcription key or process environment variable (mutually exclusive) |
-| `asr_max_audio_bytes` | `25165824` (24 MiB) | Cumulative CDN read limit per slice and upload limit per WAV (`1`–`26214400` bytes); a 6-minute WAV is ~11 MiB |
+| `asr_google_credentials_env` | unset | Environment variable containing refreshable Google Cloud OAuth credential JSON. Choose this or a static token. |
+| `asr_max_audio_bytes` | `25165824` (24 MiB) | Caps both cumulative CDN reads and the decoded WAV per slice, before Google Cloud chunking (`1`–`26214400` bytes). A 6-minute WAV is ~11 MiB. |
 
 ### Audio fetching, slicing, and tail verification
 
@@ -122,7 +148,7 @@ asr_model: '@cf/openai/whisper-large-v3-turbo'
 
 - **Never triggers ASR**: HTTP `412`/`429`, verification responses, invalid subtitle metadata, and subtitle download errors. Audio metadata queries obey the instance's Bilibili API cooldown and cannot bypass login, payment, or risk-control checks.
 - **Never cached as "no ads"**: Full-text-only responses, missing/invalid timestamps, Cloudflare `success:false`, and empty speech results.
-- **Cache isolation**: Includes the ASR URL, credentials, model, and size limit.
+- **Cache isolation**: Includes the ASR provider, URL, credentials, model, configured language, and size limit.
 - **Stages and reasons**: Tasks expose `audio_metadata`, `audio_download`, and `transcription` stages (provider and model appear immediately once audio fallback starts). Reason codes include `asr_auth` (authentication failure), `audio_too_large` (read or WAV size limit exceeded), and `asr_no_speech` (no speech detected). Errors never leak keys, audio, or signed URLs.
 
 ## Domain and protocol matching
@@ -384,7 +410,7 @@ Inspects Chronos descriptors in `bilibili.app.view.v1.View/ViewProgress` and `bi
 
 ## Support scope and verification
 
-- **Supported**: Regular video requests (`type=1`) to `bilibili.community.service.dm.v1.DM/DmSegMobile` on `grpc.biliapi.net` and `app.bilibili.com` (single-message gRPC, HTTP/gRPC `gzip`, preservation of unknown protobuf fields and trailers), native subtitles, optional OpenAI/Cloudflare ASR, and D1 cloud cache.
+- **Supported**: Regular video requests (`type=1`) to `bilibili.community.service.dm.v1.DM/DmSegMobile` on `grpc.biliapi.net` and `app.bilibili.com` (single-message gRPC, HTTP/gRPC `gzip`, preservation of unknown protobuf fields and trailers), native subtitles, [optional ASR](#audio-transcription-asr), and D1 cloud cache.
 - **Passed through unchanged**: Nonzero `DmSegMobileReply.state` (disabled danmaku), ambiguous field encodings, unrecognized compression, corrupt frames, and over-limit messages.
 - **Hard payload limits** (exceeding fails or passes through — never silently truncates):
   - Raw request snapshot: **64 KiB**
@@ -411,7 +437,7 @@ The status header separates `Task:` (per-stage budgets excluding queueing), `Rec
 | Column | Meaning |
 | --- | --- |
 | `STATE` | Current stage or outcome: `success/cloud` (cloud hit), `partial` (block complete), `skipped/short_video` (short video), `(#2)` (second attempt) |
-| `SUBTITLES` | Source on one line: `bilibili`, `openai`, `cloudflare`, plus `(cached)` on transcript-cache hit; `not needed` on cloud hit; `-` when unknown (full transcription model appears in `ASR:`, details, and JSON) |
+| `SUBTITLES` | Source on one line: `bilibili` or the configured ASR provider, plus `(cached)` on transcript-cache hit; `not needed` on cloud hit; `-` when unknown (full transcription model appears in `ASR:`, details, and JSON) |
 | `MODEL` | Requested or returned ad recognition model (`-` when unknown; cloud hits show the record's model) |
 | `ADS` | Ad intervals on original video timeline: `none` (whole-video success, no ads), `none in target` (partial target only, not whole video), `-` (no result yet) |
 | `ELAPSED` | Total task elapsed time (`Now:` in `Details:` shows the current step and its elapsed time) |

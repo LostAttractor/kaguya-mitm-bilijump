@@ -64,7 +64,7 @@ func (p *bilijump) prepareTranscript(ctx context.Context, client *http.Client, t
 		input.checkedEmptySubtitleURL = ""
 		part := transcriptPart{Window: timeline.Segment{End: input.Duration}, Subtitles: subtitles}
 		input.Parts = []transcriptPart{part}
-		p.cacheTranscript(task, input, part)
+		p.cacheTranscript(task, input, part, nil)
 		return input, nil
 	}
 	if p.conf.ASRProvider == "" || ctx.Err() != nil || !canTranscribe(err) {
@@ -94,13 +94,22 @@ func (p *bilijump) prepareAudioContext(ctx context.Context, client *http.Client,
 		// 相邻缓存片段也保留少量重叠，避免在同一语句中间无缝硬切。
 		missing.Start = max(window.Start, missing.Start-2)
 		missing.End = min(window.End, missing.End+2)
-		lines, err := p.transcribeAudio(ctx, client, task, input.Duration, missing)
+		var progress *googleChunkProgress
+		var completed int
+		if p.conf.ASRProvider == "google_cloud" {
+			progress = p.googleChunkProgress(task, input.Duration, missing)
+			completed = progress.chunks
+		}
+		lines, err := p.transcribeAudio(ctx, client, task, input.Duration, missing, progress)
 		if err != nil {
+			if progress != nil && ctx.Err() == nil {
+				p.cacheGoogleChunkFailure(progress, completed, err)
+			}
 			return err
 		}
 		part := transcriptPart{Window: missing, Subtitles: lines}
 		input.Parts = append(input.Parts, part)
-		p.cacheTranscript(task, *input, part)
+		p.cacheTranscript(task, *input, part, progress)
 	}
 	return nil
 }

@@ -12,7 +12,7 @@ mitm {
 
 plugins {
   bilijump {
-    # Each set of credentials can be provided via an environment variable or directly; choose one.
+    # API keys can be provided via an environment variable or directly; choose one.
     # When using a direct-value example, comment out the corresponding *_env setting.
     api_url: 'https://your-provider.example/v1/chat/completions'
     api_key_env: 'BILIJUMP_API_KEY'
@@ -33,6 +33,13 @@ plugins {
     # asr_api_key_env: 'BILIJUMP_CF_AI_TOKEN'
     # asr_api_key: 'YOUR_CLOUDFLARE_API_TOKEN'
     # asr_model: '@cf/openai/whisper-large-v3-turbo'
+    # Or Gemini 3.5 Transcribe (Google AI Studio Interactions API):
+    # asr_provider: gemini
+    # asr_api_key_env: 'GEMINI_API_KEY'
+    # Or Google Cloud Speech-to-Text v2 (synchronous recognition with word times):
+    # asr_provider: google_cloud
+    # asr_api_url: 'https://us-speech.googleapis.com/v2/projects/YOUR_PROJECT_ID/locations/us/recognizers/_:recognize'
+    # asr_google_credentials_env: 'BILIJUMP_GOOGLE_CREDENTIALS'  # JSON contents of an authorized_user or service_account credential.
     # The transcription service detects the language automatically.
     # asr_max_audio_bytes: 25165824
     # ASR needs ffmpeg; short-tail verification also needs ffprobe. Six minutes of WAV is about 11 MiB.

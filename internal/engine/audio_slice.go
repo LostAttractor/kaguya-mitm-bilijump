@@ -28,6 +28,7 @@ const (
 	audioRangeChunk    = 32 << 10
 	audioRangeRequests = 1024
 	audioSampleRate    = 16000
+	wavHeaderSize      = 44
 )
 
 // sliceAudio 只返回样本数经过验证的完整窗口；真实 CDN 地址从不传给子进程。
@@ -41,7 +42,7 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 		return nil, &failure{kind: "audio_unavailable", message: "invalid audio window"}
 	}
 	samples := int64(math.Round(duration * audioSampleRate))
-	wavBytes := 44 + samples*2
+	wavBytes := wavHeaderSize + samples*2
 	if samples < 1 || wavBytes > int64(p.conf.ASRMaxAudioBytes) {
 		return nil, &failure{kind: "audio_too_large", message: "audio window WAV exceeds asr_max_audio_bytes"}
 	}
@@ -67,9 +68,8 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 
 	output := membuffer.Buffer{Budget: p.budget, Limit: wavBytes}
 	defer output.Close()
-	var header [44]byte
+	var header [wavHeaderSize]byte
 	copy(header[:], "RIFF")
-	binary.LittleEndian.PutUint32(header[4:], uint32(wavBytes-8))
 	copy(header[8:], "WAVEfmt ")
 	binary.LittleEndian.PutUint32(header[16:], 16)
 	binary.LittleEndian.PutUint16(header[20:], 1)
@@ -79,7 +79,7 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 	binary.LittleEndian.PutUint16(header[32:], 2)
 	binary.LittleEndian.PutUint16(header[34:], 16)
 	copy(header[36:], "data")
-	binary.LittleEndian.PutUint32(header[40:], uint32(samples*2))
+	setWAVLengths(&header, int(samples*2))
 	if _, err := output.Write(header[:]); err != nil {
 		return nil, errors.New("audio output memory budget exhausted")
 	}
@@ -132,6 +132,11 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 		return nil, cause
 	}
 	return output.View(), nil
+}
+
+func setWAVLengths(header *[wavHeaderSize]byte, pcmBytes int) {
+	binary.LittleEndian.PutUint32(header[4:], uint32(wavHeaderSize+pcmBytes-8))
+	binary.LittleEndian.PutUint32(header[40:], uint32(pcmBytes))
 }
 
 // Both tools use the same restricted MOV input through the local bridge.
