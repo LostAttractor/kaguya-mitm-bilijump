@@ -15,92 +15,216 @@ import (
 	"github.com/jedib0t/go-pretty/v6/text"
 )
 
+func capThemeWidth(theme clitable.Theme) clitable.Theme {
+	if theme.Width > 120 {
+		theme.Width = 120
+	}
+	return theme
+}
+
 func renderReport(state report) string {
+	return renderReportWith(state, clitable.PlainTheme(0))
+}
+
+func renderReportWith(state report, theme clitable.Theme) string {
+	capped := capThemeWidth(theme)
 	var out strings.Builder
+	writeKV := func(label, body string) {
+		fmt.Fprintf(&out, "%s %s\n", theme.Dim(label), body)
+	}
+	writeWrappedParts := func(label string, parts []string, sep string) {
+		prefix := theme.Dim(label) + " "
+		cont := strings.Repeat(" ", text.StringWidthWithoutEscSequences(label)+1)
+		for _, line := range capped.WrapParts(prefix, cont, parts, sep, nil) {
+			fmt.Fprintln(&out, line)
+		}
+	}
+
 	if state.TaskTimeoutMS > 0 {
-		fmt.Fprintf(&out, "Task: timeout=%s per subtitle preparation/audio segment/model request (excludes queue time)\n", time.Duration(state.TaskTimeoutMS)*time.Millisecond)
+		writeKV("Task:", fmt.Sprintf("timeout=%s per subtitle preparation/audio segment/model request (excludes queue time)", time.Duration(state.TaskTimeoutMS)*time.Millisecond))
 	}
 	if state.TaskTimeoutMS > 0 || state.ConfiguredModel != "" {
 		model := safeTitle(state.ConfiguredModel)
 		if model == "" {
 			model = "not configured (cloud cache only)"
 		}
-		fmt.Fprintf(&out, "Recognition: configured model=%s\n", model)
+		writeKV("Recognition:", "configured model="+model)
 	}
 	if state.Transcription.Enabled {
-		fmt.Fprintf(&out, "ASR: provider=%s; model=%s (on-demand audio segments; requires ffmpeg)\n", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model))
+		writeKV("ASR:", fmt.Sprintf("provider=%s; model=%s (on-demand audio segments; requires ffmpeg)", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model)))
 	} else {
-		fmt.Fprintln(&out, "ASR: disabled")
+		writeKV("ASR:", "disabled")
 	}
 	if state.DanmakuWindowMS > 0 {
-		fmt.Fprintf(&out, "Danmaku window: window=%s; prefix=%s; pending only; original boundaries kept\n", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.DanmakuPrefixMS)*time.Millisecond)
+		writeKV("Danmaku window:", fmt.Sprintf("window=%s; prefix=%s; pending only; original boundaries kept", time.Duration(state.DanmakuWindowMS)*time.Millisecond, time.Duration(state.DanmakuPrefixMS)*time.Millisecond))
 	}
-	fmt.Fprintf(&out, "Current: queued=%d running=%d cached=%d skipped=%d retry_wait=%d failed=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d partial=%d awaiting_danmaku=%d\n",
-		state.Queued, state.Running, state.Cached, state.Skipped, state.RetryWait, state.Failed, state.NoSubtitle, state.MissingCookie, state.InvalidCookie, state.Partial, state.Observed)
-	fmt.Fprintf(&out, "Since activation: started=%d succeeded=%d skipped=%d failed_attempts=%d retries=%d no_subtitle=%d missing_cookie=%d invalid_cookie=%d cues_added=%d partial=%d\n",
-		state.Totals.Started, state.Totals.Succeeded, state.Totals.Skipped, state.Totals.Failed, state.Totals.Retries, state.Totals.NoSubtitle, state.Totals.MissingCookie, state.Totals.InvalidCookie, state.Totals.Injected, state.Totals.Partial)
+	writeWrappedParts("Current:", []string{
+		fmt.Sprintf("queued=%d", state.Queued),
+		fmt.Sprintf("running=%d", state.Running),
+		fmt.Sprintf("cached=%d", state.Cached),
+		fmt.Sprintf("skipped=%d", state.Skipped),
+		fmt.Sprintf("retry_wait=%d", state.RetryWait),
+		fmt.Sprintf("failed=%d", state.Failed),
+		fmt.Sprintf("no_subtitle=%d", state.NoSubtitle),
+		fmt.Sprintf("missing_cookie=%d", state.MissingCookie),
+		fmt.Sprintf("invalid_cookie=%d", state.InvalidCookie),
+		fmt.Sprintf("partial=%d", state.Partial),
+		fmt.Sprintf("awaiting_danmaku=%d", state.Observed),
+	}, " ")
+	writeWrappedParts("Since activation:", []string{
+		fmt.Sprintf("started=%d", state.Totals.Started),
+		fmt.Sprintf("succeeded=%d", state.Totals.Succeeded),
+		fmt.Sprintf("skipped=%d", state.Totals.Skipped),
+		fmt.Sprintf("failed_attempts=%d", state.Totals.Failed),
+		fmt.Sprintf("retries=%d", state.Totals.Retries),
+		fmt.Sprintf("no_subtitle=%d", state.Totals.NoSubtitle),
+		fmt.Sprintf("missing_cookie=%d", state.Totals.MissingCookie),
+		fmt.Sprintf("invalid_cookie=%d", state.Totals.InvalidCookie),
+		fmt.Sprintf("cues_added=%d", state.Totals.Injected),
+		fmt.Sprintf("partial=%d", state.Totals.Partial),
+	}, " ")
 	if state.CloudCache.Enabled {
 		c := state.CloudCache
-		fmt.Fprintf(&out, "Cloud: hit=%d miss=%d read_fail=%d pending=%d saved=%d write_fail=%d writeback=%t\n", c.Hits, c.Misses, c.ReadFailed, c.Pending, c.Written, c.WriteFailed, c.Writeback)
+		writeWrappedParts("Cloud:", []string{
+			fmt.Sprintf("hit=%d", c.Hits),
+			fmt.Sprintf("miss=%d", c.Misses),
+			fmt.Sprintf("read_fail=%d", c.ReadFailed),
+			fmt.Sprintf("pending=%d", c.Pending),
+			fmt.Sprintf("saved=%d", c.Written),
+			fmt.Sprintf("write_fail=%d", c.WriteFailed),
+			fmt.Sprintf("writeback=%t", c.Writeback),
+		}, " ")
 	} else {
-		fmt.Fprintln(&out, "Cloud: disabled (local recognition only)")
+		writeKV("Cloud:", "disabled (local recognition only)")
 	}
-	fmt.Fprintln(&out, renderBiliAPI(state.BilibiliAPI))
-	fmt.Fprintln(&out, renderCookies(state.Cookies))
-	fmt.Fprintf(&out, "\n%s\n", renderTasks(state.Tasks))
-	if details := renderTaskDetails(state.Tasks); details != "" {
-		fmt.Fprintf(&out, "\nDetails:\n\n%s\n", details)
+	writeWrappedParts("Bilibili API:", biliAPIParts(state.BilibiliAPI), "; ")
+	writeWrappedParts("Cookies:", cookieParts(state.Cookies), "; ")
+	fmt.Fprintf(&out, "\n%s\n", renderTasksWith(state.Tasks, capped))
+	if details := renderTaskDetailsWith(state.Tasks, capped); details != "" {
+		fmt.Fprintf(&out, "\n%s\n\n%s\n", theme.Section("Details"), details)
 	}
 	return out.String()
 }
 
 func renderTasks(tasks []taskReport) string {
-	writer := clitable.New()
-	writer.SetColumnConfigs([]table.ColumnConfig{
-		{Name: "CID", Align: text.AlignLeft, AlignHeader: text.AlignLeft},
-		{Name: "ELAPSED", Align: text.AlignRight, AlignHeader: text.AlignRight},
-	})
+	return renderTasksWith(tasks, clitable.PlainTheme(0))
+}
+
+func renderTasksWith(tasks []taskReport, theme clitable.Theme) string {
+	if len(tasks) == 0 {
+		return theme.Dim("Tasks: none")
+	}
 	multiple := false
 	for _, task := range tasks {
 		multiple = multiple || len(task.Contexts) > 1
 	}
-	header := table.Row{"BV", "CID"}
-	if multiple {
-		header = append(header, "CONTEXTS")
+
+	cols := []clitable.Column{
+		{Header: "BV", Align: text.AlignLeft},
+		{Header: "CID", Align: text.AlignLeft, DropGroup: 2},
 	}
-	writer.AppendHeader(append(header, "STATE", "ELAPSED", "SUBTITLES", "MODEL", "ADS", "TITLE"))
+	if multiple {
+		cols = append(cols, clitable.Column{Header: "CONTEXTS", Align: text.AlignRight})
+	}
+	cols = append(cols,
+		clitable.Column{Header: "STATE", Align: text.AlignLeft},
+		clitable.Column{Header: "ELAPSED", Align: text.AlignRight, DropGroup: 3},
+		clitable.Column{Header: "SUBTITLES", Align: text.AlignLeft, DropGroup: 1},
+		clitable.Column{Header: "MODEL", Align: text.AlignLeft, MinWidth: 12, HardMinWidth: 8, MaxWidth: 32},
+		clitable.Column{Header: "ADS", Align: text.AlignLeft},
+		clitable.Column{Header: "TITLE", Align: text.AlignLeft, MinWidth: 16, HardMinWidth: 12, MaxWidth: 48},
+	)
+
 	now := time.Now()
+	rows := make([]table.Row, 0, len(tasks))
 	for _, task := range tasks {
-		state := taskStateLabel(task.taskStatus, now)
-		ads := "-"
+		stateCell := taskStateCell(task.taskStatus, now, theme)
+		var ads any = theme.Dim("-")
 		if task.State == stateSuccess || task.State == statePartial || len(task.Segments) > 0 {
-			ads = "none"
+			ads = theme.Dim("none")
 			if task.State == statePartial {
-				ads = "none in target"
+				ads = theme.Dim("none in target")
 			}
 			if len(task.Segments) > 0 {
 				// One interval per line keeps additional ads from widening the table.
-				ads = strings.Join(adTimeRanges(task.Segments), "\n")
+				ranges := adTimeRanges(task.Segments)
+				if theme.Color {
+					for i, r := range ranges {
+						ranges[i] = theme.Warn(r)
+					}
+				}
+				ads = strings.Join(ranges, "\n")
 			}
 		}
 		elapsed := taskElapsed(task.taskStatus)
-		model := "-"
-		if task.Model != "" {
-			model = text.Snip(safeTitle(task.Model), 32, "…")
+		if elapsed == "-" {
+			elapsed = theme.Dim(elapsed)
 		}
-		row := table.Row{task.BVID, task.CID}
+		model := theme.Dim("-")
+		if task.Model != "" {
+			model = safeTitle(task.Model)
+		}
+		title := safeTitle(task.Title)
+		if title == "" {
+			title = theme.Dim("-")
+		}
+		row := table.Row{safeTitle(task.BVID), task.CID}
 		if multiple {
 			row = append(row, max(1, len(task.Contexts)))
 		}
-		writer.AppendRow(append(row, state, elapsed, transcriptCell(task.taskStatus), model, ads, text.Snip(safeTitle(task.Title), 48, "…")))
+		row = append(row, stateCell, elapsed, transcriptTableCell(task.taskStatus, theme), model, ads, title)
+		rows = append(rows, row)
 	}
+
+	rendered := capThemeWidth(theme).AdaptiveTable(cols, rows)
 	if multiple {
-		return "Rows: BV/CID (running > queued > latest); CONTEXTS: client/Cookie tasks, counted by Current.\n\n" + writer.Render()
+		return theme.Dim("Rows: BV/CID (running > queued > latest); CONTEXTS: client/Cookie tasks, counted by Current.") + "\n\n" + rendered
 	}
-	return writer.Render()
+	return rendered
+}
+
+func stateStyleFunc(task taskStatus, theme clitable.Theme) func(string) string {
+	switch task.State {
+	case stateSuccess:
+		return theme.OK
+	case stateRunning, stateQueued:
+		return theme.Accent
+	case stateFailed:
+		return theme.Error
+	case statePartial, stateRetryWait, stateMissingCookie, stateInvalidCookie:
+		return theme.Warn
+	case stateNoSubtitle, stateSkipped, stateObserved:
+		return theme.Dim
+	default:
+		return nil
+	}
+}
+
+func taskStateCell(task taskStatus, now time.Time, theme clitable.Theme) any {
+	primary := taskStatePrimary(task, now)
+	style := stateStyleFunc(task, theme)
+	if task.Attempt > 1 {
+		cell := clitable.WithParen(primary, fmt.Sprintf("#%d", task.Attempt))
+		if style != nil {
+			cell = cell.Decorate(style)
+		}
+		return cell
+	}
+	if style != nil {
+		return style(primary)
+	}
+	return primary
 }
 
 func taskStateLabel(task taskStatus, now time.Time) string {
+	state := taskStatePrimary(task, now)
+	if task.Attempt > 1 {
+		state += fmt.Sprintf(" (#%d)", task.Attempt)
+	}
+	return state
+}
+
+func taskStatePrimary(task taskStatus, now time.Time) string {
 	state := task.State
 	if task.State == stateSkipped && task.Reason == "short_video" {
 		state += "/short_video"
@@ -139,9 +263,6 @@ func taskStateLabel(task taskStatus, now time.Time) string {
 		default:
 			state = "awaiting request"
 		}
-	}
-	if task.Attempt > 1 {
-		state += fmt.Sprintf(" (#%d)", task.Attempt)
 	}
 	return state
 }
@@ -215,32 +336,41 @@ func transcriptDescription(task taskStatus) string {
 	return description
 }
 
-func transcriptCell(task taskStatus) string {
+func transcriptTableCell(task taskStatus, theme clitable.Theme) any {
 	if task.TranscriptSource == "" {
 		if task.Source == "cloud" {
-			return "not needed"
+			return theme.Dim("not needed")
 		}
-		return "-"
+		return theme.Dim("-")
 	}
-	cell := safeTitle(task.TranscriptSource)
+	src := safeTitle(task.TranscriptSource)
 	if task.TranscriptCached {
-		cell += " (cached)"
+		return clitable.WithParen(src, "cached")
 	}
-	return cell
+	return src
 }
 
-func renderCookies(s session.Status) string {
-	return fmt.Sprintf("Cookies: capture=%t configured_session=%t cached_sessions=%d; selected request=%d cache=%d configured=%d missing=%d; expired=%d invalidated=%d; persistence=%t restored=%d pending=%t errors=%d",
-		s.CaptureEnabled, s.ConfiguredSession, s.CachedSessions, s.FromRequest, s.FromCache, s.FromConfig, s.Missing, s.Expired, s.Invalidated,
-		s.PersistenceEnabled, s.RestoredSessions, s.PersistencePending, s.PersistenceErrors)
+func cookieParts(s session.Status) []string {
+	return []string{
+		fmt.Sprintf("capture=%t configured_session=%t cached_sessions=%d", s.CaptureEnabled, s.ConfiguredSession, s.CachedSessions),
+		fmt.Sprintf("selected request=%d cache=%d configured=%d missing=%d", s.FromRequest, s.FromCache, s.FromConfig, s.Missing),
+		fmt.Sprintf("expired=%d invalidated=%d", s.Expired, s.Invalidated),
+		fmt.Sprintf("persistence=%t restored=%d pending=%t errors=%d", s.PersistenceEnabled, s.RestoredSessions, s.PersistencePending, s.PersistenceErrors),
+	}
+}
+
+func biliAPIParts(s biliAPIStatus) []string {
+	parts := []string{
+		fmt.Sprintf("requests=%d playback_metadata_reused=%d rejected=%d suppressed=%d", s.Requests, s.MetadataReused, s.Rejected, s.Suppressed),
+	}
+	if time.Now().Before(s.CooldownUntil) {
+		parts = append(parts, fmt.Sprintf("cooldown until %s (%s)", s.CooldownUntil.Format(time.RFC3339), safeTitle(s.LastRejection)))
+	}
+	return parts
 }
 
 func renderBiliAPI(s biliAPIStatus) string {
-	line := fmt.Sprintf("Bilibili API: requests=%d playback_metadata_reused=%d rejected=%d suppressed=%d", s.Requests, s.MetadataReused, s.Rejected, s.Suppressed)
-	if time.Now().Before(s.CooldownUntil) {
-		line += fmt.Sprintf("; cooldown until %s (%s)", s.CooldownUntil.Format(time.RFC3339), safeTitle(s.LastRejection))
-	}
-	return line
+	return "Bilibili API: " + strings.Join(biliAPIParts(s), "; ")
 }
 
 func segmentNumbers(indices []uint64) string {

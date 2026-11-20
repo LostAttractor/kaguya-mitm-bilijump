@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"example.com/dae-mitm-bilijump/internal/session"
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/pkg/terminaltext"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -130,12 +130,7 @@ func aidForBVID(bvid string) uint64 {
 }
 
 func safeTitle(title string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, title)
+	return terminaltext.Line(title)
 }
 
 func (p *bilijump) logTask(level log.Level, message string, status taskStatus, fields log.Fields) {

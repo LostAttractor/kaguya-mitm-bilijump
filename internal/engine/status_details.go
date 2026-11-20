@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
+	"github.com/daeuniverse/dae/pkg/clitable"
 )
 
 func hasTaskError(task taskStatus) bool {
@@ -19,6 +20,11 @@ func hasTaskError(task taskStatus) bool {
 // Group diagnostics by task/context so identities and provenance appear once.
 // Shared recovery advice and observation limits are printed once per report.
 func renderTaskDetails(tasks []taskReport) string {
+	return renderTaskDetailsWith(tasks, clitable.PlainTheme(0))
+}
+
+func renderTaskDetailsWith(tasks []taskReport, theme clitable.Theme) string {
+	capped := capThemeWidth(theme)
 	views := taskViews(tasks)
 	hintCounts := make(map[string]int)
 	for _, task := range views {
@@ -39,30 +45,31 @@ func renderTaskDetails(tasks []taskReport) string {
 				if id == 0 {
 					id = len(hints) + 1
 					hintIDs[hint] = id
-					hints = append(hints, fmt.Sprintf("[%d] %s", id, hint))
+					label := fmt.Sprintf("[%d] ", id)
+					hints = append(hints, capped.WrapText("", label, hint, theme.Warn, nil)...)
 				}
 				hint = fmt.Sprintf("[%d]", id)
 			}
 			hasRetry = hasRetry || task.State == stateRetryWait
 		}
 		hasDanmaku = hasDanmaku || task.Danmaku != nil || task.Chapters != nil
-		if body := renderTaskDetail(task, hint, now); body != "" {
+		if body := renderTaskDetail(task, hint, now, capped); body != "" {
 			blocks = append(blocks, body)
 		}
 	}
 	if len(hints) > 0 {
-		blocks = append(blocks, "Actions:\n"+strings.Join(hints, "\n"))
+		blocks = append(blocks, theme.Warn("Actions:")+"\n"+strings.Join(hints, "\n"))
 	}
 	if hasRetry {
-		blocks = append(blocks, "Retries require a new matching request. No automatic retry is scheduled.")
+		blocks = append(blocks, strings.Join(capped.WrapText("", "", "Retries require a new matching request. No automatic retry is scheduled.", nil, theme.Dim), "\n"))
 	}
 	if hasDanmaku {
-		blocks = append(blocks, "Danmaku: observed responses only; client playback/cache and jump execution unconfirmed.")
+		blocks = append(blocks, strings.Join(capped.WrapText("", "Danmaku: ", "observed responses only; client playback/cache and jump execution unconfirmed.", theme.Dim, theme.Dim), "\n"))
 	}
 	return strings.Join(blocks, "\n\n")
 }
 
-func renderTaskDetail(task taskView, hint string, now time.Time) string {
+func renderTaskDetail(task taskView, hint string, now time.Time, theme clitable.Theme) string {
 	var lines []string
 	active := task.State == stateRunning
 	hasError := hasTaskError(task.taskStatus)
@@ -75,7 +82,7 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 		if !task.StartedAt.IsZero() {
 			line += fmt.Sprintf("; total=%.1fs", float64(task.ElapsedMS)/1000)
 		}
-		lines = append(lines, line)
+		lines = append(lines, theme.Accent(line))
 	}
 	if hasDiagnostic {
 		if model := modelDescription(task.taskReport); model != "" {
@@ -90,7 +97,7 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 		}
 	}
 	if task.State == stateObserved {
-		lines = append(lines, "Waiting for a danmaku request; no recognition queued")
+		lines = append(lines, theme.Dim("Waiting for a danmaku request; no recognition queued"))
 	}
 	if window := task.RecognitionWindow; window.Valid() {
 		lines = append(lines, "Recognition window: "+windowTimeRange(window))
@@ -114,7 +121,7 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 		lines = append(lines, "Model tokens: "+strings.Join(counts, "; "))
 	}
 	for _, ad := range task.Segments {
-		if description := ad.Description(); description != "" {
+		if description := safeTitle(ad.Description()); description != "" {
 			lines = append(lines, fmt.Sprintf("Ad %s–%s: %s", videoTimestamp(ad.Start), videoTimestamp(ad.End), description))
 		} else if task.contextNumber > 1 {
 			if task.Danmaku != nil && slices.ContainsFunc(task.Danmaku.Ads, func(a skipAdvice) bool { return a.Ad.Start == ad.Start && a.Ad.End == ad.End }) {
@@ -133,18 +140,20 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 	}
 	if hasError {
 		prefix := "Failed while "
+		style := theme.Error
 		if task.Reason == "bilibili_cooldown" {
 			prefix = "Waiting before "
+			style = theme.Warn
 		}
-		lines = append(lines, prefix+stageAction(task.Stage)+": "+taskErrorDetail(task.taskStatus))
+		lines = append(lines, style(prefix+stageAction(task.Stage)+": "+taskErrorDetail(task.taskStatus)))
 		if hint != "" {
-			lines = append(lines, "Action: "+hint)
+			lines = append(lines, theme.WrapText("", "Action: ", hint, theme.Warn, nil)...)
 		}
 		if task.State == stateRetryWait {
 			if task.RetryAt.After(now) {
-				lines = append(lines, fmt.Sprintf("Next: new request after %s (remaining: %s)", task.RetryAt.Format(time.RFC3339), max(time.Second, task.RetryAt.Sub(now).Round(time.Second))))
+				lines = append(lines, theme.Dim(fmt.Sprintf("Next: new request after %s (remaining: %s)", task.RetryAt.Format(time.RFC3339), max(time.Second, task.RetryAt.Sub(now).Round(time.Second)))))
 			} else {
-				lines = append(lines, "Next: cooldown ended; awaiting a new matching request")
+				lines = append(lines, theme.Dim("Next: cooldown ended; awaiting a new matching request"))
 			}
 		}
 	}
@@ -153,10 +162,10 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 		if task.State == stateSuccess {
 			line += "; local result retained"
 		}
-		lines = append(lines, line)
+		lines = append(lines, theme.Warn(line))
 	}
 	if task.MetadataError != "" {
-		lines = append(lines, "Duration unavailable: "+safeTitle(task.MetadataError)+"; ads retained; manual skipping until App duration arrives")
+		lines = append(lines, theme.Warn("Duration unavailable: "+safeTitle(task.MetadataError)+"; ads retained; manual skipping until App duration arrives"))
 	}
 	if len(lines) == 0 && task.contextNumber == 0 {
 		return ""
@@ -165,7 +174,7 @@ func renderTaskDetail(task taskView, hint string, now time.Time) string {
 	if task.contextNumber > 0 {
 		heading += fmt.Sprintf(": %s (%s)", taskStateLabel(task.taskStatus, now), taskElapsed(task.taskStatus))
 	}
-	return strings.Join(append([]string{heading}, lines...), "\n")
+	return strings.Join(append([]string{theme.Bold(heading)}, lines...), "\n")
 }
 
 func playbackDescription(task taskStatus) string {

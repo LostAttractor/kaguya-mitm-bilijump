@@ -6,48 +6,55 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/daeuniverse/dae/api"
+	"github.com/daeuniverse/dae/client/cli"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/clitable"
+	"github.com/daeuniverse/dae/pkg/terminaltext"
 	"github.com/spf13/cobra"
 )
 
 // Commands returns the status command backed by the host's instance reports.
 func Commands(services plugin.CommandServices) []*cobra.Command {
-	var asJSON bool
-	command := &cobra.Command{
-		Use: "status", Short: "Show Bilijump recognition tasks, BV identifiers and outcomes.", Args: cobra.NoArgs, SilenceUsage: true,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			snapshot, err := services.Status(cmd.Context())
-			if err != nil {
+	command := cli.NewReportCommand(services.Status, func(cmd *cobra.Command, snapshot api.PluginStatus, theme clitable.Theme) error {
+		if len(snapshot.Plugins) == 0 {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), "Bilijump: no active instances")
+			return err
+		}
+		for i, instance := range snapshot.Plugins {
+			separator := ""
+			if i > 0 {
+				separator = "\n"
+			}
+			id := terminaltext.Line(instance.ID)
+			if !cli.HasDetails(instance.Details) {
+				if !instance.Enabled {
+					header := theme.Section(fmt.Sprintf("Bilijump %s (disabled)", id))
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s%s\n%s\n", separator, header, theme.Dim("disabled")); err != nil {
+						return err
+					}
+					continue
+				}
+				return fmt.Errorf("plugins.%s: Bilijump status unavailable; plugin details require administrator access", id)
+			}
+			var state report
+			if err := json.Unmarshal(instance.Details, &state); err != nil {
+				return fmt.Errorf("plugins.%s: invalid Bilijump status: %w", id, err)
+			}
+			header := theme.Section(fmt.Sprintf("Bilijump %s (%s)", id, terminaltext.Line(instance.State)))
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s%s\n%s", separator, header, renderReportWith(state, theme)); err != nil {
 				return err
 			}
-			if asJSON {
-				encoder := json.NewEncoder(cmd.OutOrStdout())
-				encoder.SetIndent("", "  ")
-				return encoder.Encode(snapshot)
-			}
-			if len(snapshot.Plugins) == 0 {
-				_, err = fmt.Fprintln(cmd.OutOrStdout(), "Bilijump: no active instances")
-				return err
-			}
-			for i, instance := range snapshot.Plugins {
-				var state report
-				if len(instance.Details) == 0 || string(instance.Details) == "null" {
-					return fmt.Errorf("plugins.%s: missing Bilijump status", instance.ID)
-				}
-				if err := json.Unmarshal(instance.Details, &state); err != nil {
-					return fmt.Errorf("plugins.%s: invalid Bilijump status: %w", instance.ID, err)
-				}
-				separator := ""
-				if i > 0 {
-					separator = "\n"
-				}
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%sBilijump %s (%s)\n%s", separator, instance.ID, instance.State, renderReport(state)); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
+		}
+		return nil
+	})
+	command.Short = "Show Bilijump recognition tasks, BV identifiers and outcomes."
+	command.Example = "  dae plugins bilijump status\n" +
+		"  dae plugins bilijump status --instance personal\n" +
+		"  dae plugins bilijump status --json\n" +
+		"  dae plugins bilijump status --color never"
+	if flag := command.Flags().Lookup("json"); flag != nil {
+		flag.Usage = "Print full task details and ad intervals in seconds as JSON"
 	}
-	command.Flags().BoolVar(&asJSON, "json", false, "Print full task details and ad intervals in seconds as JSON")
 	return []*cobra.Command{command}
 }

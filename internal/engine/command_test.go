@@ -15,6 +15,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/api"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/clitable"
 	"github.com/jedib0t/go-pretty/v6/text"
 )
 
@@ -75,7 +76,8 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 		"partial=0 awaiting_danmaku=0", "failed_attempts=2", "MODEL", "success/cloud", "cached-model",
 		"\nCloud: disabled (local recognition only)\n",
 		"\n\nBV1SEt269EZC cid=41609922715\nNow: calling the model to identify ads; step=30.0s; total=35.5s\nModel: configured-alias",
-		"\n\nDetails:\n\nBV1bHtd6CESR cid=41544516634\nModel: resolved-model (requested: configured-alias)\nCloud write failed: HTTP status 503; local result retained",
+		"\n── Details ─",
+		"\n\nBV1bHtd6CESR cid=41544516634\nModel: resolved-model (requested: configured-alias)\nCloud write failed: HTTP status 503; local result retained",
 		"\n\nBV1Akbw6WECj cid=41651735379\nModel: not called\nFailed while fetching video info: HTTP status 412",
 		"Action: Check Bilibili API access", "Next: new request after", "remaining:",
 		"\n\nBV1WKbP6dEuA cid=41660319245\nModel: not called\nFailed while fetching video info: HTTP request failed",
@@ -135,5 +137,125 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 	}
 	if state.Tasks[0].Segments[1] != (timeline.Segment{Start: 310.125, End: 330.5}) || !strings.Contains(state.Tasks[2].Error, "no subtitle tracks") || !strings.HasSuffix(state.Tasks[1].Title, "名字？") {
 		t.Fatalf("JSON must retain intervals, full titles and skipped diagnostics: %+v", state.Tasks)
+	}
+}
+
+func TestStatusColorSectionWidthAndSanitization(t *testing.T) {
+	details := json.RawMessage(`{
+		"configured_model":"model-a", "task_timeout_ms":60000,
+		"cached":2,
+		"tasks":[
+			{"bvid":"BV1aa","cid":1,"state":"success","source":"model","transcript_source":"openai","transcript_cached":true,"model":"model-a","started_at":"2026-09-07T03:00:00Z","elapsed_ms":1200,"ads":1,"segments":[{"start_time":10,"end_time":20,"product_name":"\u001b[31mEvil\u001b[0m"}],"title":"\u001b[31m标题\u001b[0m测试"},
+			{"bvid":"BV1bb","cid":2,"state":"retry_wait","stage":"model","transcript_source":"cloudflare","transcript_cached":true,"attempt":2,"retry_at":"2099-01-01T00:00:00Z","error":"model: \u001b[31mboom\u001b[0m","title":"普通标题"}
+		]
+	}`)
+	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "personal", State: "active", Type: "bilijump", Details: details}}}, nil
+	}}
+
+	// Plain non-TTY auto mode emits section headers, aligned (cached), and zero ANSI escapes.
+	command := Commands(services)[0]
+	var output bytes.Buffer
+	command.SetOut(&output)
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	got := output.String()
+	if strings.ContainsRune(got, '\x1b') {
+		t.Fatalf("non-TTY auto mode emitted ANSI escape:\n%q", got)
+	}
+	for _, want := range []string{"── Bilijump personal (active) ─", "── Details ─", "标题测试", "Evil", "boom"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+	// Verify (cached) aligns vertically across openai and cloudflare rows.
+	var cachedCols []int
+	for line := range strings.SplitSeq(got, "\n") {
+		if idx := strings.Index(line, "(cached)"); idx >= 0 {
+			cachedCols = append(cachedCols, text.StringWidthWithoutEscSequences(line[:idx]))
+		}
+	}
+	if len(cachedCols) != 2 || cachedCols[0] != cachedCols[1] {
+		t.Fatalf("(cached) misaligned across rows: %v\n%s", cachedCols, got)
+	}
+
+	// --color always emits ANSI escapes; invalid --color fails cleanly.
+	command = Commands(services)[0]
+	command.SetArgs([]string{"--color", "always"})
+	output.Reset()
+	command.SetOut(&output)
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "\x1b[") {
+		t.Fatalf("--color always emitted no ANSI styling:\n%s", output.String())
+	}
+
+	command = Commands(services)[0]
+	command.SetArgs([]string{"--color", "bogus"})
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "invalid --color") {
+		t.Fatalf("expected invalid --color error, got %v", err)
+	}
+
+	// --json always ends with a trailing newline.
+	command = Commands(services)[0]
+	command.SetArgs([]string{"--json"})
+	output.Reset()
+	command.SetOut(&output)
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(output.String(), "\n") {
+		t.Fatalf("--json missing trailing newline: %q", output.String())
+	}
+
+	// Adaptive layout fits narrow terminal width (100 cols) without overflowing,
+	// even with long model names and CJK titles whose natural width exceeds 120 cols.
+	var state report
+	if err := json.Unmarshal(details, &state); err != nil {
+		t.Fatal(err)
+	}
+	state.Tasks[0].Model = "provider/very-long-resolved-model-identifier"
+	state.Tasks[0].Title = "这是一个非常非常长的中文视频标题用来验证终端自适应宽度裁剪与列折叠逻辑"
+	narrow := renderReportWith(state, clitable.PlainTheme(100))
+	for line := range strings.SplitSeq(narrow, "\n") {
+		if w := text.StringWidthWithoutEscSequences(line); w > 100 {
+			t.Errorf("line exceeded 100 cols (%d): %s", w, line)
+		}
+	}
+
+	// Empty task list renders clean placeholder instead of orphan header.
+	if empty := renderTasks(nil); empty != "Tasks: none" {
+		t.Fatalf("empty tasks = %q, want %q", empty, "Tasks: none")
+	}
+}
+
+func TestStatusDisabledAndMissingAdminDetails(t *testing.T) {
+	for _, rawDetails := range []json.RawMessage{nil, json.RawMessage("  "), json.RawMessage("null")} {
+		// Disabled instance with empty/null details renders cleanly without failing.
+		disabledCmd := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+			return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "off", Type: "bilijump", Enabled: false, State: "disabled", Details: rawDetails}}}, nil
+		}})[0]
+		var out bytes.Buffer
+		disabledCmd.SetOut(&out)
+		if err := disabledCmd.Execute(); err != nil {
+			t.Fatalf("disabled details=%q failed: %v", rawDetails, err)
+		}
+		if !strings.Contains(out.String(), "── Bilijump off (disabled) ─") || !strings.HasSuffix(out.String(), "\ndisabled\n") {
+			t.Fatalf("unexpected disabled output (details=%q):\n%s", rawDetails, out.String())
+		}
+
+		// Enabled instance with empty/null details returns administrator-access hint.
+		enabledCmd := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+			return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "on", Type: "bilijump", Enabled: true, State: "active", Details: rawDetails}}}, nil
+		}})[0]
+		enabledCmd.SetOut(io.Discard)
+		enabledCmd.SetErr(io.Discard)
+		if err := enabledCmd.Execute(); err == nil || !strings.Contains(err.Error(), "administrator access") {
+			t.Fatalf("enabled details=%q error = %v, want administrator access hint", rawDetails, err)
+		}
 	}
 }

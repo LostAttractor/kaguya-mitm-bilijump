@@ -424,7 +424,7 @@ func TestDanmakuStatusContextsAndCLI(t *testing.T) {
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"\nDetails:\n", "playback/cache", "[context 1/2]", "[context 2/2]", "Danmaku: returned=1; contiguous=06:00", "best effort at 06:00 if the remaining interval in segment 2 is requested"} {
+	for _, want := range []string{"\n── Details ─", "playback/cache", "[context 1/2]", "[context 2/2]", "Danmaku: returned=1; contiguous=06:00", "best effort at 06:00 if the remaining interval in segment 2 is requested"} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("missing %q: %s", want, output.String())
 		}
