@@ -165,7 +165,7 @@ func danmakuSnapshot(e *entry, now time.Time, client clientPlayback) *danmakuSta
 		if window.Start == 0 {
 			status.ContiguousThrough = float64(window.End) / 1000
 		}
-		for index := (window.Start+359999)/360000 + 1; index*360000 <= window.End; index++ {
+		for index := timeline.SegmentIndex(window.Start + timeline.SegmentMillis - 1); index <= window.End/timeline.SegmentMillis; index++ {
 			status.ReturnedSegments = append(status.ReturnedSegments, index)
 			if progress.closed[index] {
 				status.ClosedSegments = append(status.ClosedSegments, index)
@@ -183,16 +183,16 @@ func danmakuSnapshot(e *entry, now time.Time, client clientPlayback) *danmakuSta
 func (progress *danmakuProgress) advice(ad timeline.Segment) skipAdvice {
 	result := skipAdvice{Ad: ad, State: "late_unrecoverable"}
 	original := timeline.OriginalCue(ad)
-	first := original.At/360000 + 1
+	first := timeline.SegmentIndex(original.At)
 	if at, ok := progress.cues[original.End]; ok {
-		result.State, result.CueAt, result.Segment = "cue_returned", float64(at)/1000, at/360000+1
+		result.State, result.CueAt, result.Segment = "cue_returned", float64(at)/1000, timeline.SegmentIndex(at)
 		if at > original.At {
 			result.State = "continuation_returned"
 		}
 		return result
 	}
 	missedCue := false
-	for index := first; float64((index-1)*360) < ad.End; index++ {
+	for index := first; float64((index-1)*timeline.SegmentSeconds) < ad.End; index++ {
 		window := timeline.SegmentWindow(index)
 		for _, part := range partitionWindow(window, progress.ranges) {
 			cue, ok := part.window.Cue(ad)

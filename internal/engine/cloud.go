@@ -82,7 +82,7 @@ func (p *bilijump) lookupCloud(ctx context.Context, client *http.Client, cid uin
 		Ads      []timeline.Segment `json:"ads"`
 		ASREndMS uint64             `json:"asr_end_ms"`
 	}
-	if json.Unmarshal([]byte(row.Data), &result) != nil || result.ASREndMS > uint64(recognitionSpan.Milliseconds()) {
+	if json.Unmarshal([]byte(row.Data), &result) != nil || result.ASREndMS > timeline.SegmentMillis {
 		return nil, cloudRow{}, false, errors.New("invalid shared cache result")
 	}
 	// Legacy rows have no coverage bound. Marked rows cannot contain ads beyond their ASR input.

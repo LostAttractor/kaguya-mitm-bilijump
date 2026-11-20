@@ -128,7 +128,7 @@ func parseRecognitionResponse(content string) ([]timeline.Segment, *string, erro
 // 候选始终相对原目标，不能沿缓存前沿推进，避免重试重置轮数后无限取音。
 func audioContextOptions(input transcriptInput, target timeline.Segment) map[string]timeline.Segment {
 	options := make(map[string]timeline.Segment)
-	span := recognitionSpan.Seconds()
+	span := float64(timeline.SegmentSeconds)
 	for direction, step := range map[string]int{"before": -1, "after": 1} {
 		for distance := 1; distance <= maxContextBlocks; distance++ {
 			start := target.Start + float64(step*distance)*span

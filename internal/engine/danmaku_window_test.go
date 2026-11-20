@@ -357,6 +357,27 @@ func TestDanmakuPrefixIsIndependentOfTaskTimeout(t *testing.T) {
 	}
 }
 
+func TestDanmakuSnapshotOnlyCountsFullyCoveredLegacySegments(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		window timeline.Window
+		want   []uint64
+	}{
+		{timeline.Window{Start: 360000, End: 720000}, []uint64{2}},
+		{timeline.Window{Start: 360001, End: 720000}, nil},
+		{timeline.Window{Start: 360000, End: 719999}, nil},
+		{timeline.Window{Start: 359999, End: 1080001}, []uint64{2, 3}},
+	} {
+		state := new(entry)
+		progress := state.beginDelivery(now, clientAirborne)
+		progress.ranges = []timeline.Window{tc.window}
+		got := danmakuSnapshot(state, now, clientAirborne).ReturnedSegments
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("coverage of %+v = %v, want %v", tc.window, got, tc.want)
+		}
+	}
+}
+
 func TestDanmakuFullSegmentCanReopen(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	state := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})

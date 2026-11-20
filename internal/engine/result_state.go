@@ -17,7 +17,7 @@ func (e *entry) asrEndMS() uint64 {
 }
 
 func asrCoversDuration(endMS uint64, duration float64) bool {
-	return endMS == 0 || endMS <= uint64(recognitionSpan.Milliseconds()) && timeline.ValidDuration(duration) && duration <= float64(endMS)/1000
+	return endMS == 0 || endMS <= timeline.SegmentMillis && timeline.ValidDuration(duration) && duration <= float64(endMS)/1000
 }
 
 // Caller holds p.mu. Local task state never republishes a removed cache record.

@@ -11,10 +11,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/timeline"
 )
 
-const (
-	recognitionSpan       = 6 * time.Minute // Match legacy danmaku segments.
-	noRecognitionPosition = ^uint64(0)
-)
+const noRecognitionPosition = ^uint64(0)
 
 type recognitionResult struct {
 	window          timeline.Window
@@ -40,8 +37,7 @@ func recognitionPosition(request biliwire.DMRequest) uint64 {
 }
 
 func recognitionWindow(position uint64, duration float64) timeline.Window {
-	span := uint64(recognitionSpan.Milliseconds())
-	window := timeline.Window{Start: position / span * span, End: (position/span + 1) * span}
+	window := timeline.SegmentWindow(timeline.SegmentIndex(position))
 	if timeline.ValidDuration(duration) {
 		window.End = min(window.End, uint64(math.Ceil(duration*1000)))
 	}
@@ -50,7 +46,7 @@ func recognitionWindow(position uint64, duration float64) timeline.Window {
 
 // Caller holds p.mu. Only the latest current/next demand is retained, not a queue of seeks.
 func (e *entry) nextRecognition(now time.Time, refresh bool) (uint64, bool) {
-	for at := e.demand.Start; at < e.demand.End; at += uint64(recognitionSpan.Milliseconds()) {
+	for at := e.demand.Start; at < e.demand.End; at += timeline.SegmentMillis {
 		window := recognitionWindow(at, e.Duration)
 		if !window.Valid() {
 			break
@@ -96,7 +92,7 @@ func (e *entry) recordRecognition(ads []timeline.Segment, expires time.Time, com
 	}
 	previous := e.blocks
 	e.blocks = nil
-	for at := e.demand.Start; at < e.demand.End; at += uint64(recognitionSpan.Milliseconds()) {
+	for at := e.demand.Start; at < e.demand.End; at += timeline.SegmentMillis {
 		window := recognitionWindow(at, e.Duration)
 		if !window.Valid() {
 			break
@@ -149,7 +145,7 @@ func (p *bilijump) advanceRecognition(key, cookie string, video biliwire.Video, 
 		return
 	}
 	state.demand = recognitionWindow(delivered.Start, 0)
-	state.demand.End += uint64(recognitionSpan.Milliseconds())
+	state.demand.End += timeline.SegmentMillis
 	p.mu.Unlock()
 	p.enqueueKey(key, cookie, video, noRecognitionPosition)
 }

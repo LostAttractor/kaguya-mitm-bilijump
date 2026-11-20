@@ -92,7 +92,7 @@ func ParseDMRequest(payload []byte, requireSegment bool) (Video, DMRequest, bool
 		ok = ok && valid
 	}
 	rangeOK := request.PS < request.PE && request.PE <= timeline.MaxVideoSeconds*1000
-	indexOK := request.Index > 0 && request.Index <= timeline.MaxVideoSeconds/360
+	indexOK := request.Index > 0 && request.Index <= timeline.MaxVideoSeconds/timeline.SegmentSeconds
 	ok = ok && request.PullMode <= math.MaxInt32 && (request.PE == 0 && request.PS <= timeline.MaxVideoSeconds*1000 || rangeOK)
 	return v, request, identifiersOK && ok && (indexOK || request.Index == 0 && rangeOK)
 }

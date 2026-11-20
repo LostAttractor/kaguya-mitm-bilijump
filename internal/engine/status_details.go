@@ -195,8 +195,9 @@ func playbackDescription(task taskStatus) string {
 }
 
 func returnedCoverage(dm *danmakuStatus) string {
-	segmentMS := timeline.SegmentWindow(1).End
-	if slices.ContainsFunc(dm.ReturnedRanges, func(w timeline.Window) bool { return w.Start%segmentMS != 0 || w.End%segmentMS != 0 }) {
+	if slices.ContainsFunc(dm.ReturnedRanges, func(w timeline.Window) bool {
+		return w.Start%timeline.SegmentMillis != 0 || w.End%timeline.SegmentMillis != 0
+	}) {
 		ranges := make([]string, 0, len(dm.ReturnedRanges))
 		for _, w := range dm.ReturnedRanges {
 			ranges = append(ranges, windowTimeRange(w))

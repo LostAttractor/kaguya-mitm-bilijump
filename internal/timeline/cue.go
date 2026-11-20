@@ -11,9 +11,20 @@ type Window struct {
 	End   uint64 `json:"end_ms"`
 }
 
+const (
+	// SegmentSeconds is the duration of one legacy danmaku segment.
+	SegmentSeconds = 6 * 60
+	SegmentMillis  = SegmentSeconds * 1000
+)
+
+// SegmentIndex returns the one-based legacy segment containing a position in milliseconds.
+func SegmentIndex(position uint64) uint64 {
+	return position/SegmentMillis + 1
+}
+
 // SegmentWindow describes the legacy six-minute segment requested by index.
 func SegmentWindow(index uint64) Window {
-	return Window{Start: (index - 1) * 360000, End: index * 360000}
+	return Window{Start: (index - 1) * SegmentMillis, End: index * SegmentMillis}
 }
 
 func (w Window) Valid() bool {
