@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,22 +21,9 @@ import (
 
 func fixtureAudioClock(t *testing.T, rate int, duration float64, clock, flags string) []byte {
 	t.Helper()
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("real timestamp integration test requires ffmpeg")
-	}
-	path := filepath.Join(t.TempDir(), "clock.m4a")
-	cmd := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", fmt.Sprintf("aevalsrc=0.3*sin(2*PI*(440+440*(floor(t/3)-4*floor(t/12)))*t):s=%d:d=%g", rate, duration),
-		"-af", "asetpts="+clock, "-ac", "2", "-c:a", "aac", "-threads", "1", "-movflags", flags, path)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generate timestamp fixture: %v: %s", err, output)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
+	return generateM4AFixture(t, flags, "-f", "lavfi",
+		"-i", fmt.Sprintf("aevalsrc=0.3*sin(2*PI*(440+440*(floor(t/3)-4*floor(t/12)))*t):s=%d:d=%g", rate, duration),
+		"-af", "asetpts="+clock, "-ac", "2", "-c:a", "aac")
 }
 
 // Decode sequentially on the media clock, without the production seek/crop path.
@@ -69,7 +55,7 @@ func TestSliceAudioMediaClock(t *testing.T) {
 			reference := referenceAudioClock(t, data)
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(64 << 20)
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+			client := audioRangeClient(data)
 			windows := []timeline.Segment{{End: 0.1}, {Start: 0.0125, End: 1.1}, {Start: 2.875, End: 3.125}, {Start: 5.8, End: 6.2}, {Start: 8.8, End: 9.2}, {Start: 10.1, End: 11.2}}
 			if tc.duration > 12 {
 				windows = append(windows, timeline.Segment{Start: 110.8, End: 111.2}, timeline.Segment{Start: 116.8, End: 117.2})
@@ -127,7 +113,7 @@ func TestSliceAudioVerifiedTailSilence(t *testing.T) {
 			reference := referenceAudioClock(t, data)
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(64 << 20)
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+			client := audioRangeClient(data)
 			for _, window := range []timeline.Segment{{End: tc.end}, {Start: 7, End: tc.end}} {
 				view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", window)
 				if err != nil {
@@ -175,7 +161,7 @@ func TestSliceAudioRequiresVerifiedEndpoint(t *testing.T) {
 			t.Setenv("PATH", dir)
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(64 << 20)
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+			client := audioRangeClient(data)
 			view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture?private-token", timeline.Segment{End: 1})
 			view.Close()
 			if err != nil {
@@ -237,7 +223,7 @@ func TestSliceAudioRejectsTruncatedEOF(t *testing.T) {
 			}
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(64 << 20)
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+			client := audioRangeClient(data)
 			view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", timeline.Segment{End: 9})
 			view.Close()
 			if err == nil || p.budget.Status().Used != 0 {

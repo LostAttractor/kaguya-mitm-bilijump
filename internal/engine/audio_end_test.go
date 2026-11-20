@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +54,7 @@ func TestAudioEndRequiresProbeBeforeReadingIndex(t *testing.T) {
 	data, _ := fixtureSegmentIndex(1)
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
 	p.budget = membuffer.NewBudget(1 << 20)
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+	client := audioRangeClient(data)
 	source := p.audioSource(client, "https://audio.bilivideo.com/fixture")
 	view, err := source.fetch(t.Context(), 0, 0)
 	view.Close()
@@ -133,7 +132,7 @@ func TestAudioSegmentIndexBounds(t *testing.T) {
 				}
 				p := newTestPlugin(t, asrTestConfig(t, "openai"))
 				p.budget = membuffer.NewBudget(1 << 20)
-				client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+				client := audioRangeClient(data)
 				source := p.audioSource(client, "https://audio.bilivideo.com/fixture")
 				view, err := source.fetch(t.Context(), 0, 0)
 				view.Close()
@@ -168,7 +167,7 @@ func TestAudioSegmentIndexBindsSelectedTrack(t *testing.T) {
 			data, _ := fixtureSegmentIndex(1)
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(1 << 20)
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+			client := audioRangeClient(data)
 			source := p.audioSource(client, "https://audio.bilivideo.com/fixture?private-token")
 			view, err := source.fetch(t.Context(), 0, 0)
 			view.Close()
@@ -209,7 +208,7 @@ func TestAudioEndRejectsUntrustedContainerLayout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(1 << 20)
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, tc.data), nil })}
+			client := audioRangeClient(tc.data)
 			source := p.audioSource(client, "https://audio.bilivideo.com/fixture")
 			view, err := source.fetch(t.Context(), 0, 0)
 			view.Close()

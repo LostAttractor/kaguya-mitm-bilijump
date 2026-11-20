@@ -35,14 +35,21 @@ func fixtureM4A(t *testing.T, duration float64) []byte {
 
 func fixtureM4ALayout(t *testing.T, duration float64, flags string) []byte {
 	t.Helper()
-	binary, err := exec.LookPath("ffmpeg")
+	return generateM4AFixture(t, flags, "-threads", "1", "-f", "lavfi",
+		"-i", fmt.Sprintf("aevalsrc=0.3*sin(2*PI*(440+440*floor(t/30))*t):s=16000:d=%f", duration),
+		"-c:a", "aac", "-b:a", "64k")
+}
+
+func generateM4AFixture(t *testing.T, flags string, options ...string) []byte {
+	t.Helper()
+	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("real AAC integration test requires ffmpeg")
 	}
 	path := filepath.Join(t.TempDir(), "fixture.m4a")
-	cmd := exec.CommandContext(t.Context(), binary, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1",
-		"-f", "lavfi", "-i", fmt.Sprintf("aevalsrc=0.3*sin(2*PI*(440+440*floor(t/30))*t):s=16000:d=%f", duration),
-		"-c:a", "aac", "-b:a", "64k", "-threads", "1", "-movflags", flags, path)
+	args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error"}, options...)
+	args = append(args, "-threads", "1", "-movflags", flags, path)
+	cmd := exec.CommandContext(t.Context(), ffmpeg, args...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate AAC fixture: %v: %s", err, output)
 	}
@@ -66,6 +73,12 @@ func serveAudioRange(r *http.Request, data []byte) *http.Response {
 		Header:        http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", start, end, len(data))}, "Etag": {`"fixture"`}},
 		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body)),
 	}
+}
+
+func audioRangeClient(data []byte) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return serveAudioRange(r, data), nil
+	})}
 }
 
 func TestSliceAudioRealSeekAndLayouts(t *testing.T) {
@@ -131,7 +144,7 @@ func assertSliceWAV(t *testing.T, data []byte, duration, frequency float64) {
 func TestSliceAudioSixMinuteWAV(t *testing.T) {
 	data := fixtureM4A(t, 360)
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+	client := audioRangeClient(data)
 	view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", timeline.Segment{End: 360})
 	if err != nil {
 		t.Fatal(err)
@@ -388,7 +401,7 @@ func TestAudioRangeCredentialsAndLimits(t *testing.T) {
 func TestAudioBridgeRangeSemantics(t *testing.T) {
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
 	data := bytes.Repeat([]byte("abcd"), 20000)
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+	client := audioRangeClient(data)
 	s := p.audioSource(client, "https://audio.bilivideo.com/fixture")
 	v, err := s.fetch(t.Context(), 0, 0)
 	v.Close()
@@ -541,7 +554,7 @@ func TestSliceAudioSampleAlignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+	client := audioRangeClient(data)
 	for _, window := range []timeline.Segment{{Start: 0, End: 0.1}, {Start: 0.0125, End: 1.1}, {Start: 29.875, End: 30.125}, {Start: 93.1, End: 95}} {
 		view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", window)
 		if err != nil {
@@ -629,7 +642,7 @@ func TestSliceAudioProcessIsolation(t *testing.T) {
 		t.Setenv(key, "private-proxy")
 	}
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, []byte("fixture")), nil })}
+	client := audioRangeClient([]byte("fixture"))
 	view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/file?private-token", timeline.Segment{Start: 3, End: 4})
 	view.Close()
 	if err == nil || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "stderr") {
@@ -651,23 +664,12 @@ func TestSliceAudioProcessIsolation(t *testing.T) {
 }
 
 func TestSliceAudioResamplesStereo(t *testing.T) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		t.Skip("real AAC integration test requires ffmpeg")
-	}
 	for _, rate := range []int{44100, 48000} {
 		t.Run(strconv.Itoa(rate), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "stereo.m4a")
-			cmd := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=997:sample_rate=%d:duration=8", rate), "-ac", "2", "-c:a", "aac", "-threads", "1", "-movflags", "+faststart", path)
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("generate stereo AAC: %v: %s", err, output)
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			data := generateM4AFixture(t, "+faststart", "-f", "lavfi",
+				"-i", fmt.Sprintf("sine=frequency=997:sample_rate=%d:duration=8", rate), "-ac", "2", "-c:a", "aac")
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return serveAudioRange(r, data), nil })}
+			client := audioRangeClient(data)
 			for _, window := range []timeline.Segment{{Start: 0, End: 8}, {Start: 3.125, End: 6.875}, {Start: 7, End: 8}} {
 				view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", window)
 				if err != nil {
