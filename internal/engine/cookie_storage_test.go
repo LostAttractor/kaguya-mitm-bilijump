@@ -29,38 +29,40 @@ const cookieStorageKey = "cookies.json"
 func cookieTestStorage(t *testing.T) plugin.Storage {
 	t.Helper()
 	var storage plugin.Storage
-	loadCookieHost(t, t.TempDir(), func(services *plugin.Services) { storage = services.Storage })
+	loadCookieHost(t, t.TempDir(), func(services *plugin.RuntimeServices) { storage = services.Storage })
 	return storage
 }
 
-func loadCookieHost(t *testing.T, base string, customize ...func(*plugin.Services)) (*mitm.Host, *bilijump) {
+func loadCookieHost(t *testing.T, base string, customize ...func(*plugin.RuntimeServices)) (*mitm.Host, *bilijump) {
 	t.Helper()
 	sections, err := config_parser.Parse("personal {}")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var prepared *bilijump
-	definitions := map[string]plugin.Definition{"bilijump": {Resources: Resources, Configure: func(spec plugin.Spec) (plugin.Factory, error) {
-		factory, err := Configure(spec)
+	definitions := map[string]plugin.Definition{"bilijump": {Configure: func(spec plugin.Spec) (plugin.Configured, error) {
+		cfg, err := Configure(spec)
 		if err != nil {
-			return nil, err
+			return plugin.Configured{}, err
 		}
-		return func(ctx context.Context, services plugin.Services) (plugin.Plugin, error) {
+		build := cfg.Build
+		cfg.Build = func(ctx context.Context, services plugin.RuntimeServices) (plugin.Plugin, error) {
 			for _, customize := range customize {
 				customize(&services)
 			}
-			p, err := factory(ctx, services)
+			p, err := build(ctx, services)
 			if err == nil {
 				prepared = p.(*bilijump)
 			}
 			return p, err
-		}, nil
+		}
+		return cfg, nil
 	}}}
 	configured, err := pluginhost.Configure(definitions, []plugin.Spec{{Type: "bilijump", ID: "personal", Config: sections[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := mitm.Load(t.Context(), configured, mitm.Options{DisableHTTP: true, HTTPClient: http.DefaultClient}, plugin.Services{BaseDir: base}, nil)
+	h, err := mitm.Load(t.Context(), configured, mitm.Options{DisableHTTP: true}, plugin.ResourceServices{BaseDir: base}, plugin.RuntimeServices{BaseDir: base, HTTPClient: http.DefaultClient}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,11 +76,11 @@ func setupCookiePlugin(t *testing.T, storage plugin.Storage, settings string, lo
 	if err != nil {
 		t.Fatal(err)
 	}
-	factory, err := Configure(plugin.Spec{ID: "personal", Type: "bilijump", Config: sections[0]})
+	cfg, err := Configure(plugin.Spec{ID: "personal", Type: "bilijump", Config: sections[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
-	implementation, err := factory(t.Context(), plugin.Services{Storage: storage, Logger: logger, BodyMemory: testBodyMemory})
+	implementation, err := cfg.Build(t.Context(), plugin.RuntimeServices{Storage: storage, Logger: logger, BodyMemory: testBodyMemory})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +98,7 @@ func TestCookiePersistenceRestartAndInvalidation(t *testing.T) {
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := storage.Get(cookieStorageKey)
+	raw, err := storage.Get(t.Context(), cookieStorageKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +125,7 @@ func TestCookiePersistenceRestartAndInvalidation(t *testing.T) {
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := storage.Get(cookieStorageKey); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := storage.Get(t.Context(), cookieStorageKey); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("invalidated credentials remained on disk: %v", err)
 	}
 	p = setupCookiePlugin(t, storage, "", nil)
@@ -176,7 +178,7 @@ func TestCookiePersistenceOptOut(t *testing.T) {
 			if err := original.Close(); err != nil {
 				t.Fatal(err)
 			}
-			raw, err := storage.Get(cookieStorageKey)
+			raw, err := storage.Get(t.Context(), cookieStorageKey)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +190,7 @@ func TestCookiePersistenceOptOut(t *testing.T) {
 			if err := p.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := storage.Get(cookieStorageKey); err != nil || !bytes.Equal(got, raw) {
+			if got, err := storage.Get(t.Context(), cookieStorageKey); err != nil || !bytes.Equal(got, raw) {
 				t.Fatal("disabled persistence modified stored state")
 			}
 		})
@@ -199,7 +201,7 @@ func TestCookiePersistenceRejectsCorruptSnapshots(t *testing.T) {
 	for _, raw := range []string{`{"version":1,"sessions":`, `{"version":99}`, `{"version":1,"version":1}`} {
 		t.Run(raw, func(t *testing.T) {
 			storage := cookieTestStorage(t)
-			if err := storage.Put(cookieStorageKey, []byte(raw)); err != nil {
+			if err := storage.Put(t.Context(), cookieStorageKey, []byte(raw)); err != nil {
 				t.Fatal(err)
 			}
 			p := setupCookiePlugin(t, storage, "", nil)
@@ -221,25 +223,25 @@ type failingCookieStorage struct {
 	puts     chan struct{}
 }
 
-func (s *failingCookieStorage) Get(key string) ([]byte, error) {
+func (s *failingCookieStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	if s.failRead.Load() {
 		return nil, errors.New("private-session 192.0.2.1")
 	}
-	return s.Storage.Get(key)
+	return s.Storage.Get(ctx, key)
 }
 
-func (s *failingCookieStorage) Delete(key string) error {
+func (s *failingCookieStorage) Delete(ctx context.Context, key string) error {
 	if s.fail.Load() {
 		return errors.New("private-session 192.0.2.1")
 	}
-	return s.Storage.Delete(key)
+	return s.Storage.Delete(ctx, key)
 }
 
-func (s *failingCookieStorage) Put(key string, value []byte) error {
+func (s *failingCookieStorage) Put(ctx context.Context, key string, value []byte) error {
 	if s.fail.Load() {
 		return errors.New("private-session 192.0.2.1")
 	}
-	if err := s.Storage.Put(key, value); err != nil {
+	if err := s.Storage.Put(ctx, key, value); err != nil {
 		return err
 	}
 	if s.puts != nil {
@@ -343,9 +345,9 @@ type blockingCookieStorage struct {
 	beforePut func()
 }
 
-func (s *blockingCookieStorage) Put(key string, value []byte) error {
+func (s *blockingCookieStorage) Put(ctx context.Context, key string, value []byte) error {
 	s.beforePut()
-	return s.Storage.Put(key, value)
+	return s.Storage.Put(ctx, key, value)
 }
 
 func TestCookieChangesDuringFlushRemainPending(t *testing.T) {
@@ -405,7 +407,7 @@ func TestCookieSaveFailureDoesNotFailHostRetirement(t *testing.T) {
 			var logs bytes.Buffer
 			logger := log.New()
 			logger.SetOutput(&logs)
-			host, p := loadCookieHost(t, t.TempDir(), func(services *plugin.Services) {
+			host, p := loadCookieHost(t, t.TempDir(), func(services *plugin.RuntimeServices) {
 				storage.Storage = services.Storage
 				services.Storage = storage
 				services.Logger = log.NewEntry(logger)

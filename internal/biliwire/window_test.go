@@ -149,7 +149,7 @@ func TestShortWindowFiltersAndInjectsAtomically(t *testing.T) {
 			}
 			ads := []timeline.Segment{{Start: 20, End: 40}, {Start: 45, End: 65}}
 			result := message.Inject(response, 200, ads, ads, AutomaticCueText, budget)
-			wire, _, err := response.TakeHTTP()
+			wire, _, err := plugin.TakeHTTPResponse(response)
 			if err != nil {
 				t.Fatal(err)
 			}

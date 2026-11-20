@@ -81,7 +81,9 @@ func TestGRPCUnaryFailurePreservesResponse(t *testing.T) {
 				}
 				controlled := plugin.NewResponse(response, p.budget)
 				defer controlled.Close()
-				controlled.SetDelivery(plugin.DeliveryStreaming)
+				if err := controlled.SetDelivery(plugin.DeliveryStreaming); err != nil {
+					t.Fatal(err)
+				}
 				switch kind {
 				case "danmaku":
 					if result := prepareDanmaku(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); result.Window.Valid() || result.Added != 0 {
@@ -97,7 +99,7 @@ func TestGRPCUnaryFailurePreservesResponse(t *testing.T) {
 				if len(p.metadata) != 0 || len(p.entries) != 0 || len(p.queue) != 0 {
 					t.Fatal("failed unary response created business state")
 				}
-				wire, delivery, err := controlled.TakeHTTP()
+				wire, delivery, err := plugin.TakeHTTPResponse(controlled)
 				if err != nil {
 					t.Fatal(err)
 				}

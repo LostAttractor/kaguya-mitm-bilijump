@@ -39,7 +39,7 @@ func readInterceptedRequest(request *plugin.Request) (interceptedRequest, *codec
 	default:
 		return interceptedRequest{}, nil
 	}
-	view, err := request.Body().Snapshot(64 << 10)
+	view, err := request.Body().Snapshot(r.Context(), 64<<10)
 	if err != nil {
 		view.Close()
 		return interceptedRequest{}, nil

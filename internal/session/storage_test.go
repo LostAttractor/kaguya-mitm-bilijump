@@ -35,7 +35,7 @@ func TestCookiePersistenceValidationAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.Put(cookieStorageKey, raw); err != nil {
+	if err := storage.Put(t.Context(), cookieStorageKey, raw); err != nil {
 		t.Fatal(err)
 	}
 	c := newTestCache(t, true, "", storage, nil)
@@ -47,7 +47,7 @@ func TestCookiePersistenceValidationAndExpiry(t *testing.T) {
 	}
 	c.state.sessions["192.0.2.1"] = credential{Cookie: "SESSDATA=valid", Seen: now.Add(-cookieTTL - time.Second)}
 	c.Close()
-	if _, err := storage.Get(cookieStorageKey); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := storage.Get(t.Context(), cookieStorageKey); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expired state was not removed: %v", err)
 	}
 }
@@ -58,7 +58,10 @@ type memoryStorage struct {
 	values map[string][]byte
 }
 
-func (s *memoryStorage) Get(key string) ([]byte, error) {
+func (s *memoryStorage) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	value, ok := s.values[key]
@@ -67,7 +70,10 @@ func (s *memoryStorage) Get(key string) ([]byte, error) {
 	}
 	return bytes.Clone(value), nil
 }
-func (s *memoryStorage) Put(key string, value []byte) error {
+func (s *memoryStorage) Put(ctx context.Context, key string, value []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.values == nil {
@@ -76,7 +82,10 @@ func (s *memoryStorage) Put(key string, value []byte) error {
 	s.values[key] = bytes.Clone(value)
 	return nil
 }
-func (s *memoryStorage) Delete(key string) error {
+func (s *memoryStorage) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.values, key)
@@ -100,12 +109,12 @@ type observedStorage struct {
 	beforePut           func()
 }
 
-func (s *observedStorage) Get(key string) ([]byte, error) {
+func (s *observedStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	s.gets.Add(1)
-	return s.Storage.Get(key)
+	return s.Storage.Get(ctx, key)
 }
 
-func (s *observedStorage) Put(key string, value []byte) error {
+func (s *observedStorage) Put(ctx context.Context, key string, value []byte) error {
 	s.puts.Add(1)
 	if s.beforePut != nil {
 		s.beforePut()
@@ -113,15 +122,15 @@ func (s *observedStorage) Put(key string, value []byte) error {
 	if s.fail.Load() {
 		return errors.New("private-session 192.0.2.1")
 	}
-	return s.Storage.Put(key, value)
+	return s.Storage.Put(ctx, key, value)
 }
 
-func (s *observedStorage) Delete(key string) error {
+func (s *observedStorage) Delete(ctx context.Context, key string) error {
 	s.deletes.Add(1)
 	if s.fail.Load() {
 		return errors.New("private-session 192.0.2.1")
 	}
-	return s.Storage.Delete(key)
+	return s.Storage.Delete(ctx, key)
 }
 
 func TestSharedCookieInvalidationAcrossGenerations(t *testing.T) {

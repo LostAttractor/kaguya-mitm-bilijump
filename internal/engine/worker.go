@@ -247,8 +247,11 @@ func (p *bilijump) cacheVictimLocked(key string) (string, bool) {
 	return oldest, oldest != ""
 }
 
-func (p *bilijump) Run(ctx context.Context, runtimeClient *http.Client) error {
-	// The Host activates each plugin once with its runtime client.
+func (p *bilijump) Run(ctx context.Context) error {
+	runtimeClient := p.httpClient
+	if runtimeClient == nil {
+		runtimeClient = http.DefaultClient
+	}
 	client := *runtimeClient
 	client.Jar = nil
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

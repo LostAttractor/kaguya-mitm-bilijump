@@ -39,7 +39,7 @@ func sharedHost(t *testing.T, pool *pluginhost.StatePool, base, id string, worke
 	if err != nil {
 		t.Fatal(err)
 	}
-	configured, err := pluginhost.Configure(map[string]plugin.Definition{"bilijump": {Configure: Configure, Resources: Resources}}, []plugin.Spec{{Type: "bilijump", ID: id, Config: sections[0]}})
+	configured, err := pluginhost.Configure(map[string]plugin.Definition{"bilijump": {Configure: Configure}}, []plugin.Spec{{Type: "bilijump", ID: id, Config: sections[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func sharedHost(t *testing.T, pool *pluginhost.StatePool, base, id string, worke
 	logger := log.New()
 	logger.SetOutput(io.Discard)
 	entry := log.NewEntry(logger)
-	h, err := mitm.Load(t.Context(), configured, mitm.Options{Authority: authority, HTTPClient: client, BodyMemory: testBodyMemory, Logger: entry}, plugin.Services{BaseDir: base, SharedStates: pool, Logger: entry}, previous)
+	h, err := mitm.Load(t.Context(), configured, mitm.Options{Authority: authority, BodyMemory: testBodyMemory, Logger: entry}, plugin.ResourceServices{BaseDir: base, Logger: entry}, plugin.RuntimeServices{BaseDir: base, SharedStates: pool, Logger: entry, HTTPClient: client}, previous)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,19 +295,23 @@ func TestSharedHostLateResultsMergeAndRestart(t *testing.T) {
 
 func TestSharedHostLeaseChainAndUnchangedReuse(t *testing.T) {
 	pool, base := sharedPool(t), t.TempDir()
-	aHost, a := sharedHost(t, pool, base, "personal", 1, nil, nil, "")
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected background request: %s", r.URL)
+		return nil, fmt.Errorf("no network in shared state fixture")
+	})}
+	aHost, a := sharedHost(t, pool, base, "personal", 1, nil, client, "")
 	startSharedHost(t, aHost)
 	selectTestCookie(a, "192.0.2.1", "SESSDATA=a")
-	bHost, b := sharedHost(t, pool, base, "personal", 2, aHost, nil, "")
+	bHost, b := sharedHost(t, pool, base, "personal", 2, aHost, client, "")
 	startSharedHost(t, bHost)
-	cHost, c := sharedHost(t, pool, base, "personal", 3, bHost, nil, "")
+	cHost, c := sharedHost(t, pool, base, "personal", 3, bHost, client, "")
 	startSharedHost(t, cHost)
 	if a == b || b == c || a == c {
 		t.Fatal("changed generations did not get separate plugin instances")
 	}
-	abandoned, _ := sharedHost(t, pool, base, "personal", 4, cHost, nil, "")
+	abandoned, _ := sharedHost(t, pool, base, "personal", 4, cHost, client, "")
 	closeSharedHost(t, abandoned)
-	reusedHost, reused := sharedHost(t, pool, base, "personal", 3, cHost, nil, "")
+	reusedHost, reused := sharedHost(t, pool, base, "personal", 3, cHost, client, "")
 	if reused != c {
 		t.Fatal("unchanged configuration did not reuse its instance")
 	}
@@ -327,7 +331,7 @@ func TestSharedHostLeaseChainAndUnchangedReuse(t *testing.T) {
 	}
 	closeSharedHost(t, reusedHost)
 	// Removal releases every host; re-adding must restore the final snapshot.
-	addedHost, added := sharedHost(t, pool, base, "personal", 1, nil, nil, "")
+	addedHost, added := sharedHost(t, pool, base, "personal", 1, nil, client, "")
 	startSharedHost(t, addedHost)
 	if added == reused || selectTestCookie(added, "192.0.2.1") != "SESSDATA=latest" {
 		t.Fatal("remove/re-add failed to restore the last lease's state")

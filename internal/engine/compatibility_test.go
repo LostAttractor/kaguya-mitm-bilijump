@@ -26,6 +26,7 @@ import (
 	mitmca "github.com/daeuniverse/dae/component/ca"
 	"github.com/daeuniverse/dae/component/mitm"
 	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/pkg/config_parser"
 	"github.com/daeuniverse/dae/plugins/surge"
 )
 
@@ -33,28 +34,36 @@ func TestRoutingPrerequisitesMatchSurgeModule(t *testing.T) {
 	// The upstream module intentionally rejects alternate API hosts instead
 	// of including them in MITM. Keep the native plugin's prerequisite policy
 	// aligned with the independently parsed sgmodule, without other ad rules.
-	module, err := surge.Parse(`[Rule]
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "prereq.sgmodule"), []byte(`[Rule]
 DOMAIN,api.biliapi.com,REJECT,pre-matching,extended-matching
 DOMAIN,app.biliapi.com,REJECT,pre-matching,extended-matching
 DOMAIN,api.biliapi.net,REJECT,pre-matching,extended-matching
 DOMAIN,app.biliapi.net,REJECT,pre-matching,extended-matching
 [MITM]
 hostname = grpc.biliapi.net, app.bilibili.com, api.bilibili.com, www.bilibili.com
-`, nil)
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sections, err := config_parser.Parse(`surge { module { prereq: 'file:prereq.sgmodule' } }`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine, err := surge.NewEngine(surge.EngineOptions{BodyMemory: testBodyMemory, Modules: []*surge.Module{module}, MaxBodySize: biliwire.MaxBody, MaxConcurrentScripts: 1, ScriptTimeout: time.Second})
+	configured, err := surge.Configure(plugin.Spec{ID: "surge", Type: "surge", Config: sections[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, want := newTestPlugin(t, testConfig(t)).Plan(), engine.Plan()
+	prepared, err := configured.Prepare(context.Background(), plugin.ResourceServices{BaseDir: dir, HTTPClient: http.DefaultClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, want := plan(), prepared.Plan
 	// The native implementation can now answer from its danmaku cache, so it
 	// must run before routing even though the capture domains remain identical.
-	if got.Scopes[0].PreserveRoute {
+	if got.HTTP[0].PreserveRoute {
 		t.Fatal("cached responses were declared unable to answer locally")
 	}
-	want.Scopes[0].PreserveRoute = false
+	want.HTTP[0].PreserveRoute = false
 	// The host annotates Surge rules with source locations for diagnostics;
 	// these do not affect routing or capture semantics.
 	for _, rule := range want.EarlyRoutes {
@@ -92,7 +101,7 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 					startWorker(t, p, fixtureClient(t, func(*http.Request) (*http.Response, error) {
 						return modelResponse(`{"ads":[{"start_time":10,"end_time":20}]}`), nil
 					}, nil))
-					host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p})
+					host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p, Plan: plan()})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -217,7 +226,7 @@ func TestDanmakuCacheThroughPublicHost(t *testing.T) {
 		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
 			const hostname = "grpc.biliapi.net"
 			p := newTestPlugin(t, testConfig(t))
-			host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p})
+			host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p, Plan: plan()})
 			if err != nil {
 				t.Fatal(err)
 			}

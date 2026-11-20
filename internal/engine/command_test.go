@@ -14,7 +14,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/client/plugincli"
 	"github.com/daeuniverse/dae/pkg/clitable"
 	"github.com/jedib0t/go-pretty/v6/text"
 )
@@ -30,8 +30,8 @@ func (w *failFirstWrite) Write(p []byte) (int, error) {
 }
 
 func TestStatusPropagatesOutputFailure(t *testing.T) {
-	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", State: "active", Details: json.RawMessage(`{}`)}}}, nil
+	services := plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "bilijump", State: "active", Details: json.RawMessage(`{}`)}}}, nil
 	}}
 	for _, args := range [][]string{{}, {"--json"}} {
 		command := Commands(services)[0]
@@ -60,8 +60,8 @@ func TestStatusAdIntervalsAndTableLayout(t *testing.T) {
 		]
 	}`)
 	details = json.RawMessage(strings.ReplaceAll(string(details), "FUTURE", time.Now().Add(time.Minute).Format(time.RFC3339)))
-	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", State: "active", Type: "bilijump", Details: details}}}, nil
+	services := plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "bilijump", State: "active", Type: "bilijump", Details: details}}}, nil
 	}}
 	command := Commands(services)[0]
 	var output bytes.Buffer
@@ -149,8 +149,8 @@ func TestStatusColorSectionWidthAndSanitization(t *testing.T) {
 			{"bvid":"BV1bb","cid":2,"state":"retry_wait","stage":"model","transcript_source":"cloudflare","transcript_cached":true,"attempt":2,"retry_at":"2099-01-01T00:00:00Z","error":"model: \u001b[31mboom\u001b[0m","title":"普通标题"}
 		]
 	}`)
-	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "personal", State: "active", Type: "bilijump", Details: details}}}, nil
+	services := plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "personal", State: "active", Type: "bilijump", Details: details}}}, nil
 	}}
 
 	// Plain non-TTY auto mode emits section headers, aligned (cached), and zero ANSI escapes.
@@ -236,8 +236,8 @@ func TestStatusColorSectionWidthAndSanitization(t *testing.T) {
 func TestStatusDisabledAndMissingAdminDetails(t *testing.T) {
 	for _, rawDetails := range []json.RawMessage{nil, json.RawMessage("  "), json.RawMessage("null")} {
 		// Disabled instance with empty/null details renders cleanly without failing.
-		disabledCmd := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-			return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "off", Type: "bilijump", Enabled: false, State: "disabled", Details: rawDetails}}}, nil
+		disabledCmd := Commands(plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+			return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "off", Type: "bilijump", Enabled: false, State: "disabled", Details: rawDetails}}}, nil
 		}})[0]
 		var out bytes.Buffer
 		disabledCmd.SetOut(&out)
@@ -249,13 +249,24 @@ func TestStatusDisabledAndMissingAdminDetails(t *testing.T) {
 		}
 
 		// Enabled instance with empty/null details returns administrator-access hint.
-		enabledCmd := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-			return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "on", Type: "bilijump", Enabled: true, State: "active", Details: rawDetails}}}, nil
+		enabledCmd := Commands(plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+			return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "on", Type: "bilijump", Enabled: true, State: "active", Details: rawDetails}}}, nil
 		}})[0]
 		enabledCmd.SetOut(io.Discard)
 		enabledCmd.SetErr(io.Discard)
 		if err := enabledCmd.Execute(); err == nil || !strings.Contains(err.Error(), "administrator access") {
 			t.Fatalf("enabled details=%q error = %v, want administrator access hint", rawDetails, err)
 		}
+	}
+
+	// bilijump status does not register -v/--verbose and handles nil Status cleanly.
+	offlineCmd := Commands(plugincli.Services{})[0]
+	if offlineCmd.Flags().Lookup("verbose") != nil || offlineCmd.Flags().ShorthandLookup("v") != nil {
+		t.Fatal("bilijump status should not register -v/--verbose")
+	}
+	offlineCmd.SetOut(io.Discard)
+	offlineCmd.SetErr(io.Discard)
+	if err := offlineCmd.Execute(); err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Fatalf("offline bilijump status err = %v, want unavailable error", err)
 	}
 }

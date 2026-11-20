@@ -4,6 +4,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"math"
 	"net/http"
 	"slices"
@@ -106,7 +107,11 @@ type responseBackup struct {
 
 // After ReadResponse the body is replayable and the upstream trailers are complete.
 func backupResponse(response *plugin.Response) *responseBackup {
-	raw, err := response.Body().Snapshot(biliwire.MaxBody)
+	ctx := context.Background()
+	if response.Head.Request != nil {
+		ctx = response.Head.Request.Context()
+	}
+	raw, err := response.Body().Snapshot(ctx, biliwire.MaxBody)
 	if err != nil {
 		raw.Close()
 		return nil
@@ -121,7 +126,7 @@ func (b *responseBackup) restore(response *plugin.Response) {
 	// Only the provisional memory body is closed; upstream is already closed.
 	_ = response.Body().Replace(b.raw)
 	*response.Head = b.head
-	response.SetDelivery(b.delivery)
+	_ = response.SetDelivery(b.delivery)
 }
 
 // ViewProgress only consumes existing results. It never queues recognition,

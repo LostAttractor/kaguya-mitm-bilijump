@@ -14,7 +14,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/client/plugincli"
 )
 
 func TestTaskDetailsKeepDiagnosticsWithSharedAdvice(t *testing.T) {
@@ -147,8 +147,8 @@ func TestReportGroupsConflictingVideoContexts(t *testing.T) {
 			t.Fatalf("context diagnostics leaked %s", secret)
 		}
 	}
-	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: detail}}}, nil
+	services := plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: detail}}}, nil
 	}}
 	command := Commands(services)[0]
 	var output bytes.Buffer

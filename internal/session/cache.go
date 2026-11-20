@@ -5,8 +5,6 @@ package session
 
 import (
 	"context"
-	"errors"
-	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -82,25 +80,14 @@ func New(ctx context.Context, capture bool, configured string, storage plugin.St
 	if !capture {
 		storage = nil
 	}
-	build := func() (io.Closer, error) {
+	if storage == nil {
+		shared = nil
+	}
+	s, release, err := plugin.AcquireSharedState(ctx, shared, "cookies", func() (*state, error) {
 		return &state{storage: storage, sessions: make(map[string]credential)}, nil
-	}
-	var resource io.Closer
-	var release func() error
-	if storage != nil && shared != nil {
-		var err error
-		resource, release, err = shared.Acquire(ctx, "cookies", build)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		resource, _ = build()
-		release = resource.Close
-	}
-	s, ok := resource.(*state)
-	if !ok {
-		_ = release()
-		return nil, errors.New("incompatible shared Cookie state")
+	})
+	if err != nil {
+		return nil, err
 	}
 	c := &Cache{capture: capture, configured: configured, log: logger, state: s}
 	c.close = sync.OnceFunc(func() {

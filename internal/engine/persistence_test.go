@@ -23,7 +23,7 @@ func newPersistencePlugin(t *testing.T, storage plugin.Storage, shared plugin.Sh
 	t.Helper()
 	conf := testConfig(t)
 	conf.CacheFile, conf.Workers = path, 1
-	p, err := newPlugin(t.Context(), conf, plugin.Services{Storage: storage, SharedStates: shared, BodyMemory: testBodyMemory})
+	p, err := newPlugin(t.Context(), conf, plugin.RuntimeServices{Storage: storage, SharedStates: shared, BodyMemory: testBodyMemory})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,13 +36,13 @@ func startPersistenceRun(t *testing.T, p *bilijump) (context.CancelFunc, <-chan 
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	p.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		t.Errorf("unexpected persistence-test request: %s", r.URL)
 		return nil, fmt.Errorf("persistence test has no network")
 	})}
 	go func() {
 		defer close(done)
-		if err := p.Run(ctx, client); err != nil {
+		if err := p.Run(ctx); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -88,7 +88,7 @@ func requirePersistenceResults(t *testing.T, path string, want map[string]float6
 
 func requirePersistenceCookies(t *testing.T, storage plugin.Storage, want map[string]string) {
 	t.Helper()
-	raw, err := storage.Get(cookieStorageKey)
+	raw, err := storage.Get(t.Context(), cookieStorageKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,14 +259,14 @@ type persistenceCountingStorage struct {
 	gets, puts atomic.Int64
 }
 
-func (s *persistenceCountingStorage) Get(key string) ([]byte, error) {
+func (s *persistenceCountingStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	s.gets.Add(1)
-	return s.Storage.Get(key)
+	return s.Storage.Get(ctx, key)
 }
 
-func (s *persistenceCountingStorage) Put(key string, raw []byte) error {
+func (s *persistenceCountingStorage) Put(ctx context.Context, key string, raw []byte) error {
 	s.puts.Add(1)
-	return s.Storage.Put(key, raw)
+	return s.Storage.Put(ctx, key, raw)
 }
 
 func TestPersistenceRunSharedGenerationsCoalesceRevisions(t *testing.T) {

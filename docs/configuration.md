@@ -359,13 +359,13 @@ Inspects Chronos descriptors in `bilibili.app.view.v1.View/ViewProgress` and `bi
 
 ### Persistence (`persist_cookie`)
 
-`persist_cookie` defaults to `true` and stores captured logins via `plugin.Services.Storage`:
+`persist_cookie` defaults to `true` and stores captured logins via `plugin.RuntimeServices.Storage`:
 
 - **Storage path**: `/var/lib/dae/plugins/state/bilijump/cookies.json` for the default instance, or `/var/lib/dae/plugins/state/bilijump@personal/cookies.json` for an instance named `personal`. `DAE_LOCATION_CACHE` replaces `/var/lib/dae`; special names are URL-path-escaped (including `@`). Adding or removing other instances does not change existing paths.
 - **Format**: Unencrypted versioned JSON containing source IPs, allowlisted Cookies, and last capture time (file mode `0600`, new directories `0700`). Never writes explicit `cookie`/`cookie_env`, unknown-source Cookies, or statistics.
 - **Lifecycle and maintenance**: Independent **1-second** coalesced background save path (separate from the result cache); deletes the file on final flush if empty. Disk restore runs once on first use of shared state; preparing a configuration neither reads disk nor mutates shared state.
 - **Failure and shutdown behavior**: Runtime save failures retain the in-memory truth with a pending flag and keep retrying. Final save errors log a diagnostic without failing `dae` shutdown/reload. Corrupt, unreadable, or unknown-version files are ignored and overwritten on the next valid save (so a logout during failed restore is not undone). Shutdown waits for in-flight synchronous I/O with no hard deadline; abrupt exits or persistent disk errors can lose unsaved updates, including logouts.
-- **Disabling**: `persist_cookie: false` keeps captures in instance memory only; `capture_cookie: false` disables both capture and disk restore (neither joins cross-generation persistent Cookie sharing or touches the file). Calling `Configure` directly without `Services.Storage` uses memory; without `Services.SharedStates` disables cross-generation sharing. Delete the JSON file manually after disabling to wipe old state.
+- **Disabling**: `persist_cookie: false` keeps captures in instance memory only; `capture_cookie: false` disables both capture and disk restore (neither joins cross-generation persistent Cookie sharing or touches the file). Calling `Build` directly without `RuntimeServices.Storage` uses memory; without `RuntimeServices.SharedStates` disables cross-generation sharing. Delete the JSON file manually after disabling to wipe old state.
 
 ### Credential selection and invalidation
 

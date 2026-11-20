@@ -17,34 +17,34 @@ import (
 )
 
 type config struct {
-	APIURL           string        `mapstructure:"api_url"`
-	APIKey           string        `mapstructure:"api_key"`
-	APIKeyEnv        string        `mapstructure:"api_key_env"`
-	Model            string        `mapstructure:"model"`
-	ASRProvider      string        `mapstructure:"asr_provider"`
-	ASRAPIURL        string        `mapstructure:"asr_api_url"`
-	ASRAPIKey        string        `mapstructure:"asr_api_key"`
-	ASRAPIKeyEnv     string        `mapstructure:"asr_api_key_env"`
-	ASRModel         string        `mapstructure:"asr_model"`
-	ASRMaxAudioBytes int           `mapstructure:"asr_max_audio_bytes" default:"25165824"`
-	Cookie           string        `mapstructure:"cookie"`
-	CookieEnv        string        `mapstructure:"cookie_env"`
-	CaptureCookie    bool          `mapstructure:"capture_cookie" default:"true"`
-	PersistCookie    bool          `mapstructure:"persist_cookie" default:"true"`
-	CloudCache       bool          `mapstructure:"cloud_cache" default:"true"`
-	CloudWriteback   bool          `mapstructure:"cloud_writeback"`
-	CloudAPIURL      string        `mapstructure:"cloud_api_url" default:"https://api.cloudflare.com/client/v4/accounts/34c49ed8e1d2bd41c330fb65de4c5890/d1/database/c1ad567a-2375-49b4-83e2-d1de52a0902f/query"`
-	CloudAPIKey      string        `mapstructure:"cloud_api_key"`
-	CloudAPIKeyEnv   string        `mapstructure:"cloud_api_key_env"`
-	CloudTimeout     time.Duration `mapstructure:"cloud_timeout" default:"3s"`
-	CacheFile        string        `mapstructure:"cache_file"`
-	WaitTimeout      time.Duration `mapstructure:"wait_timeout"`
-	TaskTimeout      time.Duration `mapstructure:"task_timeout" default:"120s"`
-	CacheTTL         time.Duration `mapstructure:"cache_ttl" default:"24h"`
-	RetryAfter       time.Duration `mapstructure:"retry_after" default:"1m"`
-	Workers          int           `mapstructure:"workers" default:"2"`
-	QueueSize        int           `mapstructure:"queue_size" default:"32"`
-	CacheEntries     int           `mapstructure:"cache_entries" default:"512"`
+	APIURL           string        `plugin:"api_url"`
+	APIKey           string        `plugin:"api_key"`
+	APIKeyEnv        string        `plugin:"api_key_env"`
+	Model            string        `plugin:"model"`
+	ASRProvider      string        `plugin:"asr_provider"`
+	ASRAPIURL        string        `plugin:"asr_api_url"`
+	ASRAPIKey        string        `plugin:"asr_api_key"`
+	ASRAPIKeyEnv     string        `plugin:"asr_api_key_env"`
+	ASRModel         string        `plugin:"asr_model"`
+	ASRMaxAudioBytes int           `plugin:"asr_max_audio_bytes" default:"25165824"`
+	Cookie           string        `plugin:"cookie"`
+	CookieEnv        string        `plugin:"cookie_env"`
+	CaptureCookie    bool          `plugin:"capture_cookie" default:"true"`
+	PersistCookie    bool          `plugin:"persist_cookie" default:"true"`
+	CloudCache       bool          `plugin:"cloud_cache" default:"true"`
+	CloudWriteback   bool          `plugin:"cloud_writeback"`
+	CloudAPIURL      string        `plugin:"cloud_api_url" default:"https://api.cloudflare.com/client/v4/accounts/34c49ed8e1d2bd41c330fb65de4c5890/d1/database/c1ad567a-2375-49b4-83e2-d1de52a0902f/query"`
+	CloudAPIKey      string        `plugin:"cloud_api_key"`
+	CloudAPIKeyEnv   string        `plugin:"cloud_api_key_env"`
+	CloudTimeout     time.Duration `plugin:"cloud_timeout" default:"3s"`
+	CacheFile        string        `plugin:"cache_file"`
+	WaitTimeout      time.Duration `plugin:"wait_timeout"`
+	TaskTimeout      time.Duration `plugin:"task_timeout" default:"120s"`
+	CacheTTL         time.Duration `plugin:"cache_ttl" default:"24h"`
+	RetryAfter       time.Duration `plugin:"retry_after" default:"1m"`
+	Workers          int           `plugin:"workers" default:"2"`
+	QueueSize        int           `plugin:"queue_size" default:"32"`
+	CacheEntries     int           `plugin:"cache_entries" default:"512"`
 }
 
 func parseConfig(section *config_parser.Section) (config, error) {

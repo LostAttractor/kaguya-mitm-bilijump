@@ -365,7 +365,9 @@ func TestProgressChapterCloseRollback(t *testing.T) {
 				}}
 				head.Body = probe
 				response := plugin.NewResponse(head, p.budget)
-				response.SetDelivery(plugin.DeliveryStreaming)
+				if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
+					t.Fatal(err)
+				}
 				original := *head
 				original.Header, original.Trailer = head.Header.Clone(), head.Trailer.Clone()
 				original.TransferEncoding = slices.Clone(head.TransferEncoding)

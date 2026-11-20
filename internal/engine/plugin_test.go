@@ -77,7 +77,7 @@ func newTestPlugin(t *testing.T, conf config) *bilijump {
 	if err := conf.validate(); err != nil {
 		t.Fatal(err)
 	}
-	p, err := newPlugin(t.Context(), conf, plugin.Services{BodyMemory: testBodyMemory})
+	p, err := newPlugin(t.Context(), conf, plugin.RuntimeServices{BodyMemory: testBodyMemory})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,9 +87,10 @@ func newTestPlugin(t *testing.T, conf config) *bilijump {
 
 func startWorker(t *testing.T, p *bilijump, client *http.Client) func() {
 	t.Helper()
+	p.httpClient = client
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- p.Run(ctx, client) }()
+	go func() { done <- p.Run(ctx) }()
 	stop := sync.OnceFunc(func() {
 		cancel()
 		select {
@@ -329,10 +330,10 @@ func callMobile(t *testing.T, p *bilijump, r *http.Request, next func(*http.Requ
 
 func callHTTP(t *testing.T, p *bilijump, flow plugin.Flow, raw *http.Request, next func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	t.Helper()
-	request := plugin.NewRequest(raw, p.budget)
+	request, forward := plugin.NewHostRequest(raw, plugin.RequestOptions{Budget: p.budget})
 	defer request.Body().Close()
 	handler := p.Wrap(flow, func(e *plugin.Exchange) (*plugin.Response, error) {
-		wire, err := e.Request.Forward()
+		wire, err := forward()
 		if err != nil {
 			return nil, err
 		}
@@ -346,7 +347,7 @@ func callHTTP(t *testing.T, p *bilijump, flow plugin.Flow, raw *http.Request, ne
 	if err != nil {
 		return nil, err
 	}
-	wire, _, err := response.TakeHTTP()
+	wire, _, err := plugin.TakeHTTPResponse(response)
 	if err != nil {
 		response.Close()
 	}
@@ -355,7 +356,7 @@ func callHTTP(t *testing.T, p *bilijump, flow plugin.Flow, raw *http.Request, ne
 
 func takeResponse(t *testing.T, response *plugin.Response) *http.Response {
 	t.Helper()
-	wire, _, err := response.TakeHTTP()
+	wire, _, err := plugin.TakeHTTPResponse(response)
 	if err != nil {
 		t.Fatal(err)
 	}

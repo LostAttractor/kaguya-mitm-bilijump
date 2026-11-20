@@ -9,14 +9,14 @@ import (
 	"testing"
 
 	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/client/plugincli"
 )
 
 func TestStatusSnapshotWithoutInstances(t *testing.T) {
 	snapshot := api.PluginStatus{BufferMemory: api.BufferMemoryStatus{
 		Limit: 4096, Used: 128, Peak: 256, Denied: 2,
 	}}
-	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+	services := plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
 		return snapshot, nil
 	}}
 	for _, asJSON := range []bool{false, true} {
@@ -46,8 +46,8 @@ func TestStatusSnapshotWithoutInstances(t *testing.T) {
 
 func TestStatusJSONRetainsProcessMemory(t *testing.T) {
 	memory := api.BufferMemoryStatus{Limit: 4096, Used: 128, Peak: 256, Denied: 2}
-	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-		return api.PluginStatus{BufferMemory: memory, Plugins: []plugin.InstanceStatus{{ID: "test"}}}, nil
+	services := plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{BufferMemory: memory, Plugins: []api.PluginInstanceStatus{{ID: "test"}}}, nil
 	}}
 	command := Commands(services)[0]
 	command.SetArgs([]string{"--json"})

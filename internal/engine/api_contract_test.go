@@ -125,9 +125,11 @@ func TestObservedPlayerHTTPBudgetReplay(t *testing.T) {
 			r, _ := http.NewRequestWithContext(t.Context(), "GET", "https://api.bilibili.com/x/player/wbi/v2?aid=100&cid=200", nil)
 			response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {tc.encoding}, "Etag": {"original"}}, Body: io.NopCloser(bytes.NewReader(raw))}, p.budget)
 			defer response.Close()
-			response.SetDelivery(plugin.DeliveryStreaming)
+			if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
+				t.Fatal(err)
+			}
 			p.observePlayer("client", "", r, response)
-			wire, delivery, err := response.TakeHTTP()
+			wire, delivery, err := plugin.TakeHTTPResponse(response)
 			if err != nil {
 				t.Fatal(err)
 			}

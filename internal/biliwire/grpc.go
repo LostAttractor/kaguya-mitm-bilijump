@@ -19,12 +19,13 @@ func ReadResponse(response *plugin.Response) (*codec.Message, bool) {
 	if response == nil || response.Head.StatusCode != http.StatusOK || !IsGRPC(response.Head.Header) {
 		return nil, false
 	}
-	view, err := response.Body().Snapshot(MaxBody)
+	ctx := responseContext(response)
+	view, err := response.Body().Snapshot(ctx, MaxBody)
 	if err != nil {
 		view.Close()
 		return nil, false
 	}
-	message, err := ReadMessage(responseContext(response), view, response.Head.Header)
+	message, err := ReadMessage(ctx, view, response.Head.Header)
 	if err != nil {
 		return nil, false
 	}
@@ -45,7 +46,9 @@ func WriteResponse(response *plugin.Response, budget *membuffer.Budget, payload 
 		return false
 	}
 	defer output.Close()
-	response.Body().Replace(output)
+	if err := response.Body().Replace(output); err != nil {
+		return false
+	}
 	response.Head.Header.Del("Grpc-Encoding")
 	response.Head.Header.Set("Cache-Control", "private, no-store")
 	return true

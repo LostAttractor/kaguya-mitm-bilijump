@@ -21,6 +21,7 @@ import (
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"example.com/dae-mitm-bilijump/internal/timeline"
 	"github.com/daeuniverse/dae/api"
+	"github.com/daeuniverse/dae/client/plugincli"
 	"github.com/daeuniverse/dae/component/plugin"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
@@ -415,8 +416,8 @@ func TestDanmakuStatusContextsAndCLI(t *testing.T) {
 		t.Fatal("mutable report data shared")
 	}
 	details, _ := json.Marshal(p.Report())
-	services := plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", State: "active", Details: details}}}, nil
+	services := plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "bilijump", State: "active", Details: details}}}, nil
 	}}
 	command := Commands(services)[0]
 	var output bytes.Buffer

@@ -429,7 +429,9 @@ func TestDanmakuCloseRollback(t *testing.T) {
 				Header:  http.Header{"Content-Type": {"application/grpc"}, "Content-Encoding": {"gzip"}, "Grpc-Encoding": {"gzip"}, "Etag": {"original"}},
 				Trailer: http.Header{"Grpc-Status": {"0"}, "Digest": {"keep"}}}
 			response := plugin.NewResponse(head, p.budget)
-			response.SetDelivery(plugin.DeliveryStreaming)
+			if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
+				t.Fatal(err)
+			}
 			original := *head
 			original.Header, original.Trailer, original.TransferEncoding = head.Header.Clone(), head.Trailer.Clone(), slices.Clone(head.TransferEncoding)
 			delivered, owner := p.processDanmaku(r, response, interceptedRequest{video: video, danmaku: request}, time.Now(), key, progress, [32]byte{})

@@ -111,7 +111,9 @@ func TestReadResponseUnaryBudgetAndReplay(t *testing.T) {
 			header.Set("Etag", "original")
 			response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: header.Clone(), Body: io.NopCloser(bytes.NewReader(tc.raw))}, budget)
 			defer response.Close()
-			response.SetDelivery(plugin.DeliveryStreaming)
+			if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
+				t.Fatal(err)
+			}
 			message, ok := ReadResponse(response)
 			defer message.Close()
 			if ok != tc.ok || (message != nil) != ok {
@@ -120,7 +122,7 @@ func TestReadResponseUnaryBudgetAndReplay(t *testing.T) {
 			if tc.denied && budget.Status().Denied == 0 {
 				t.Fatal("expected shared budget admission failure")
 			}
-			wire, delivery, err := response.TakeHTTP()
+			wire, delivery, err := plugin.TakeHTTPResponse(response)
 			if err != nil {
 				t.Fatal(err)
 			}

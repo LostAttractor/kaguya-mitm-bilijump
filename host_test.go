@@ -13,6 +13,7 @@ import (
 
 	bilijump "example.com/dae-mitm-bilijump"
 	"github.com/daeuniverse/dae/api"
+	"github.com/daeuniverse/dae/client/plugincli"
 	mitmca "github.com/daeuniverse/dae/component/ca"
 	"github.com/daeuniverse/dae/component/mitm"
 	"github.com/daeuniverse/dae/component/plugin"
@@ -48,10 +49,10 @@ func TestPublicHostComposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := configured.LoadResources(t.Context(), plugin.Services{}); err != nil {
+	if _, err := configured.LoadResources(t.Context(), plugin.ResourceServices{}); err != nil {
 		t.Fatalf("static plan preparation required live services: %v", err)
 	}
-	host, err := mitm.Load(t.Context(), configured, mitm.Options{Authority: authority}, plugin.Services{BaseDir: dir, PrepareClient: client}, nil)
+	host, err := mitm.Load(t.Context(), configured, mitm.Options{Authority: authority}, plugin.ResourceServices{BaseDir: dir, HTTPClient: client}, plugin.RuntimeServices{BaseDir: dir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestPublicHostComposition(t *testing.T) {
 	if snapshot := host.Status(); len(snapshot.Plugins) != 1 || snapshot.Plugins[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPRequest || host.Match("model.test", 443) != mitm.HTTPBypass {
 		t.Fatal("external plugin was not composed correctly")
 	}
-	commands := bilijump.Plugin.Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
+	commands := bilijump.Plugin.Commands(plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
 		return host.Status(), nil
 	}})
 	if len(commands) != 1 || commands[0].Name() != "status" {

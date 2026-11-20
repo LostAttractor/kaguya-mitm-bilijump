@@ -14,7 +14,7 @@ import (
 
 	"example.com/dae-mitm-bilijump/internal/biliwire"
 	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/component/plugin"
+	"github.com/daeuniverse/dae/client/plugincli"
 )
 
 func runStatusCommand(t *testing.T, snapshot report, asJSON bool) string {
@@ -23,8 +23,8 @@ func runStatusCommand(t *testing.T, snapshot report, asJSON bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := Commands(plugin.CommandServices{Status: func(context.Context) (api.PluginStatus, error) {
-		return api.PluginStatus{Plugins: []plugin.InstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: details}}}, nil
+	command := Commands(plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
+		return api.PluginStatus{Plugins: []api.PluginInstanceStatus{{ID: "bilijump", Type: "bilijump", State: "active", Details: details}}}, nil
 	}})[0]
 	if asJSON {
 		command.SetArgs([]string{"--json"})

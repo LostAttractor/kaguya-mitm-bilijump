@@ -144,7 +144,7 @@ func TestPlaybackMetadataAvoidsRejectedWebLookup(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			conf := testConfig(t)
 			p := newTestPlugin(t, conf)
-			plan := p.Plan()
+			beforePlan := plan()
 			observeViewForTest(t, p, biliwire.AppendNumber(nil, 1, 100), viewMetadataFixture(100))
 			if len(p.queue) != 0 {
 				t.Fatal("observing View enqueued unplayed pages")
@@ -173,7 +173,7 @@ func TestPlaybackMetadataAvoidsRejectedWebLookup(t *testing.T) {
 			if !hasCue(t, callMobile(t, p, dmRequest(context.Background(), 200, 1), nil)) {
 				t.Fatal("metadata reuse failed to deliver normal airborne cue")
 			}
-			if !reflect.DeepEqual(plan, p.Plan()) {
+			if !reflect.DeepEqual(beforePlan, plan()) {
 				t.Fatal("metadata reuse changed capture plan")
 			}
 		})

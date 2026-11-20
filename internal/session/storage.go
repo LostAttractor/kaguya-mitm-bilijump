@@ -3,6 +3,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"io/fs"
@@ -29,7 +30,7 @@ func (s *state) loadLocked() bool {
 	if s.storage == nil {
 		return false
 	}
-	raw, err := s.storage.Get(cookieStorageKey)
+	raw, err := s.storage.Get(context.Background(), cookieStorageKey)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
@@ -106,12 +107,12 @@ func (s *state) flushLocked() (err error, firstFailure bool) {
 	s.mu.Unlock()
 
 	if len(snapshot.Sessions) == 0 {
-		err = s.storage.Delete(cookieStorageKey)
+		err = s.storage.Delete(context.Background(), cookieStorageKey)
 	} else {
 		var raw []byte
 		raw, err = json.Marshal(snapshot)
 		if err == nil {
-			err = s.storage.Put(cookieStorageKey, raw)
+			err = s.storage.Put(context.Background(), cookieStorageKey, raw)
 		}
 	}
 	s.mu.Lock()

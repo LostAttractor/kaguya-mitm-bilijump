@@ -38,7 +38,7 @@ func BenchmarkUnaryCodec(b *testing.B) {
 					b.Fatal("unary write failed")
 				}
 				message.Close()
-				out, _, err := response.TakeHTTP()
+				out, _, err := plugin.TakeHTTPResponse(response)
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -85,25 +85,12 @@ func openResultCache(ctx context.Context, path string, shared plugin.SharedState
 	if err != nil {
 		return nil, errors.New("invalid cache file path")
 	}
-	build := func() (io.Closer, error) {
+	cache, release, err := plugin.AcquireSharedState(ctx, shared, "results:"+path, func() (*resultCache, error) {
 		return &resultCache{path: path, log: logger, entries: make(map[string]*resultRecord),
 			active: make(map[*resultCacheLease]int), write: writeCache}, nil
-	}
-	var value io.Closer
-	var release func() error
-	if shared == nil {
-		value, _ = build()
-		release = value.Close
-	} else {
-		value, release, err = shared.Acquire(ctx, "results:"+path, build)
-		if err != nil {
-			return nil, err
-		}
-	}
-	cache, ok := value.(*resultCache)
-	if !ok {
-		_ = release()
-		return nil, errors.New("incompatible shared result cache")
+	})
+	if err != nil {
+		return nil, err
 	}
 	lease := &resultCacheLease{state: cache, limit: limit, ttl: ttl}
 	lease.close = sync.OnceValue(func() error {

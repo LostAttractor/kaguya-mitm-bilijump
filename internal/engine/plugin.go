@@ -7,12 +7,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"path/filepath"
 	"sync"
 
 	"example.com/dae-mitm-bilijump/internal/session"
 	"github.com/daeuniverse/dae/component/plugin"
-	"github.com/daeuniverse/dae/pkg/config_parser"
 	"github.com/daeuniverse/dae/pkg/membuffer"
 	log "github.com/sirupsen/logrus"
 )
@@ -23,27 +23,31 @@ var (
 	_ io.Closer         = (*bilijump)(nil)
 )
 
-// Configure validates settings once and returns a factory for isolated instances.
-func Configure(spec plugin.Spec) (plugin.Factory, error) {
+// Configure validates settings once and returns a static configuration for isolated instances.
+func Configure(spec plugin.Spec) (plugin.Configured, error) {
 	conf, err := parseConfig(spec.Config)
 	if err != nil {
-		return nil, err
+		return plugin.Configured{}, err
 	}
 	if err := conf.validate(); err != nil {
-		return nil, err
+		return plugin.Configured{}, err
 	}
-	return func(ctx context.Context, services plugin.Services) (plugin.Plugin, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if services.BodyMemory == nil {
-			return nil, errors.New("body memory budget is required")
-		}
-		local := conf
-		if local.CacheFile != "" && !filepath.IsAbs(local.CacheFile) {
-			local.CacheFile = filepath.Join(services.BaseDir, local.CacheFile)
-		}
-		return newPlugin(ctx, local, services)
+	return plugin.Configured{
+		Config: conf,
+		Plan:   plan(),
+		Build: func(ctx context.Context, services plugin.RuntimeServices) (plugin.Plugin, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if services.BodyMemory == nil {
+				return nil, errors.New("body memory budget is required")
+			}
+			local := conf
+			if local.CacheFile != "" && !filepath.IsAbs(local.CacheFile) {
+				local.CacheFile = filepath.Join(services.BaseDir, local.CacheFile)
+			}
+			return newPlugin(ctx, local, services)
+		},
 	}, nil
 }
 
@@ -57,6 +61,7 @@ const (
 type bilijump struct {
 	conf         config
 	log          *log.Entry
+	httpClient   *http.Client
 	cloud        cloudStatus
 	api          biliAPIStatus
 	apiGate      chan struct{}
@@ -75,7 +80,7 @@ type bilijump struct {
 	chronosWarnings []string
 }
 
-func newPlugin(ctx context.Context, conf config, services plugin.Services) (*bilijump, error) {
+func newPlugin(ctx context.Context, conf config, services plugin.RuntimeServices) (*bilijump, error) {
 	storage := services.Storage
 	if !conf.CaptureCookie || !conf.PersistCookie {
 		storage = nil
@@ -90,7 +95,7 @@ func newPlugin(ctx context.Context, conf config, services plugin.Services) (*bil
 		return nil, err
 	}
 	p := &bilijump{
-		conf: conf, log: services.Logger, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
+		conf: conf, log: services.Logger, httpClient: services.HTTPClient, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
 		cookies: cookies, results: results, budget: services.BodyMemory,
 	}
 	p.apiGate = make(chan struct{}, 1)
@@ -113,27 +118,17 @@ func (p *bilijump) Close() error {
 	return nil
 }
 
-// Resources declares routing and capture without opening persistent state.
-func Resources(context.Context, plugin.Spec, plugin.Services) (plugin.Resources, error) {
-	return plugin.Resources{Plan: new(plan())}, nil
-}
-
-func (*bilijump) Plan() plugin.Plan { return plan() }
-
 func plan() plugin.Plan {
 	var scope plugin.Scope
 	for _, host := range []string{"grpc.biliapi.net", "app.bilibili.com", "api.bilibili.com", "www.bilibili.com"} {
 		scope = append(scope, plugin.HostRule{Host: host, Ports: []uint16{80, 443}})
 	}
-	plan := plugin.Plan{Scopes: []plugin.HTTPScope{{Scope: scope}}}
+	plan := plugin.Plan{HTTP: []plugin.HTTPScope{{Scope: scope}}}
 	// Keep the upstream sgmodule's prerequisite rejects. These alternate API
 	// hosts are outside its MITM scope; allowing them bypasses the handlers.
 	// Use ordinary exact-domain routing, including its DNS mapping semantics.
 	for _, host := range []string{"api.biliapi.com", "app.biliapi.com", "api.biliapi.net", "app.biliapi.net"} {
-		plan.EarlyRoutes = append(plan.EarlyRoutes, &config_parser.RoutingRule{
-			AndFunctions: []*config_parser.Function{{Name: "domain", Params: []*config_parser.Param{{Key: "full", Val: host}}}},
-			Outbound:     config_parser.Function{Name: "block"},
-		})
+		plan.EarlyRoutes = append(plan.EarlyRoutes, plugin.DomainRule("block", "full:"+host))
 	}
 	return plan
 }

@@ -120,7 +120,7 @@ func TestASRResultCoverageAcrossDurationChanges(t *testing.T) {
 				conf.CacheFile = filepath.Join(t.TempDir(), "results.json")
 			}
 			generation := func() *bilijump {
-				p, err := newPlugin(t.Context(), conf, plugin.Services{SharedStates: pool, BodyMemory: testBodyMemory})
+				p, err := newPlugin(t.Context(), conf, plugin.RuntimeServices{SharedStates: pool, BodyMemory: testBodyMemory})
 				if err != nil {
 					t.Fatal(err)
 				}

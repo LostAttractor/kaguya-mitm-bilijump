@@ -56,7 +56,7 @@ func FuzzDanmakuPreservation(f *testing.F) {
 			}
 			message.Inject(controlled, 200, ads, ads, AutomaticCueText, budget)
 		}
-		wire, _, err := controlled.TakeHTTP()
+		wire, _, err := plugin.TakeHTTPResponse(controlled)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -195,7 +195,7 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	if v.CID == 0 || v.Aid == 0 {
 		return
 	}
-	view, err := response.Body().Snapshot(biliwire.MaxBody)
+	view, err := response.Body().Snapshot(r.Context(), biliwire.MaxBody)
 	if err != nil {
 		view.Close()
 		return

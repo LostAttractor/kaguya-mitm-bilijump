@@ -207,7 +207,7 @@ func TestLandingNoticeBudgetFallback(t *testing.T) {
 				response.Head.Request, _ = http.NewRequestWithContext(ctx, "POST", "https://fixture.test", nil)
 			}
 			result := message.Inject(response, 200, pending, ads, AutomaticCueText, budget)
-			wire, _, err := response.TakeHTTP()
+			wire, _, err := plugin.TakeHTTPResponse(response)
 			if err != nil {
 				t.Fatal(err)
 			}
