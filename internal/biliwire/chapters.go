@@ -8,7 +8,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

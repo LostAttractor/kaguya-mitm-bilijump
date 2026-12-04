@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/session"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/config_parser"
 )

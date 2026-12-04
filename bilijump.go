@@ -6,7 +6,7 @@
 package bilijump
 
 import (
-	"example.com/kaguya-mitm-bilijump/internal/engine"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/engine"
 	"github.com/LostAttractor/kaguya/client/plugincli"
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/spf13/cobra"

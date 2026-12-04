@@ -1,4 +1,4 @@
-module example.com/kaguya-mitm-bilijump
+module github.com/LostAttractor/kaguya-mitm-bilijump
 
 go 1.27.0
 

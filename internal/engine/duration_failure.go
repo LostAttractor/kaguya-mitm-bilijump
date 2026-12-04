@@ -3,7 +3,7 @@
 
 package engine
 
-import "example.com/kaguya-mitm-bilijump/internal/timeline"
+import "github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 
 // Only globally valid intervals provide evidence that new metadata can help.
 type durationRequirement struct {

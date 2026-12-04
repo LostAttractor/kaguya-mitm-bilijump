@@ -22,8 +22,8 @@ import (
 	"time"
 	"unsafe"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 )
 
 type transcriptFixture struct {

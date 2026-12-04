@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/session"
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 	log "github.com/sirupsen/logrus"
 )

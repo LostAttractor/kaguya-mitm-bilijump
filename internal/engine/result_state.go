@@ -6,7 +6,7 @@ package engine
 import (
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 )
 
 // Only ASR has bounded coverage. Legacy results and native subtitles carry no endpoint.

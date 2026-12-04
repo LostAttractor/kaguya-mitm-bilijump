@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya/component/plugin"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/encoding/protowire"

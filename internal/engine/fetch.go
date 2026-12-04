@@ -11,7 +11,7 @@ import (
 	"io"
 	"net/http"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 )
 
 // Each request gets freshly constructed headers. Neither intercepted cookies

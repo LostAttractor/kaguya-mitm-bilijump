@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 )
 
 func TestAudioURLAndTrackSelection(t *testing.T) {

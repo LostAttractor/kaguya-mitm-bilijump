@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/api"
 	"github.com/LostAttractor/kaguya/client/plugincli"
 	kaguyalog "github.com/LostAttractor/kaguya/pkg/logger"

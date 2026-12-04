@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
-	"example.com/kaguya-mitm-bilijump/internal/session"
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/config_parser"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/session"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
 	"github.com/LostAttractor/kaguya/component/mitm"
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/component/pluginhost"

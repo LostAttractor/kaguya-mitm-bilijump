@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	kaguyalog "github.com/LostAttractor/kaguya/pkg/logger"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"

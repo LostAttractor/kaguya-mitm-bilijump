@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 )
 
 func TestCloudDurationValidationKeepsOnlyLocalCues(t *testing.T) {

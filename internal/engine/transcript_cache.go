@@ -12,7 +12,7 @@ import (
 	"time"
 	"unsafe"
 
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 )
 
 const maxTranscriptCacheBytes = 16 << 20

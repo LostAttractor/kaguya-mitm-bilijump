@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
 )
 

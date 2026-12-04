@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
 	"google.golang.org/protobuf/encoding/protowire"

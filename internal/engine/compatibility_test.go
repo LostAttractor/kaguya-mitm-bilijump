@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	mitmca "github.com/LostAttractor/kaguya/component/ca"
 	"github.com/LostAttractor/kaguya/component/mitm"
 	"github.com/LostAttractor/kaguya/component/plugin"

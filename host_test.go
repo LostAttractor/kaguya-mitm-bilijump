@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	bilijump "example.com/kaguya-mitm-bilijump"
+	bilijump "github.com/LostAttractor/kaguya-mitm-bilijump"
 	"github.com/LostAttractor/kaguya/api"
 	"github.com/LostAttractor/kaguya/client/plugincli"
 	mitmca "github.com/LostAttractor/kaguya/component/ca"

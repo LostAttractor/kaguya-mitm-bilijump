@@ -7,7 +7,7 @@ import (
 	"math"
 	"testing"
 
-	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 )
 
 func FuzzAdvertisementTimeline(f *testing.F) {

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

@@ -12,7 +12,7 @@ See the [configuration and operation guide](docs/configuration.md) for full opti
 
 ## Quick start
 
-1. **Build with `kaguya`**: Add `bilijump:example.com/kaguya-mitm-bilijump` to `kaguya`'s `plugins.cfg` and run `make` in the `kaguya` repository. See `docs/en/user-guide/build-by-yourself.md` in the `kaguya` source for Go workspace and multi-plugin build steps.
+1. **Build with `kaguya`**: Add `bilijump:github.com/LostAttractor/kaguya-mitm-bilijump` to `kaguya`'s `plugins.cfg` and run `make` in the `kaguya` repository. See `docs/en/user-guide/build-by-yourself.md` in the `kaguya` source for Go workspace and multi-plugin build steps.
 
    > The module path and `kaguya` `v0.0.0` dependency are development placeholders; replace them with the real module path and a compatible `kaguya` version when publishing.
 
