@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -14,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/daeuniverse/dae/pkg/membuffer"
+	"github.com/LostAttractor/kaguya/pkg/membuffer"
 )
 
 // The index starts after moov, skips a free box, and covers two whole fragments.

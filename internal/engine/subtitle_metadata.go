@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -9,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"example.com/dae-mitm-bilijump/internal/session"
-	"github.com/daeuniverse/dae/component/plugin"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"example.com/kaguya-mitm-bilijump/internal/session"
+	"github.com/LostAttractor/kaguya/component/plugin"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

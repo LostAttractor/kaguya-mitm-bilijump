@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -15,9 +16,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/pkg/membuffer"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/membuffer"
 )
 
 // windowCounts 统计长视频夹具观察到的外部调用。

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -9,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	daelog "github.com/daeuniverse/dae/pkg/logger"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	kaguyalog "github.com/LostAttractor/kaguya/pkg/logger"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 )
@@ -81,7 +82,7 @@ func TestSubtitleOutcomesAndSeverity(t *testing.T) {
 				t.Fatalf("severity %v: %s", last.Level, last.Message)
 			}
 			if tc.state == stateNoSubtitle {
-				rendered, err := daelog.NewTextFormatter(true).Format(last)
+				rendered, err := kaguyalog.NewTextFormatter(true).Format(last)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -8,8 +9,8 @@ import (
 	"encoding/json/v2"
 	"testing"
 
-	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/client/plugincli"
+	"github.com/LostAttractor/kaguya/api"
+	"github.com/LostAttractor/kaguya/client/plugincli"
 )
 
 func TestStatusSnapshotWithoutInstances(t *testing.T) {

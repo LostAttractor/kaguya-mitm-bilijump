@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
 import (
 	"fmt"
 
-	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/client/plugincli"
-	"github.com/daeuniverse/dae/pkg/clitable"
-	"github.com/daeuniverse/dae/pkg/terminaltext"
+	"github.com/LostAttractor/kaguya/api"
+	"github.com/LostAttractor/kaguya/client/plugincli"
+	"github.com/LostAttractor/kaguya/pkg/clitable"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 	"github.com/spf13/cobra"
 )
 
@@ -43,10 +44,10 @@ func Commands(services plugincli.Services) []*cobra.Command {
 		return nil
 	})
 	command.Short = "Show Bilijump recognition tasks, BV identifiers and outcomes."
-	command.Example = "  dae plugins bilijump status\n" +
-		"  dae plugins bilijump status --instance personal\n" +
-		"  dae plugins bilijump status --json\n" +
-		"  dae plugins bilijump status --color never"
+	command.Example = "  kaguya plugins bilijump status\n" +
+		"  kaguya plugins bilijump status --instance personal\n" +
+		"  kaguya plugins bilijump status --json\n" +
+		"  kaguya plugins bilijump status --color never"
 	if flag := command.Flags().Lookup("json"); flag != nil {
 		flag.Usage = "Print full task details and ad intervals in seconds as JSON"
 	}

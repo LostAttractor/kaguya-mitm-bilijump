@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 // Package engine owns plugin state, recognition tasks and host lifecycle integration.
 package engine
@@ -11,9 +12,9 @@ import (
 	"path/filepath"
 	"sync"
 
-	"example.com/dae-mitm-bilijump/internal/session"
-	"github.com/daeuniverse/dae/component/plugin"
-	"github.com/daeuniverse/dae/pkg/membuffer"
+	"example.com/kaguya-mitm-bilijump/internal/session"
+	"github.com/LostAttractor/kaguya/component/plugin"
+	"github.com/LostAttractor/kaguya/pkg/membuffer"
 	log "github.com/sirupsen/logrus"
 )
 

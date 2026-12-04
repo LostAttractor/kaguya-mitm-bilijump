@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -15,8 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"github.com/daeuniverse/dae/component/plugin"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya/component/plugin"
 )
 
 func newPersistencePlugin(t *testing.T, storage plugin.Storage, shared plugin.SharedStates, path string) *bilijump {

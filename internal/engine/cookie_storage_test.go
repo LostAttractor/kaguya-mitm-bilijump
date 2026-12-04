@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -15,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/session"
-	"github.com/daeuniverse/dae/component/mitm"
-	"github.com/daeuniverse/dae/component/plugin"
-	"github.com/daeuniverse/dae/component/pluginhost"
-	"github.com/daeuniverse/dae/pkg/config_parser"
+	"example.com/kaguya-mitm-bilijump/internal/session"
+	"github.com/LostAttractor/kaguya/component/mitm"
+	"github.com/LostAttractor/kaguya/component/plugin"
+	"github.com/LostAttractor/kaguya/component/pluginhost"
+	"github.com/LostAttractor/kaguya/pkg/config_parser"
 	log "github.com/sirupsen/logrus"
 )
 

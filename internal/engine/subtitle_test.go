@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -9,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
 )
 
 func TestSubtitleAttemptProvenancePreservesNewerObservation(t *testing.T) {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -10,13 +11,13 @@ import (
 	"strconv"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/timeline"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
 	log "github.com/sirupsen/logrus"
 )
 
 // Same CID key, D1 envelope and upsert semantics as the browser extension:
 // https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/BilibiliAiSkip/content.js
-const cloudSelectSQL = "/* dae */ SELECT data,model,title FROM bilijump WHERE cid = ? LIMIT 1;"
+const cloudSelectSQL = "/* kaguya */ SELECT data,model,title FROM bilijump WHERE cid = ? LIMIT 1;"
 
 const cloudUpsertSQL = "INSERT INTO bilijump (aid, bid, cid, data, subtitle, title, type, model, tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(cid) DO UPDATE SET data = excluded.data, subtitle = excluded.subtitle;"
 

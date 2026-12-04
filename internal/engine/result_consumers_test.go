@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -8,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
 	log "github.com/sirupsen/logrus"
 )
 

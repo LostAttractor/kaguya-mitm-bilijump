@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -8,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"github.com/daeuniverse/dae/component/plugin"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya/component/plugin"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -63,7 +64,7 @@ func (p *bilijump) firstChronosWarning(md5 string) bool {
 
 // Both ViewProgressReply variants put Chronos at field 2, with md5/file/sign
 // at fields 1/2/3. Only these fields change; unrelated metadata stays intact.
-// The App downloads and executes the resource. dae does not run this JavaScript.
+// The App downloads and executes the resource. Kaguya does not run this JavaScript.
 func (p *bilijump) rewriteChronos(response *plugin.Response) {
 	message, ok := biliwire.ReadResponse(response)
 	if !ok {

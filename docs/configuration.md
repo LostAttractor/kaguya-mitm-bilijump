@@ -10,11 +10,11 @@ Protocol and recognition details follow these community references (which may ne
 
 ## Configuration
 
-Before enabling the plugin, install and trust the `dae` MITM certificate following `docs/en/configuration/certificate.md` in the `dae` source. See [examples/bilijump.dae](../examples/bilijump.dae) for a complete template.
+Before enabling the plugin, install and trust the `kaguya` MITM certificate following `docs/en/configuration/certificate.md` in the `kaguya` source. See [examples/bilijump.kaguya](../examples/bilijump.kaguya) for a complete template.
 
 - Place `bilijump { ... }` blocks inside top-level `plugins {}`.
 - Select the CA in `certificate {}` and configure client admission in `mitm {}`.
-- Provide environment-based keys through the `dae` **process environment** — when running as a system service, set them in the service environment rather than only in an interactive shell.
+- Provide environment-based keys through the `kaguya` **process environment** — when running as a system service, set them in the service environment rather than only in an interactive shell.
 
 ### LLM endpoint and request format
 
@@ -36,11 +36,11 @@ Before enabling the plugin, install and trust the `dae` MITM certificate followi
 | `cache_ttl` | `24h` | Up to `30d` | Validity lifetime for cached whole-video results and in-memory transcripts. |
 | `retry_after` | — | `1s` to `cache_ttl` | Backoff interval for retryable failures and Bilibili API cooldowns. |
 
-`wait_timeout` and `task_timeout` are `plugins.bilijump` settings unknown to the `dae` host. They are unrelated to the Surge plugin's `script_timeout` or sgmodule `timeout`, which govern JavaScript execution.
+`wait_timeout` and `task_timeout` are `plugins.bilijump` settings unknown to the `kaguya` host. They are unrelated to the Surge plugin's `script_timeout` or sgmodule `timeout`, which govern JavaScript execution.
 
 ### Result cache and reload sharing
 
-Set `cache_file` to persist completed whole-video results on disk (relative paths resolve against `DAE_LOCATION_CACHE`). Without `cache_file`, results live only in the current instance's memory.
+Set `cache_file` to persist completed whole-video results on disk (relative paths resolve against `KAGUYA_LOCATION_CACHE`). Without `cache_file`, results live only in the current instance's memory.
 
 - **File format and safety**: Written atomically with mode `0600`. Stores hashed keys, ad intervals and descriptions, known durations, ASR coverage endpoints (when available), completion times (`completed_at`), and expiry times — never Cookies, API keys, or subtitles. If an existing file cannot be read or decoded at startup, the plugin retries the read before writing rather than overwriting it with an empty snapshot. Use distinct files for distinct instances or processes.
 - **What gets cached**: Complete successful whole-video results, including empty ad lists (`ads: []`). Changes to the model, endpoint, prompt, client source, or Cookie invalidate reuse. `partial` results stay in memory only (at most the current and next block, each with its original expiry, no arbitrary-chunk index, never written to disk or cloud). Failures, missing subtitles, and credential errors are never cached as "no ads".
@@ -67,7 +67,7 @@ ASR is disabled by default. When `asr_provider` is configured, native Bilibili s
 
 Add these options inside `bilijump {}`:
 
-```dae
+```text
 asr_provider: openai
 asr_api_url: 'https://api.openai.com/v1/audio/transcriptions'
 asr_api_key_env: 'BILIJUMP_ASR_API_KEY'
@@ -84,7 +84,7 @@ asr_model: 'whisper-1'
 
 Add these options inside `bilijump {}`:
 
-```dae
+```text
 asr_provider: cloudflare
 asr_api_url: 'https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/run'
 asr_api_key_env: 'BILIJUMP_CF_AI_TOKEN'
@@ -100,7 +100,7 @@ asr_model: '@cf/openai/whisper-large-v3-turbo'
 
 ### Gemini (Google AI Studio)
 
-```dae
+```text
 asr_provider: gemini
 asr_api_key_env: 'GEMINI_API_KEY'
 ```
@@ -109,7 +109,7 @@ Defaults to [Gemini 3.5 Transcribe](https://aistudio.google.com/docs/transcribe)
 
 ### Google Cloud Speech-to-Text v2
 
-```dae
+```text
 asr_provider: google_cloud
 asr_api_url: 'https://us-speech.googleapis.com/v2/projects/YOUR_PROJECT_ID/locations/us/recognizers/_:recognize'
 asr_google_credentials_env: 'BILIJUMP_GOOGLE_CREDENTIALS'
@@ -118,7 +118,7 @@ asr_google_credentials_env: 'BILIJUMP_GOOGLE_CREDENTIALS'
 
 - Use the full HTTPS [synchronous recognize URL](https://docs.cloud.google.com/speech-to-text/docs/reference/rest/v2/projects.locations.recognizers/recognize). Replace `YOUR_PROJECT_ID` and choose a region that supports the model and language. `_` selects the implicit recognizer. Named recognizers also work; the request replaces their default recognition config so that every response uses the requested model, language and word offsets.
 - Defaults: `asr_model: 'chirp_3'`, `asr_language: 'auto'`. [Chirp 3](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3) detects the dominant language. For another model, select a language code and region that support word timestamps.
-- Set `BILIJUMP_GOOGLE_CREDENTIALS` in the dae service environment to the **JSON contents** of an `authorized_user` or `service_account` credential. The plugin obtains and refreshes access tokens on demand. Routine access-token renewal reuses cached recognition results. Replacing the underlying grant or service-account key starts a separate cache.
+- Set `BILIJUMP_GOOGLE_CREDENTIALS` in the Kaguya service environment to the **JSON contents** of an `authorized_user` or `service_account` credential. The plugin obtains and refreshes access tokens on demand. Routine access-token renewal reuses cached recognition results. Replacing the underlying grant or service-account key starts a separate cache.
 - For a short test, supply the output of `gcloud auth print-access-token` through `asr_api_key_env` or `asr_api_key` in place of `asr_google_credentials_env`. A static token expires, requires a configuration reload with a fresh value, and has its own cache identity.
 - Enable the Speech-to-Text API in the URL's project. The token needs the `cloud-platform` scope. Its principal needs `speech.recognizers.recognize` on the recognizer and [`serviceusage.services.use` on the quota project](https://docs.cloud.google.com/docs/quotas/set-quota-project), which the plugin sets to the URL's project via `x-goog-user-project`.
 - The [synchronous limit](https://docs.cloud.google.com/speech-to-text/docs/quotas) is 60 seconds or 10 MB, whichever comes first. Each decoded window is sent as consecutive WAVs of at most 60 seconds within one `task_timeout`. A word at a chunk boundary may be split. After a retryable error, new demand for the same window resumes at the first unfinished chunk while its progress is cached. Word offsets map back to video time. Silent chunks count toward coverage, and an entirely silent window skips ad recognition.
@@ -135,14 +135,14 @@ asr_google_credentials_env: 'BILIJUMP_GOOGLE_CREDENTIALS'
 ### Audio fetching, slicing, and tail verification
 
 - **Stream selection**: Queries `/x/player/wbi/playurl` for a lower-bitrate DASH AAC/M4A stream (`base_url` / `baseUrl` and supported backup URLs). Downloads over HTTPS only from `bilivideo.com` or `bilivideo.cn` subdomains with no Cookies or API keys and no retry loop on failure. Audio and upload bodies share the host memory budget, release when the task ends, and are never written to disk.
-- **External binaries and loopback bridge**: **Only ASR requires system `ffmpeg`; verifying a short decoded tail also requires `ffprobe`.** Native subtitles and whole-video cache hits invoke neither binary. Both tools access a temporary loopback single-object HTTP bridge backed by `dae`'s runtime client so signed URLs never enter subprocess arguments.
+- **External binaries and loopback bridge**: **Only ASR requires system `ffmpeg`; verifying a short decoded tail also requires `ffprobe`.** Native subtitles and whole-video cache hits invoke neither binary. Both tools access a temporary loopback single-object HTTP bridge backed by `kaguya`'s runtime client so signed URLs never enter subprocess arguments.
 - **Slicing and Range validation**: Targets **6-minute blocks** with up to **2 seconds** of edge overlap (existing coverage is not retranscribed beyond that overlap). Probing, header inspection, and media reads share the byte, request-count, and time budgets. The bridge validates HTTP `206` responses, byte ranges, and object identity:
   - A strong `ETag` takes precedence over `Last-Modified`; otherwise HTTP dates are compared by instant across equivalent formats.
   - Changes in ETag presence/value, object length, or a genuine date change without a pinned strong ETag fail explicitly.
   - Validator errors report only field names, ETag class, byte range, request/download counts, and parseable time delta — never raw validators or signed URLs.
   - Missing Range support or exhausted budgets fail explicitly with no over-budget download fallback. Tracks without an efficient index may scan most or all of the file within budget while uploading only the target slice.
 - **Sample cropping and short-tail verification**: Media PTS are normalized to the 16 kHz sample clock and cropped by sample count; output must match the exact requested PCM/WAV length. If decoding ends early, the plugin inspects the container and runs `ffprobe` to verify the selected track's declared endpoint via either a non-fragmented sample table or a complete flat DASH `sidx` (identifying the selected track, covering whole fragments from the first `moof` through exact file EOF within budget; hierarchical/multiple/prefix-only indexes and trailing data are unsupported). Only a verified reached endpoint allows filling the tail with silence; full-length slices skip `ffprobe`. Returned ASR timestamps are validated against the slice and mapped back to original video time without rewriting video duration or targets.
-- **Memory and deployment caveats**: Cancellation, decode errors, and budget failures never upload partial WAVs. `ffmpeg` and `ffprobe` RSS sit outside `dae`'s Go body budget (thread/worker caps are not a hard memory cap), so ensure sufficient host RAM. Real CDN index compatibility, Cloudflare WAV decoding, and App end-to-end behavior require deployment validation.
+- **Memory and deployment caveats**: Cancellation, decode errors, and budget failures never upload partial WAVs. `ffmpeg` and `ffprobe` RSS sit outside `kaguya`'s Go body budget (thread/worker caps are not a hard memory cap), so ensure sufficient host RAM. Real CDN index compatibility, Cloudflare WAV decoding, and App end-to-end behavior require deployment validation.
 
 ### Error handling and diagnostics
 
@@ -154,8 +154,8 @@ asr_google_credentials_env: 'BILIJUMP_GOOGLE_CREDENTIALS'
 ## Domain and protocol matching
 
 - **Captured domains (TCP 80/443)**: `grpc.biliapi.net`, `app.bilibili.com`, `api.bilibili.com`, and `www.bilibili.com`.
-- **Priority-blocked fallback API domains**: Matching the upstream sgmodule, an enabled instance blocks `api.biliapi.com`, `app.biliapi.com`, `api.biliapi.net`, and `app.biliapi.net` with priority using `dae`'s `block` action (without emulating Surge's DNS No Record or TCP RST) so the App cannot bypass MITM. Disabling the instance removes these rules on reload.
-- **DNS requirement**: Kernel domain matching relies on regular DNS domain-to-IP mappings; unmapped connections stay on eBPF direct (the plugin does not intercept all TCP/443 traffic just to inspect SNI/Host). If traffic is missed, verify the client resolves these domains through `dae` rather than encrypted DNS, HTTPDNS, or a stale cache.
+- **Priority-blocked fallback API domains**: Matching the upstream sgmodule, an enabled instance blocks `api.biliapi.com`, `app.biliapi.com`, `api.biliapi.net`, and `app.biliapi.net` with priority using `kaguya`'s `block` action (without emulating Surge's DNS No Record or TCP RST) so the App cannot bypass MITM. Disabling the instance removes these rules on reload.
+- **DNS requirement**: Kernel domain matching relies on regular DNS domain-to-IP mappings; unmapped connections stay on eBPF direct (the plugin does not intercept all TCP/443 traffic just to inspect SNI/Host). If traffic is missed, verify the client resolves these domains through `kaguya` rather than encrypted DNS, HTTPDNS, or a stale cache.
 - **gRPC framing**: Accepts uncompressed and `gzip` frames (including `gzip` without `Grpc-Encoding`). Explicitly unsupported encodings, corrupt frames, and over-limit bodies pass through unchanged. Zero recorded tasks can also mean unsupported paths, Content-Type headers, or frame formats rather than missed domain matching.
 
 ## Recognition and skipping policy
@@ -216,7 +216,7 @@ On the ASR path, the model may return `need_context: "before"` or `"after"` (wit
 By default, danmaku responses do not block waiting for the LLM:
 
 1. Mobile `PlayView` / `PlayViewUnite` requests supply the AID/CID, and their responses supply the current part's duration. Only the first valid danmaku request triggers recognition; the same video under the same client and credentials shares one task.
-2. Upstream danmaku returns normally without waiting for the model. The first rewritable segment table waits up to `cloud_timeout` for a cloud hit; on a miss while recognition is running, legacy `pull_mode=1/2` responses subdivide the initial timeline as described in [short danmaku intervals](#short-danmaku-windows). Background work uses the host's runtime HTTP client, follows `dae` routing, and enforces per-stage budgets.
+2. Upstream danmaku returns normally without waiting for the model. The first rewritable segment table waits up to `cloud_timeout` for a cloud hit; on a miss while recognition is running, legacy `pull_mode=1/2` responses subdivide the initial timeline as described in [short danmaku intervals](#short-danmaku-windows). Background work uses the host's runtime HTTP client, follows `kaguya` routing, and enforces per-stage budgets.
 3. Once complete or partial recognition finishes, subsequent responses receive cues (partial results remain manual-only). If an ad's original cue was already missed, a later overlapping interval can receive one manual catch-up cue targeting the real ad end. Original danmaku and unknown protobuf fields stay intact.
 
 ### ASR block scheduling and failure isolation
@@ -232,7 +232,7 @@ By default, danmaku responses do not block waiting for the LLM:
 
 ### Cue timing, catch-up, and deduplication
 
-**Danmaku segments already returned to the client cannot be rewritten later.** Because clients preload segments, first playback can miss early or all ads. The plugin tracks observed responses and logs missed/catch-up opportunities in `dae` logs and `status` (there is no in-App push channel or browser `<video>` control).
+**Danmaku segments already returned to the client cannot be rewritten later.** Because clients preload segments, first playback can miss early or all ads. The plugin tracks observed responses and logs missed/catch-up opportunities in `kaguya` logs and `status` (there is no in-App push channel or browser `<video>` control).
 
 - **Original trigger time**: `start + min(2, (end - start) / 2)` seconds (integer milliseconds, independent of response interval). Intervals ending before that trigger do not pull it earlier; the containing interval supplies it.
 - **Catch-up cues**: Start at the later interval boundary and are always **manual-only**, because the server cannot tell delayed recognition apart from an intentional seek.
@@ -279,7 +279,7 @@ While recognition is pending on legacy `pull_mode=1/2` requests, the plugin auto
 - **Operational notes**:
   - Already-sent timetables continue to be honored, and the next indexed request uses the original table once recognition finishes.
   - Segment ranges measure video time while task budgets measure wall time — queueing, playback speed, seeking, or client preloading can still outrun recognition.
-  - Code updates require rebuilding and restarting `dae`; config-only updates use `dae reload` plus reopening the video. Clients must respect the first-response segment table.
+  - Code updates require rebuilding and restarting `kaguya`; config-only updates use `kaguya reload` plus reopening the video. Clients must respect the first-response segment table.
 - **Coverage stats**: `returned_segments` lists fully covered 6-minute segments (`returned=1–2`); partial coverage prints actual time ranges (e.g. `01:00–01:15`). JSON uses milliseconds in `returned_ranges` and seconds in `contiguous_through` / `furthest_through`. Up to **1024** disjoint intervals are tracked; beyond that, `coverage_incomplete` is set and unconfirmed ads show `coverage_unknown`.
 
 ## Bilibili API returns 412
@@ -304,13 +304,13 @@ Observed playback metadata is isolated by source, Cookie, and AID/CID in bounded
 - HTTP `412`/`429`, Bilibili API `code=-412/-352/-509`, or HTTP `200` with `code=0` containing `data.v_voucher` (the voucher value is never logged) trigger an instance-wide cooldown for `retry_after`.
 - Other videos do not pile on requests or extend the cooldown, and there is no timed background retry. Cloud cache, subtitle/audio CDNs, ASR, LLM, and the client's own requests are unaffected — tasks with playback metadata and subtitles proceed normally.
 - **Diagnostics**: `Bilibili API:` in `status` (and `bilibili_api` in JSON) shows actual requests, playback metadata reuses, rejections, cooldown-skipped requests, and cooldown expiry. Skipped tasks show `Waiting before ...` and do not increment `failed_attempts`; `metadata_source=playback/web_api` shows which source was used.
-- **Troubleshooting persistent 412s**: Check the `outbound` logged for `domain=api.bilibili.com event=download_dial` during the same window. Background queries follow `dae` runtime download routing and may exit through a different outbound than the App. Confirm that egress can reach Bilibili normally, then wait for cooldown or supply metadata via a new playback request.
+- **Troubleshooting persistent 412s**: Check the `outbound` logged for `domain=api.bilibili.com event=download_dial` during the same window. Background queries follow `kaguya` runtime download routing and may exit through a different outbound than the App. Confirm that egress can reach Bilibili normally, then wait for cooldown or supply metadata via a new playback request.
 
 ## API cloud cache
 
 The cloud cache speaks the Cloudflare D1 protocol used by the upstream [browser extension](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/BilibiliAiSkip/content.js#L290) and [Surge script](https://github.com/qingmeng1/bilijump-ai/blob/dcfb430b542ff6a947063398e8c45fc150f24e9f/script/bilijump.protobuf.request.js).
 
-```dae
+```text
 bilijump {
   # Keep existing LLM settings (api_url, model, etc.).
   cloud_cache: true       # Enabled by default; set to false to disable all cloud calls.
@@ -333,7 +333,7 @@ Processing order is **local cache -> cloud query by CID -> subtitles or optional
   - `data`: `ads` (original-video seconds, `product_name`, `ad_content` or empty strings) and a nonempty `msg`.
   - `subtitle`: always empty; `type`: `字幕` or `音频`; `tokens`: actual model token usage or `null`.
   - Subtitle text, Cookies, LLM keys, and client IPs are never uploaded.
-- **Execution and fallback**: Queries and writebacks use the runtime HTTP client, follow `dae` routing, and disable redirects. Writeback runs after local result publication (never blocks danmaku) on the same worker before taking the next task; reload/stop cancels and waits for it. Writeback failures preserve the local result and are tracked separately. Query failures or invalid records fall back to local LLM recognition if configured; without a model, a cloud miss enters `retry_wait`.
+- **Execution and fallback**: Queries and writebacks use the runtime HTTP client, follow `kaguya` routing, and disable redirects. Writeback runs after local result publication (never blocks danmaku) on the same worker before taking the next task; reload/stop cancels and waits for it. Writeback failures preserve the local result and are tracked separately. Query failures or invalid records fall back to local LLM recognition if configured; without a model, a cloud miss enters `retry_wait`.
 
 ### Scope, waiting, and status reporting
 
@@ -359,7 +359,7 @@ Processing order is **local cache -> cloud query by CID -> subtitles or optional
 
 ### Legacy airborne delivery
 
-Inspects Chronos descriptors in `bilibili.app.view.v1.View/ViewProgress` and `bilibili.app.viewunite.v1.View/ViewProgress`. Only recognized legacy clients with explicitly mapped resource MD5s have `md5` and `file` replaced and `sign` stripped; the client then downloads the modified Chronos script (no sgmodule needed, and `dae` never executes JavaScript). Unknown versions keep the original response untouched.
+Inspects Chronos descriptors in `bilibili.app.view.v1.View/ViewProgress` and `bilibili.app.viewunite.v1.View/ViewProgress`. Only recognized legacy clients with explicitly mapped resource MD5s have `md5` and `file` replaced and `sign` stripped; the client then downloads the modified Chronos script (no sgmodule needed, and `kaguya` never executes JavaScript). Unknown versions keep the original response untouched.
 
 #### Cue modes and text
 
@@ -373,24 +373,24 @@ Inspects Chronos descriptors in `bilibili.app.view.v1.View/ViewProgress` and `bi
 - **Ad description danmaku**: When `product_name` or `ad_content` is available, a separate scrolling danmaku (`mode=1`, font size 25) shows `广告内容：产品名 — 摘要` (capped at **160 characters** with an ellipsis; either field alone suffices; no placeholder when absent) at the ad's integer-millisecond end. It uses a stable ID in its own namespace, carries no `airborne` action or command attributes, is idempotent on reprocessing, and does not increment `injected`/`cues_added` or continuation counts. It covers all valid ads (including partial) in the half-open interval containing the ad end (even if the ad ends exactly at the interval's start), may appear during normal playback (not a skip ack), and is dropped first if a combined rewrite exceeds body budget.
 - **Chronos version mapping**: Follows [Sparkle](https://github.com/kokoryh/Sparkle/blob/a4e25fb8befb8e91d20b131e92b5396507fc6b7a/src/script/bilibili/protobuf/handler.ts#L158) pinned to [Chronos commit 69a8996](https://github.com/kokoryh/chronos/tree/69a8996b1f1311b606021e3f194b0390280ab618). Already-patched hashes are recognized; User-Agent editions never select replacements for unknown MD5s.
 - **Unknown MD5 handling**: Not a recognition error — the original resource stays intact and logs `selection=unknown_version compatibility=unverified` with `original_md5` (no URL or signature). Up to **64** normalized unknown MD5s are tracked per instance (first encounter logs **warn**, repeats log **debug**, preserved across unchanged reloads). Malformed/duplicate fields, unsupported encodings, and error responses pass through unchanged.
-- **Client prerequisites**: The client must be able to reach `raw.githubusercontent.com` through `dae` routing to download Chronos. `Bilijump: Chronos resource updated for automatic skipping` confirms only the response rewrite. After updating and restarting `dae`, reopen the video (or fully restart the App) to trigger `ViewProgress`. Actual skipping still requires compatible App versions, timely resource loading, and danmaku arriving before the trigger point.
+- **Client prerequisites**: The client must be able to reach `raw.githubusercontent.com` through `kaguya` routing to download Chronos. `Bilijump: Chronos resource updated for automatic skipping` confirms only the response rewrite. After updating and restarting `kaguya`, reopen the video (or fully restart the App) to trigger `ViewProgress`. Actual skipping still requires compatible App versions, timely resource loading, and danmaku arriving before the trigger point.
 
 ## Cookies and recognition limits
 
 ### Capture, isolation, and allowlist
 
 - **Captured traffic**: Request Cookies passing through MITM on `api.bilibili.com`, `app.bilibili.com`, `www.bilibili.com`, and `grpc.biliapi.net`.
-- **Source isolation and TTL**: Isolated by client source IP seen by `dae` (IPv4 and IPv6 cached separately; up to **256 sources**; expires **1 hour** after the last capture of a nonempty `SESSDATA`). Cache hits, disk restores, and device-only Cookies do not extend validity; IP changes require recapture. Shared-IP users cannot be separated — for a fixed account, set `capture_cookie: false`, configure explicit credentials, and restrict `mitm` client scope.
+- **Source isolation and TTL**: Isolated by client source IP seen by `kaguya` (IPv4 and IPv6 cached separately; up to **256 sources**; expires **1 hour** after the last capture of a nonempty `SESSDATA`). Cache hits, disk restores, and device-only Cookies do not extend validity; IP changes require recapture. Shared-IP users cannot be separated — for a fixed account, set `capture_cookie: false`, configure explicit credentials, and restrict `mitm` client scope.
 - **Allowlisted fields (6 only)**: `SESSDATA`, `bili_jct`, `DedeUserID`, `DedeUserID__ckMd5`, `buvid3`, and `buvid4`. Sent exclusively to fixed Bilibili APIs — never to subtitle/audio CDNs, the LLM, or ASR providers. The runtime client uses no `Cookie jar` and does not follow redirects.
 
 ### Persistence (`persist_cookie`)
 
 `persist_cookie` defaults to `true` and stores captured logins via `plugin.RuntimeServices.Storage`:
 
-- **Storage path**: `/var/lib/dae/plugins/state/bilijump/cookies.json` for the default instance, or `/var/lib/dae/plugins/state/bilijump@personal/cookies.json` for an instance named `personal`. `DAE_LOCATION_CACHE` replaces `/var/lib/dae`; special names are URL-path-escaped (including `@`). Adding or removing other instances does not change existing paths.
+- **Storage path**: `/var/lib/kaguya/plugins/state/bilijump/cookies.json` for the default instance, or `/var/lib/kaguya/plugins/state/bilijump@personal/cookies.json` for an instance named `personal`. `KAGUYA_LOCATION_CACHE` replaces `/var/lib/kaguya`; special names are URL-path-escaped (including `@`). Adding or removing other instances does not change existing paths.
 - **Format**: Unencrypted versioned JSON containing source IPs, allowlisted Cookies, and last capture time (file mode `0600`, new directories `0700`). Never writes explicit `cookie`/`cookie_env`, unknown-source Cookies, or statistics.
 - **Lifecycle and maintenance**: Independent **1-second** coalesced background save path (separate from the result cache); deletes the file on final flush if empty. Disk restore runs once on first use of shared state; preparing a configuration neither reads disk nor mutates shared state.
-- **Failure and shutdown behavior**: Runtime save failures retain the in-memory truth with a pending flag and keep retrying. Final save errors log a diagnostic without failing `dae` shutdown/reload. Corrupt, unreadable, or unknown-version files are ignored and overwritten on the next valid save (so a logout during failed restore is not undone). Shutdown waits for in-flight synchronous I/O with no hard deadline; abrupt exits or persistent disk errors can lose unsaved updates, including logouts.
+- **Failure and shutdown behavior**: Runtime save failures retain the in-memory truth with a pending flag and keep retrying. Final save errors log a diagnostic without failing `kaguya` shutdown/reload. Corrupt, unreadable, or unknown-version files are ignored and overwritten on the next valid save (so a logout during failed restore is not undone). Shutdown waits for in-flight synchronous I/O with no hard deadline; abrupt exits or persistent disk errors can lose unsaved updates, including logouts.
 - **Disabling**: `persist_cookie: false` keeps captures in instance memory only; `capture_cookie: false` disables both capture and disk restore (neither joins cross-generation persistent Cookie sharing or touches the file). Calling `Build` directly without `RuntimeServices.Storage` uses memory; without `RuntimeServices.SharedStates` disables cross-generation sharing. Delete the JSON file manually after disabling to wipe old state.
 
 ### Credential selection and invalidation
@@ -422,13 +422,13 @@ Inspects Chronos descriptors in `bilibili.app.view.v1.View/ViewProgress` and `bi
 ## Logs and status
 
 ```sh
-dae plugins status                               # Summary of all plugins
-dae plugins bilijump status                      # Tasks, subtitle sources, and ad intervals
-dae plugins bilijump status --instance personal  # Filter by instance ID
-dae plugins bilijump status --json               # Full machine-readable report
+kaguya plugins status                               # Summary of all plugins
+kaguya plugins bilijump status                      # Tasks, subtitle sources, and ad intervals
+kaguya plugins bilijump status --instance personal  # Filter by instance ID
+kaguya plugins bilijump status --json               # Full machine-readable report
 ```
 
-Queries the daemon over local `/var/run/dae.sock` (no `api_port` required; never starts recognition tasks). `global.log_level: info` logs queueing, processing stages, results, and injection. Logs and status include BV/CID, title, model, and ad intervals — never client IPs, Cookies, API keys, subtitle text, or signed URLs.
+Queries the daemon over local `/var/run/kaguya.sock` (no `api_port` required; never starts recognition tasks). `global.log_level: info` logs queueing, processing stages, results, and injection. Logs and status include BV/CID, title, model, and ad intervals — never client IPs, Cookies, API keys, subtitle text, or signed URLs.
 
 The status header separates `Task:` (per-stage budgets excluding queueing), `Recognition:` (ad model), `ASR:` (provider/model or `disabled`), and `Danmaku window:` (`prefix` fixed at 2 minutes, independent of `task_timeout`).
 

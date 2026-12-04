@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -8,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/timeline"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
 )
 
 func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job) ([]timeline.Segment, error) {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 package bilijump_test
 
 import (
@@ -11,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	bilijump "example.com/dae-mitm-bilijump"
-	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/client/plugincli"
-	mitmca "github.com/daeuniverse/dae/component/ca"
-	"github.com/daeuniverse/dae/component/mitm"
-	"github.com/daeuniverse/dae/component/plugin"
-	"github.com/daeuniverse/dae/component/pluginhost"
-	"github.com/daeuniverse/dae/pkg/config_parser"
+	bilijump "example.com/kaguya-mitm-bilijump"
+	"github.com/LostAttractor/kaguya/api"
+	"github.com/LostAttractor/kaguya/client/plugincli"
+	mitmca "github.com/LostAttractor/kaguya/component/ca"
+	"github.com/LostAttractor/kaguya/component/mitm"
+	"github.com/LostAttractor/kaguya/component/plugin"
+	"github.com/LostAttractor/kaguya/component/pluginhost"
+	"github.com/LostAttractor/kaguya/pkg/config_parser"
 )
 
 type preparationTransport struct{ t *testing.T }
@@ -28,7 +29,7 @@ func (p preparationTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("unexpected request")
 }
 
-// Exercise the external factory through dae's public host, without cmd, control,
+// Exercise the external factory through Kaguya's public host, without cmd, control,
 // a registry, or package-private constructors.
 func TestPublicHostComposition(t *testing.T) {
 	dir := t.TempDir()

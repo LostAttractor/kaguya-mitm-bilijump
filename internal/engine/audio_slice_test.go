@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -23,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/pkg/membuffer"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/membuffer"
 )
 
 // fixtureM4A 生成真实 AAC，每 30 秒递增 440 Hz，供切片及上传测试复用。

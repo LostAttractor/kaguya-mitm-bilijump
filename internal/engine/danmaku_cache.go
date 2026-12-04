@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
 import (
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/pkg/membuffer"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/membuffer"
 )
 
 const maxDanmakuCacheBytes = 16 << 20

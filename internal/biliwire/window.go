@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package biliwire
 
 import (
 	"slices"
 
-	"example.com/dae-mitm-bilijump/internal/timeline"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
-import "example.com/dae-mitm-bilijump/internal/timeline"
+import "example.com/kaguya-mitm-bilijump/internal/timeline"
 
 // Only globally valid intervals provide evidence that new metadata can help.
 type durationRequirement struct {

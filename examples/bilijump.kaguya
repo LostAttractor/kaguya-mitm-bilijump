@@ -1,6 +1,6 @@
 # Merge into your existing network/outbound configuration and replace placeholders.
 global { log_level: info }
-# Relative certificate paths resolve under dae's state directory.
+# Relative certificate paths resolve under Kaguya's state directory.
 certificate {
   ca_cert: 'mitm-ca.pem'
   ca_key: 'mitm-ca.key'

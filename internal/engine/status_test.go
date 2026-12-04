@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -12,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/client/plugincli"
-	daelog "github.com/daeuniverse/dae/pkg/logger"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/api"
+	"github.com/LostAttractor/kaguya/client/plugincli"
+	kaguyalog "github.com/LostAttractor/kaguya/pkg/logger"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 )
@@ -117,7 +118,7 @@ func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 			t.Fatalf("success log lost original ad times: %+v", entry.Data)
 		}
 		if entry.Message == "recognition completed" {
-			rendered, err := daelog.NewTextFormatter(true).Format(entry)
+			rendered, err := kaguyalog.NewTextFormatter(true).Format(entry)
 			if err != nil || !strings.HasPrefix(string(rendered), `plugin_instance=personal level=info msg=recognition completed source=`) {
 				t.Fatalf("completion log lacks leading instance context: %s (%v)", rendered, err)
 			}

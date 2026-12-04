@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -11,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/session"
-	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/pkg/terminaltext"
+	"example.com/kaguya-mitm-bilijump/internal/session"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -246,13 +247,13 @@ func taskRecoveryHint(task taskStatus) string {
 	case task.Reason == "verification_required":
 		return "Check Bilibili's verification prompt in its client/browser. Captured playback/subtitle metadata can be reused; wait for cooldown before retrying the API."
 	case task.Reason == "request_rejected":
-		return "Check " + stageService(task.Stage) + " access through dae's selected outbound (download_dial); it may differ from the App's outbound. Avoid repeated retries after a rejection."
+		return "Check " + stageService(task.Stage) + " access through Kaguya's selected outbound (download_dial); it may differ from the App's outbound. Avoid repeated retries after a rejection."
 	case task.Reason == "subtitle_auth":
 		return "The signed subtitle URL may have expired. Reopen the video to obtain fresh subtitle metadata."
 	case task.Reason == "timeout":
 		return "Check " + stageService(task.Stage) + " latency; cloud_timeout bounds shared queries, task_timeout separately bounds subtitle preparation, each audio segment and each model call."
 	case task.Reason == "request_error":
-		return "Check connectivity to the " + stageService(task.Stage) + " through dae's selected outbound."
+		return "Check connectivity to the " + stageService(task.Stage) + " through Kaguya's selected outbound."
 	case task.Reason == "cache_miss":
 		return "Configure api_url and model to recognize videos missing from the shared cache."
 	case task.Stage == "cloud_cache" && task.Reason == "invalid_response":

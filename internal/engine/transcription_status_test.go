@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -12,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"github.com/daeuniverse/dae/api"
-	"github.com/daeuniverse/dae/client/plugincli"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya/api"
+	"github.com/LostAttractor/kaguya/client/plugincli"
 )
 
 func runStatusCommand(t *testing.T, snapshot report, asJSON bool) string {

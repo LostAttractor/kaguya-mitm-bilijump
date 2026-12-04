@@ -1,6 +1,6 @@
-# dae-mitm-bilijump
+# kaguya-mitm-bilijump
 
-A standalone `dae` Go MITM plugin that detects and skips embedded advertisements on Bilibili. It queries shared Bilijump ad intervals first, then falls back to an LLM using Bilibili subtitles or [optional audio transcription](docs/configuration.md#audio-transcription-asr) from OpenAI Whisper-compatible APIs, Cloudflare Workers AI, Gemini, or Google Cloud Speech-to-Text v2.
+A standalone `kaguya` Go MITM plugin that detects and skips embedded advertisements on Bilibili. It queries shared Bilijump ad intervals first, then falls back to an LLM using Bilibili subtitles or [optional audio transcription](docs/configuration.md#audio-transcription-asr) from OpenAI Whisper-compatible APIs, Cloudflare Workers AI, Gemini, or Google Cloud Speech-to-Text v2.
 
 Client delivery adapts automatically to the detected App edition:
 
@@ -12,17 +12,17 @@ See the [configuration and operation guide](docs/configuration.md) for full opti
 
 ## Quick start
 
-1. **Build with `dae`**: Add `bilijump:example.com/dae-mitm-bilijump` to `dae`'s `plugins.cfg` and run `make` in the `dae` repository. See `docs/en/user-guide/build-by-yourself.md` in the `dae` source for Go workspace and multi-plugin build steps.
+1. **Build with `kaguya`**: Add `bilijump:example.com/kaguya-mitm-bilijump` to `kaguya`'s `plugins.cfg` and run `make` in the `kaguya` repository. See `docs/en/user-guide/build-by-yourself.md` in the `kaguya` source for Go workspace and multi-plugin build steps.
 
-   > The module path and `dae` `v0.0.0` dependency are development placeholders; replace them with the real module path and a compatible `dae` version when publishing.
+   > The module path and `kaguya` `v0.0.0` dependency are development placeholders; replace them with the real module path and a compatible `kaguya` version when publishing.
 
-2. **Configure and trust the CA**: Install and trust the `dae` MITM certificate, then merge [examples/bilijump.dae](examples/bilijump.dae) into your `dae` configuration. Declare the plugin inside `plugins {}`, select the CA in `certificate {}`, set client scope in `mitm {}`, and configure your LLM endpoint, keys, and optional ASR or cloud settings.
+2. **Configure and trust the CA**: Install and trust the `kaguya` MITM certificate, then merge [examples/bilijump.kaguya](examples/bilijump.kaguya) into your `kaguya` configuration. Declare the plugin inside `plugins {}`, select the CA in `certificate {}`, set client scope in `mitm {}`, and configure your LLM endpoint, keys, and optional ASR or cloud settings.
 
 3. **Check runtime status**:
 
    ```sh
-   dae plugins bilijump status
-   dae plugins bilijump status --json
+   kaguya plugins bilijump status
+   kaguya plugins bilijump status --json
    ```
 
    `status` displays subtitle sources, transcription model, cache hits, current stage, and detected ad intervals; `--json` outputs full task diagnostics.
@@ -40,7 +40,7 @@ See the [configuration and operation guide](docs/configuration.md) for full opti
 ### Audio slicing (`ffmpeg` / `ffprobe`)
 
 - **Only ASR requires system `ffmpeg`** (plus `ffprobe` when verifying a short decoded tail). Complete subtitles and whole-video cache hits invoke neither binary.
-- All CDN reads still go through `dae`'s runtime HTTP client; `ffmpeg` and `ffprobe` read through a temporary loopback single-object bridge bounded by byte, request-count, and time budgets.
+- All CDN reads still go through `kaguya`'s runtime HTTP client; `ffmpeg` and `ffprobe` read through a temporary loopback single-object bridge bounded by byte, request-count, and time budgets.
 - Audio is aligned to media timestamps and cropped by sample count. Short decoded tails are padded with silence only when `ffprobe` confirms a declared track endpoint via a non-fragmented sample table or a complete flat DASH `sidx`; incomplete or indeterminate media fails explicitly.
 - Missing Range support, missing `ffmpeg`, or exceeded budgets fail explicitly with no over-budget download fallback. Without a usable container index, `ffmpeg` may scan most or all of the audio track within budget. See [audio transcription (ASR)](docs/configuration.md#audio-transcription-asr).
 
@@ -55,11 +55,11 @@ See the [configuration and operation guide](docs/configuration.md) for full opti
   - Both legacy and chapter rewrites revalidate after closing the upstream body and restore the original response if the result became stale; committed responses cannot be recalled. See [automatic and manual skipping](docs/configuration.md#automatic-and-manual-skipping).
 - **Timeouts and budgets**: `task_timeout` (default `120s`, max 10 minutes) applies separately to subtitle preparation, each audio segment's fetch/slicing/ASR, and each LLM request (excluding queueing). Serialized LLM input is capped at **1 MiB** (explicit error on overflow); the in-memory transcript cache uses TTL/LRU with a **16 MiB** cap.
 - **Reload sharing and persistence**: Reload generations of the same logical instance share captured persistent Cookies and completed whole-video `cache_file` results (bounded by the largest active `cache_entries` and **4 MiB**). Results keep original completion/expiry times and are reused only when their original lifetime fits the active `cache_ttl`; legacy ad cache entries without a completion time are discarded. Cookies and results each have an independent 1-second coalesced background save path with retry on failure. See [configuration](docs/configuration.md#configuration) and [Cookies and recognition limits](docs/configuration.md#cookies-and-recognition-limits).
-- **Deployment caveats**: `ffmpeg`/`ffprobe` process memory is outside `dae`'s Go body budget; shutdown waits for in-flight synchronous disk I/O with no hard deadline; abrupt exit or persistent disk errors can lose unsaved state; real CDN indexing, Cloudflare WAV decoding, client prefetching, and real App end-to-end compatibility still require deployment verification.
+- **Deployment caveats**: `ffmpeg`/`ffprobe` process memory is outside `kaguya`'s Go body budget; shutdown waits for in-flight synchronous disk I/O with no hard deadline; abrupt exit or persistent disk errors can lose unsaved state; real CDN indexing, Cloudflare WAV decoding, client prefetching, and real App end-to-end compatibility still require deployment verification.
 
 ## Development and testing
 
-After configuring a Go workspace containing `dae` and this plugin, run the offline test suite:
+After configuring a Go workspace containing `kaguya` and this plugin, run the offline test suite:
 
 ```sh
 make test
@@ -81,7 +81,7 @@ make fuzz FUZZTIME=30s
 | [internal/biliwire](internal/biliwire) | Bilibili protobufs, unary success checks, SDK codec adaptation, and danmaku reading/writing |
 | [internal/timeline](internal/timeline) | Ad interval validation/merging, video duration handling, and skip-time calculations |
 | [internal/session](internal/session) | Cookie selection, client isolation, expiry, and persistence |
-| [docs](docs), [examples](examples) | Configuration guide and example `dae` snippet |
+| [docs](docs), [examples](examples) | Configuration guide and example `kaguya` snippet |
 
 The root package connects the host plugin interface to `engine`. `engine` composes the three feature packages, `biliwire` depends on `timeline` for danmaku timing, and feature packages never depend on `engine`. Unit tests sit alongside their implementation; public host integration tests live in the root directory; cross-generation integration tests live in `internal/engine`; shared cache fixtures live in `internal/engine/testdata`.
 

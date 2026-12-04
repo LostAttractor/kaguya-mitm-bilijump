@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2025-2026, ChaosAttractor <root@lostattractor.net>
 
 package engine
 
@@ -17,9 +18,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"example.com/dae-mitm-bilijump/internal/biliwire"
-	"example.com/dae-mitm-bilijump/internal/timeline"
-	"github.com/daeuniverse/dae/component/pluginhost"
+	"example.com/kaguya-mitm-bilijump/internal/biliwire"
+	"example.com/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/component/pluginhost"
 )
 
 func TestResultCachePersistsBoundedRecentSubset(t *testing.T) {
