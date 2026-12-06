@@ -60,11 +60,12 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 	}
 	var audio *membuffer.View
 	var err error
+	source := p.audioSource(client, "")
 	observed := p.observedAudioURLs(task)
 	if len(observed) > 0 {
 		p.stage(task, "audio_download")
-		audio, err = p.sliceAudioCandidates(ctx, client, observed, remaining)
-		if err != nil && !shouldRetryAudioMirror(ctx, err) {
+		audio, err = p.sliceAudioCandidates(ctx, source, observed, remaining, true)
+		if err != nil && (len(observed) >= maxAudioCandidates || !shouldRetryAudioMirror(ctx, err)) {
 			return nil, requestFailure("audio_download", err, "")
 		}
 	}
@@ -85,7 +86,7 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 			}
 		}
 		p.stage(task, "audio_download")
-		audio, err = p.sliceAudioCandidates(ctx, client, endpoints, remaining)
+		audio, err = p.sliceAudioCandidates(ctx, source, endpoints[:min(len(endpoints), maxAudioCandidates-len(observed))], remaining, false)
 		if err != nil {
 			return nil, requestFailure("audio_download", err, "")
 		}

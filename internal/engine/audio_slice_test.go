@@ -98,7 +98,7 @@ func TestSliceAudioRealSeekAndLayouts(t *testing.T) {
 				return resp, nil
 			})}
 			window := timeline.Segment{Start: 121, End: 124}
-			view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture?secret=private-token", window)
+			view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture?secret=private-token"), window)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,7 +146,7 @@ func TestSliceAudioSixMinuteWAV(t *testing.T) {
 	data := fixtureM4A(t, 360)
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
 	client := audioRangeClient(data)
-	view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", timeline.Segment{End: 360})
+	view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture"), timeline.Segment{End: 360})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestSliceAudioFailureCleanup(t *testing.T) {
 			case "missing ffmpeg":
 				t.Setenv("PATH", t.TempDir())
 			}
-			view, err := p.sliceAudio(ctx, client, "https://audio.bilivideo.com/fixture?private-token", window)
+			view, err := p.sliceAudio(ctx, p.audioSource(client, "https://audio.bilivideo.com/fixture?private-token"), window)
 			view.Close()
 			if err == nil || strings.Contains(err.Error(), "private") {
 				t.Fatalf("unsafe or missing failure: %v", err)
@@ -526,7 +526,7 @@ func TestSliceAudioFragmentedWithoutIndexIsBounded(t *testing.T) {
 		downloaded.Add(resp.ContentLength)
 		return resp, nil
 	})}
-	view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", timeline.Segment{Start: 121, End: 124})
+	view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture"), timeline.Segment{Start: 121, End: 124})
 	if err == nil {
 		assertSliceWAV(t, view.Bytes(), 3, 2200)
 	}
@@ -556,7 +556,7 @@ func TestSliceAudioSampleAlignment(t *testing.T) {
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
 	client := audioRangeClient(data)
 	for _, window := range []timeline.Segment{{Start: 0, End: 0.1}, {Start: 0.0125, End: 1.1}, {Start: 29.875, End: 30.125}, {Start: 93.1, End: 95}} {
-		view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", window)
+		view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture"), window)
 		if err != nil {
 			t.Fatalf("window %+v: %v", window, err)
 		}
@@ -643,7 +643,7 @@ func TestSliceAudioProcessIsolation(t *testing.T) {
 	}
 	p := newTestPlugin(t, asrTestConfig(t, "openai"))
 	client := audioRangeClient([]byte("fixture"))
-	view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/file?private-token", timeline.Segment{Start: 3, End: 4})
+	view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/file?private-token"), timeline.Segment{Start: 3, End: 4})
 	view.Close()
 	if err == nil || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "stderr") {
 		t.Fatalf("unsafe process failure: %v", err)
@@ -671,7 +671,7 @@ func TestSliceAudioResamplesStereo(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			client := audioRangeClient(data)
 			for _, window := range []timeline.Segment{{Start: 0, End: 8}, {Start: 3.125, End: 6.875}, {Start: 7, End: 8}} {
-				view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", window)
+				view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture"), window)
 				if err != nil {
 					t.Fatalf("window %+v: %v", window, err)
 				}
@@ -680,6 +680,52 @@ func TestSliceAudioResamplesStereo(t *testing.T) {
 			}
 			if p.budget.Status().Used != 0 {
 				t.Fatal("stereo resampling leaked memory budget")
+			}
+		})
+	}
+}
+
+type interruptedAudioProbe struct{}
+
+func (interruptedAudioProbe) Read(p []byte) (int, error) {
+	p[0] = 0
+	return 1, io.ErrUnexpectedEOF
+}
+
+func TestAudioMirrorProbeFailureSharesDownloadBudget(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg required before audio probe")
+	}
+	p := newTestPlugin(t, asrTestConfig(t, "openai"))
+	endpoints := []string{"https://first.bilivideo.com/fixture", "https://backup.bilivideo.cn/fixture"}
+	for _, tc := range []struct {
+		name      string
+		byteLimit int64
+		wantCalls int
+	}{
+		{"read failure tries backup", 3, 2},
+		{"backup shares bytes already downloaded", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Hostname() == "first.bilivideo.com" {
+					return &http.Response{
+						StatusCode:    http.StatusPartialContent,
+						Header:        http.Header{"Content-Range": {"bytes 0-0/8"}},
+						ContentLength: 1,
+						Body:          io.NopCloser(interruptedAudioProbe{}),
+					}, nil
+				}
+				return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+			})}
+			source := p.audioSource(client, "")
+			source.limit = tc.byteLimit
+			view, err := p.sliceAudioCandidates(t.Context(), source, endpoints, timeline.Segment{End: 1}, false)
+			view.Close()
+			if err == nil || calls != tc.wantCalls || source.downloaded != 1 || source.requests != calls {
+				t.Fatalf("err=%v, calls=%d, downloaded=%d, requests=%d", err, calls, source.downloaded, source.requests)
 			}
 		})
 	}

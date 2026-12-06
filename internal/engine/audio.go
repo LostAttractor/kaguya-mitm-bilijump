@@ -73,14 +73,6 @@ func allowedAudio(raw string) (string, bool) {
 }
 
 // 优先选择最低码率 AAC，并保留同音轨及备用音轨的合法镜像地址，由 ffmpeg 按需解码目标窗口。
-func selectAudio(tracks []audioTrack) string {
-	candidates := selectAudioCandidates(tracks)
-	if len(candidates) == 0 {
-		return ""
-	}
-	return candidates[0]
-}
-
 func selectAudioCandidates(tracks []audioTrack) []string {
 	type rankedTrack struct {
 		bandwidth int
@@ -135,14 +127,6 @@ func (p *bilijump) observedAudioURLs(task *job) []string {
 		return nil
 	}
 	return slices.Clone(info.AudioURLs)
-}
-
-func (p *bilijump) audioURL(ctx context.Context, client *http.Client, task *job, duration float64) (string, error) {
-	candidates, err := p.audioURLs(ctx, client, task, duration)
-	if err != nil {
-		return "", err
-	}
-	return candidates[0], nil
 }
 
 func (p *bilijump) audioURLs(ctx context.Context, client *http.Client, task *job, duration float64) ([]string, error) {

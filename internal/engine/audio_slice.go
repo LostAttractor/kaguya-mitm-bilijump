@@ -33,7 +33,7 @@ const (
 )
 
 func shouldRetryAudioMirror(ctx context.Context, err error) bool {
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil || errors.Is(err, membuffer.ErrBudgetExhausted) {
 		return false
 	}
 	if detail, ok := errors.AsType[*failure](err); ok {
@@ -41,15 +41,15 @@ func shouldRetryAudioMirror(ctx context.Context, err error) bool {
 			return false
 		}
 	}
-	return !strings.Contains(err.Error(), "memory budget exhausted")
+	return true
 }
 
-func (p *bilijump) sliceAudioCandidates(ctx context.Context, client *http.Client, endpoints []string, window timeline.Segment) (*membuffer.View, error) {
+func (p *bilijump) sliceAudioCandidates(ctx context.Context, source *audioRangeSource, endpoints []string, window timeline.Segment, hasFallback bool) (*membuffer.View, error) {
 	var lastErr error
 	for i, endpoint := range endpoints {
 		attemptCtx := ctx
 		var cancel context.CancelFunc
-		if i < len(endpoints)-1 {
+		if i < len(endpoints)-1 || hasFallback {
 			remaining := p.conf.TaskTimeout
 			if deadline, ok := ctx.Deadline(); ok {
 				remaining = time.Until(deadline)
@@ -58,7 +58,9 @@ func (p *bilijump) sliceAudioCandidates(ctx context.Context, client *http.Client
 				attemptCtx, cancel = context.WithTimeout(ctx, perMirror)
 			}
 		}
-		view, err := p.sliceAudio(attemptCtx, client, endpoint, window)
+		// The previous bridge has stopped. Reset object identity but retain the window's read budget.
+		source.endpoint, source.size, source.etag = endpoint, 0, ""
+		view, err := p.sliceAudio(attemptCtx, source, window)
 		if cancel != nil {
 			cancel()
 		}
@@ -74,8 +76,8 @@ func (p *bilijump) sliceAudioCandidates(ctx context.Context, client *http.Client
 }
 
 // sliceAudio 只返回样本数经过验证的完整窗口；真实 CDN 地址从不传给子进程。
-func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint string, window timeline.Segment) (*membuffer.View, error) {
-	endpoint, ok := allowedAudio(endpoint)
+func (p *bilijump) sliceAudio(ctx context.Context, source *audioRangeSource, window timeline.Segment) (*membuffer.View, error) {
+	endpoint, ok := allowedAudio(source.endpoint)
 	if !ok {
 		return nil, &failure{kind: "audio_unavailable", message: "unsupported audio URL"}
 	}
@@ -96,7 +98,7 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 	defer timeout()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	source := p.audioSource(client, endpoint)
+	source.endpoint = endpoint
 	probe, err := source.fetch(ctx, 0, 0)
 	probe.Close()
 	if err != nil {
@@ -123,7 +125,7 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 	copy(header[36:], "data")
 	setWAVLengths(&header, int(samples*2))
 	if _, err := output.Write(header[:]); err != nil {
-		return nil, errors.New("audio output memory budget exhausted")
+		return nil, err
 	}
 	args := []string{
 		"-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
@@ -319,7 +321,10 @@ func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuf
 		if errors.Is(err, membuffer.ErrTooLarge) {
 			return nil, &failure{kind: "invalid_response", message: "audio range body exceeds its declared length"}
 		}
-		return nil, transportFailure(ctx, err, "audio range read failed or memory budget exhausted")
+		if errors.Is(err, membuffer.ErrBudgetExhausted) {
+			return nil, err
+		}
+		return nil, transportFailure(ctx, err, "audio range read failed")
 	}
 	if int64(len(view.Bytes())) != n {
 		view.Close()

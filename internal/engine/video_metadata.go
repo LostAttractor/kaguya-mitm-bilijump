@@ -276,7 +276,7 @@ func playbackAudioURLs(info []byte) []string {
 			return
 		}
 		bw, _, bwOK := biliwire.OptionalNumber(item, 4)
-		if !bwOK {
+		if !bwOK || id > math.MaxInt || bw > math.MaxInt {
 			return
 		}
 		baseURL, _ := biliwire.Bytes(item, 2)

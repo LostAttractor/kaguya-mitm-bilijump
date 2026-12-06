@@ -38,9 +38,6 @@ func TestAudioURLAndTrackSelection(t *testing.T) {
 		{ID: 30216, BaseURL: "https://unsupported.test/low", BackupV2: []string{"//audio.bilivideo.cn/low"}, Bandwidth: 64000},
 		{ID: 30250, BaseURL: "https://audio.bilivideo.com/dolby", Codecs: "ec-3", Bandwidth: 1000},
 	}
-	if got := selectAudio(tracks); got != "https://audio.bilivideo.cn/low" {
-		t.Fatalf("incorrect audio track: %s", got)
-	}
 	wantCandidates := []string{"https://audio.bilivideo.cn/low", "https://audio.bilivideo.com/high"}
 	if got := selectAudioCandidates(tracks); !reflect.DeepEqual(got, wantCandidates) {
 		t.Fatalf("candidates=%v want=%v", got, wantCandidates)
@@ -191,7 +188,7 @@ func TestAudioMetadataRejectsWrongVideoAndPreview(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			task := &job{video: biliwire.Video{Aid: 100, CID: 200}, entry: &entry{AID: 100, CID: 200}}
 			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return rawASRResponse(response), nil })}
-			if _, err := p.audioURL(t.Context(), client, task, fixtureDuration); (err == nil) != tc.ok {
+			if _, err := p.audioURLs(t.Context(), client, task, fixtureDuration); (err == nil) != tc.ok {
 				t.Errorf("metadata validation: err=%v want success=%t", err, tc.ok)
 			}
 		})
@@ -224,13 +221,45 @@ func TestAudioMirrorFailoverBudgetDedupAndNonRetryable(t *testing.T) {
 	})}
 	ctx, cancel := context.WithTimeout(t.Context(), 800*time.Millisecond)
 	defer cancel()
-	view, err := p.sliceAudioCandidates(ctx, client, []string{"https://slow.bilivideo.com/a.m4s", "https://good.bilivideo.cn/a.m4s"}, timeline.Segment{Start: 0, End: 2})
+	view, err := p.sliceAudioCandidates(ctx, p.audioSource(client, ""), []string{"https://slow.bilivideo.com/a.m4s", "https://good.bilivideo.cn/a.m4s"}, timeline.Segment{Start: 0, End: 2}, false)
 	if err != nil {
 		t.Fatalf("hanging primary mirror prevented failover: %v", err)
 	}
 	view.Close()
 	if slowCalls.Load() != 1 || goodCalls.Load() == 0 {
 		t.Fatalf("unexpected mirror calls: slow=%d good=%d", slowCalls.Load(), goodCalls.Load())
+	}
+
+	// A single hanging PlayView mirror must still leave time for playurl fallback.
+	vHang := biliwire.Video{Aid: 101, CID: 201}
+	p.recordMetadata("192.0.2.1", "", vHang, observedMetadata{Duration: 12, AudioURLs: []string{"https://slow.bilivideo.com/only.m4s"}})
+	hangTask := &job{key: p.taskKey("192.0.2.1", "", vHang), video: vHang, entry: &entry{AID: vHang.Aid, CID: vHang.CID}}
+	var hangSlow, hangFallback atomic.Int32
+	hangClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "slow.bilivideo.com":
+			hangSlow.Add(1)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		case "api.bilibili.com":
+			return rawASRResponse(`{"code":0,"data":{"aid":101,"cid":201,"timelength":12000,"dash":{"audio":[{"id":30216,"base_url":"https://good.bilivideo.cn/fallback.m4s"}]}}}`), nil
+		case "good.bilivideo.cn":
+			hangFallback.Add(1)
+			return serveAudioRange(r, audioBytes), nil
+		case "asr.test":
+			return rawASRResponse(`{"text":"hello","segments":[{"start":0,"end":2,"text":"hello"}]}`), nil
+		default:
+			t.Fatalf("unexpected host: %s", r.URL.String())
+			return nil, nil
+		}
+	})}
+	hangCtx, hangCancel := context.WithTimeout(t.Context(), 1200*time.Millisecond)
+	defer hangCancel()
+	if lines, err := p.transcribeAudio(hangCtx, hangClient, hangTask, 12, timeline.Segment{Start: 0, End: 2}, nil); err != nil || len(lines) != 1 {
+		t.Fatalf("single hanging PlayView mirror starved playurl fallback: lines=%v err=%v", lines, err)
+	}
+	if hangSlow.Load() != 1 || hangFallback.Load() == 0 {
+		t.Fatalf("unexpected fallback calls: slow=%d fallback=%d", hangSlow.Load(), hangFallback.Load())
 	}
 
 	// Playurl fallback must not re-attempt URLs already tried from PlayView metadata.
@@ -256,5 +285,39 @@ func TestAudioMirrorFailoverBudgetDedupAndNonRetryable(t *testing.T) {
 	}
 	if dupCalls.Load() != 1 || playurlCalls.Load() != 1 {
 		t.Fatalf("duplicate URL was retried after playurl fallback: dup=%d playurl=%d", dupCalls.Load(), playurlCalls.Load())
+	}
+}
+
+func TestAudioUsesFourthObservedMirrorBeforePlayURL(t *testing.T) {
+	audioBytes := fixtureM4A(t, 12)
+	p := newTestPlugin(t, asrTestConfig(t, "openai"))
+	video := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("192.0.2.1", "", video)
+	p.recordMetadata("192.0.2.1", "", video, observedMetadata{
+		Duration: 12,
+		AudioURLs: []string{
+			"https://first.bilivideo.com/fixture", "https://second.bilivideo.com/fixture",
+			"https://third.bilivideo.com/fixture", "https://fourth.bilivideo.com/fixture",
+		},
+	})
+	var failed atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "first.bilivideo.com", "second.bilivideo.com", "third.bilivideo.com":
+			failed.Add(1)
+			return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+		case "fourth.bilivideo.com":
+			return serveAudioRange(r, audioBytes), nil
+		case "asr.test":
+			return rawASRResponse(`{"text":"hello","segments":[{"start":0,"end":2,"text":"hello"}]}`), nil
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Hostname())
+			return nil, io.ErrUnexpectedEOF
+		}
+	})}
+	task := &job{key: key, video: video, entry: &entry{AID: video.Aid, CID: video.CID}}
+	lines, err := p.transcribeAudio(t.Context(), client, task, 12, timeline.Segment{End: 2}, nil)
+	if err != nil || len(lines) != 1 || failed.Load() != 3 {
+		t.Fatalf("fourth observed mirror was not used: lines=%v err=%v failed=%d", lines, err, failed.Load())
 	}
 }

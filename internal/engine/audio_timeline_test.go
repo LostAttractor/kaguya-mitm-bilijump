@@ -62,7 +62,7 @@ func TestSliceAudioMediaClock(t *testing.T) {
 				windows = append(windows, timeline.Segment{Start: 110.8, End: 111.2}, timeline.Segment{Start: 116.8, End: 117.2})
 			}
 			for _, window := range windows {
-				view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", window)
+				view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture"), window)
 				if err != nil {
 					t.Fatalf("window %+v: %v", window, err)
 				}
@@ -116,7 +116,7 @@ func TestSliceAudioVerifiedTailSilence(t *testing.T) {
 			p.budget = membuffer.NewBudget(64 << 20)
 			client := audioRangeClient(data)
 			for _, window := range []timeline.Segment{{End: tc.end}, {Start: 7, End: tc.end}} {
-				view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", window)
+				view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture"), window)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -163,12 +163,12 @@ func TestSliceAudioRequiresVerifiedEndpoint(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(64 << 20)
 			client := audioRangeClient(data)
-			view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture?private-token", timeline.Segment{End: 1})
+			view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture?private-token"), timeline.Segment{End: 1})
 			view.Close()
 			if err != nil {
 				t.Fatalf("complete window unnecessarily required ffprobe: %v", err)
 			}
-			view, err = p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture?private-token", timeline.Segment{End: 8})
+			view, err = p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture?private-token"), timeline.Segment{End: 8})
 			view.Close()
 			if err == nil || strings.Contains(err.Error(), "private") || p.budget.Status().Used != 0 {
 				t.Fatalf("unverified EOF succeeded or exposed data: %v, memory=%+v", err, p.budget.Status())
@@ -225,7 +225,7 @@ func TestSliceAudioRejectsTruncatedEOF(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
 			p.budget = membuffer.NewBudget(64 << 20)
 			client := audioRangeClient(data)
-			view, err := p.sliceAudio(t.Context(), client, "https://audio.bilivideo.com/fixture", timeline.Segment{End: 9})
+			view, err := p.sliceAudio(t.Context(), p.audioSource(client, "https://audio.bilivideo.com/fixture"), timeline.Segment{End: 9})
 			view.Close()
 			if err == nil || p.budget.Status().Used != 0 {
 				t.Fatalf("truncated media became successful coverage: %v, memory=%+v", err, p.budget.Status())
