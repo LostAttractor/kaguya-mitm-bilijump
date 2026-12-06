@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"slices"
 	"strings"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
@@ -59,7 +60,8 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 	}
 	var audio *membuffer.View
 	var err error
-	if observed := p.observedAudioURLs(task); len(observed) > 0 {
+	observed := p.observedAudioURLs(task)
+	if len(observed) > 0 {
 		p.stage(task, "audio_download")
 		audio, err = p.sliceAudioCandidates(ctx, client, observed, remaining)
 		if err != nil && !shouldRetryAudioMirror(ctx, err) {
@@ -73,6 +75,14 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 				return nil, requestFailure("audio_download", err, "")
 			}
 			return nil, urlErr
+		}
+		if len(observed) > 0 {
+			endpoints = slices.DeleteFunc(endpoints, func(u string) bool {
+				return slices.Contains(observed, u)
+			})
+			if len(endpoints) == 0 && err != nil {
+				return nil, requestFailure("audio_download", err, "")
+			}
 		}
 		p.stage(task, "audio_download")
 		audio, err = p.sliceAudioCandidates(ctx, client, endpoints, remaining)

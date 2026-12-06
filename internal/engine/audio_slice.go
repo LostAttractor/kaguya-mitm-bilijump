@@ -37,7 +37,7 @@ func shouldRetryAudioMirror(ctx context.Context, err error) bool {
 		return false
 	}
 	if detail, ok := errors.AsType[*failure](err); ok {
-		if detail.kind == "audio_too_large" || strings.Contains(detail.message, "ffmpeg is required") {
+		if detail.kind == "audio_too_large" || strings.Contains(detail.message, "ffmpeg is required") || strings.Contains(detail.message, "ffprobe is required") {
 			return false
 		}
 	}
@@ -46,8 +46,22 @@ func shouldRetryAudioMirror(ctx context.Context, err error) bool {
 
 func (p *bilijump) sliceAudioCandidates(ctx context.Context, client *http.Client, endpoints []string, window timeline.Segment) (*membuffer.View, error) {
 	var lastErr error
-	for _, endpoint := range endpoints {
-		view, err := p.sliceAudio(ctx, client, endpoint, window)
+	for i, endpoint := range endpoints {
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if i < len(endpoints)-1 {
+			remaining := p.conf.TaskTimeout
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining = time.Until(deadline)
+			}
+			if perMirror := min(remaining/2, 20*time.Second); perMirror > 0 {
+				attemptCtx, cancel = context.WithTimeout(ctx, perMirror)
+			}
+		}
+		view, err := p.sliceAudio(attemptCtx, client, endpoint, window)
+		if cancel != nil {
+			cancel()
+		}
 		if err == nil {
 			return view, nil
 		}

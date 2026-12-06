@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
@@ -193,5 +195,66 @@ func TestAudioMetadataRejectsWrongVideoAndPreview(t *testing.T) {
 				t.Errorf("metadata validation: err=%v want success=%t", err, tc.ok)
 			}
 		})
+	}
+}
+
+func TestAudioMirrorFailoverBudgetDedupAndNonRetryable(t *testing.T) {
+	if shouldRetryAudioMirror(t.Context(), &failure{kind: "audio_unavailable", message: "ffprobe is required to verify the audio track end"}) {
+		t.Fatal("missing ffprobe should not retry other mirrors")
+	}
+
+	audioBytes := fixtureM4A(t, 12)
+	conf := asrTestConfig(t, "openai")
+	conf.TaskTimeout = 2 * time.Second
+	p := newTestPlugin(t, conf)
+	var slowCalls, goodCalls atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "slow.bilivideo.com":
+			slowCalls.Add(1)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		case "good.bilivideo.cn":
+			goodCalls.Add(1)
+			return serveAudioRange(r, audioBytes), nil
+		default:
+			t.Fatalf("unexpected host: %s", r.URL.String())
+			return nil, nil
+		}
+	})}
+	ctx, cancel := context.WithTimeout(t.Context(), 800*time.Millisecond)
+	defer cancel()
+	view, err := p.sliceAudioCandidates(ctx, client, []string{"https://slow.bilivideo.com/a.m4s", "https://good.bilivideo.cn/a.m4s"}, timeline.Segment{Start: 0, End: 2})
+	if err != nil {
+		t.Fatalf("hanging primary mirror prevented failover: %v", err)
+	}
+	view.Close()
+	if slowCalls.Load() != 1 || goodCalls.Load() == 0 {
+		t.Fatalf("unexpected mirror calls: slow=%d good=%d", slowCalls.Load(), goodCalls.Load())
+	}
+
+	// Playurl fallback must not re-attempt URLs already tried from PlayView metadata.
+	v := biliwire.Video{Aid: 100, CID: 200}
+	p.recordMetadata("192.0.2.1", "", v, observedMetadata{Duration: 12, AudioURLs: []string{"https://dup.bilivideo.com/a.m4s"}})
+	task := &job{key: p.taskKey("192.0.2.1", "", v), video: v, entry: &entry{AID: v.Aid, CID: v.CID}}
+	var dupCalls, playurlCalls atomic.Int32
+	dedupClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "dup.bilivideo.com":
+			dupCalls.Add(1)
+			return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: http.NoBody}, nil
+		case "api.bilibili.com":
+			playurlCalls.Add(1)
+			return rawASRResponse(`{"code":0,"data":{"aid":100,"cid":200,"timelength":12000,"dash":{"audio":[{"id":30216,"base_url":"https://dup.bilivideo.com/a.m4s"}]}}}`), nil
+		default:
+			t.Fatalf("unexpected host: %s", r.URL.String())
+			return nil, nil
+		}
+	})}
+	if _, err := p.transcribeAudio(t.Context(), dedupClient, task, 12, timeline.Segment{Start: 0, End: 2}, nil); err == nil {
+		t.Fatal("expected error when all mirrors return 403")
+	}
+	if dupCalls.Load() != 1 || playurlCalls.Load() != 1 {
+		t.Fatalf("duplicate URL was retried after playurl fallback: dup=%d playurl=%d", dupCalls.Load(), playurlCalls.Load())
 	}
 }
