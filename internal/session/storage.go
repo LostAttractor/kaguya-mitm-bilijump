@@ -60,7 +60,7 @@ func (c *Cache) Load() {
 
 	s.mu.Lock()
 	restoreFailed := false
-	if !s.loaded && s.sessions != nil {
+	if !c.closed && !s.loaded && s.sessions != nil {
 		s.loaded = true
 		if parseFailed {
 			s.persistenceErrors++
