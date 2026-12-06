@@ -17,7 +17,11 @@ import (
 // Each request gets freshly constructed headers. Neither intercepted cookies
 // nor a client's authorization metadata can reach the model or subtitle CDN.
 func fetchJSON(ctx context.Context, client *http.Client, method, endpoint, cookie, token string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+	var payload io.Reader
+	if body != nil {
+		payload = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, payload)
 	if err != nil {
 		return errors.New("invalid request URL")
 	}

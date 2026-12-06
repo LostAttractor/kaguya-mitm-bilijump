@@ -153,11 +153,9 @@ func (c *googleCredentials) refresh(ctx context.Context, client *http.Client, re
 		defer cancel()
 	}
 	transport := &googleOAuthTransport{ctx: ctx, base: cmp.Or(client.Transport, http.DefaultTransport)}
-	isolated := *client
+	isolated := isolateClient(client)
 	isolated.Transport = transport
 	isolated.Timeout = 0
-	isolated.Jar = nil
-	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, &isolated)
 	var source oauth2.TokenSource
 	if c.serviceAccount != nil {
