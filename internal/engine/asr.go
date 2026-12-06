@@ -15,6 +15,7 @@ import (
 	"net/textproto"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
@@ -70,9 +71,15 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 		}
 	}
 	if audio == nil {
+		restoreAudioDownloadStage := func() {
+			p.mu.Lock()
+			task.entry.Stage, task.entry.StageStartedAt = "audio_download", time.Now()
+			p.mu.Unlock()
+		}
 		endpoints, urlErr := p.audioURLs(ctx, client, task, duration)
 		if urlErr != nil {
 			if err != nil {
+				restoreAudioDownloadStage()
 				return nil, requestFailure("audio_download", err, "")
 			}
 			return nil, urlErr
@@ -82,6 +89,7 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 				return slices.Contains(observed, u)
 			})
 			if len(endpoints) == 0 && err != nil {
+				restoreAudioDownloadStage()
 				return nil, requestFailure("audio_download", err, "")
 			}
 		}

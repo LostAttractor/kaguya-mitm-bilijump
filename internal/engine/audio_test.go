@@ -283,8 +283,31 @@ func TestAudioMirrorFailoverBudgetDedupAndNonRetryable(t *testing.T) {
 	if _, err := p.transcribeAudio(t.Context(), dedupClient, task, 12, timeline.Segment{Start: 0, End: 2}, nil); err == nil {
 		t.Fatal("expected error when all mirrors return 403")
 	}
+	if task.entry.Stage != "audio_download" {
+		t.Fatalf("stage after duplicate playurl fallback = %q, want audio_download", task.entry.Stage)
+	}
 	if dupCalls.Load() != 1 || playurlCalls.Load() != 1 {
 		t.Fatalf("duplicate URL was retried after playurl fallback: dup=%d playurl=%d", dupCalls.Load(), playurlCalls.Load())
+	}
+
+	// Failing playurl fallback after PlayView mirror error must also preserve audio_download stage.
+	errTask := &job{key: p.taskKey("192.0.2.1", "", v), video: v, entry: &entry{AID: v.Aid, CID: v.CID}}
+	errClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "dup.bilivideo.com":
+			return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: http.NoBody}, nil
+		case "api.bilibili.com":
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: http.NoBody}, nil
+		default:
+			t.Fatalf("unexpected host: %s", r.URL.String())
+			return nil, nil
+		}
+	})}
+	if _, err := p.transcribeAudio(t.Context(), errClient, errTask, 12, timeline.Segment{Start: 0, End: 2}, nil); err == nil {
+		t.Fatal("expected error when mirror fails and playurl returns 502")
+	}
+	if errTask.entry.Stage != "audio_download" {
+		t.Fatalf("stage after failed playurl fallback = %q, want audio_download", errTask.entry.Stage)
 	}
 }
 
