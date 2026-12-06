@@ -12,6 +12,7 @@ import (
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/pkg/clitable"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jedib0t/go-pretty/v6/text"
 )
@@ -21,10 +22,6 @@ func capThemeWidth(theme clitable.Theme) clitable.Theme {
 		theme.Width = 120
 	}
 	return theme
-}
-
-func renderReport(state report) string {
-	return renderReportWith(state, clitable.PlainTheme(0))
 }
 
 func renderReportWith(state report, theme clitable.Theme) string {
@@ -45,14 +42,14 @@ func renderReportWith(state report, theme clitable.Theme) string {
 		writeKV("Task:", fmt.Sprintf("timeout=%s per subtitle preparation/audio segment/model request (excludes queue time)", time.Duration(state.TaskTimeoutMS)*time.Millisecond))
 	}
 	if state.TaskTimeoutMS > 0 || state.ConfiguredModel != "" {
-		model := safeTitle(state.ConfiguredModel)
+		model := terminaltext.Line(state.ConfiguredModel)
 		if model == "" {
 			model = "not configured (cloud cache only)"
 		}
 		writeKV("Recognition:", "configured model="+model)
 	}
 	if state.Transcription.Enabled {
-		writeKV("ASR:", fmt.Sprintf("provider=%s; model=%s (on-demand audio segments; requires ffmpeg)", safeTitle(state.Transcription.Provider), safeTitle(state.Transcription.Model)))
+		writeKV("ASR:", fmt.Sprintf("provider=%s; model=%s (on-demand audio segments; requires ffmpeg)", terminaltext.Line(state.Transcription.Provider), terminaltext.Line(state.Transcription.Model)))
 	} else {
 		writeKV("ASR:", "disabled")
 	}
@@ -107,10 +104,6 @@ func renderReportWith(state report, theme clitable.Theme) string {
 	return out.String()
 }
 
-func renderTasks(tasks []taskReport) string {
-	return renderTasksWith(tasks, clitable.PlainTheme(0))
-}
-
 func renderTasksWith(tasks []taskReport, theme clitable.Theme) string {
 	if len(tasks) == 0 {
 		return theme.Dim("Tasks: none")
@@ -163,13 +156,13 @@ func renderTasksWith(tasks []taskReport, theme clitable.Theme) string {
 		}
 		model := theme.Dim("-")
 		if task.Model != "" {
-			model = safeTitle(task.Model)
+			model = terminaltext.Line(task.Model)
 		}
-		title := safeTitle(task.Title)
+		title := terminaltext.Line(task.Title)
 		if title == "" {
 			title = theme.Dim("-")
 		}
-		row := table.Row{safeTitle(task.BVID), task.CID}
+		row := table.Row{terminaltext.Line(task.BVID), task.CID}
 		if multiple {
 			row = append(row, max(1, len(task.Contexts)))
 		}
@@ -313,12 +306,12 @@ func modelDescription(task taskReport) string {
 	if task.Model == "" {
 		return ""
 	}
-	model := safeTitle(task.Model)
+	model := terminaltext.Line(task.Model)
 	if task.Source == "cloud" {
 		return model + " (from shared cache; no model call)"
 	}
 	if task.RequestedModel != "" && task.RequestedModel != task.Model {
-		return model + " (requested: " + safeTitle(task.RequestedModel) + ")"
+		return model + " (requested: " + terminaltext.Line(task.RequestedModel) + ")"
 	}
 	return model
 }
@@ -327,9 +320,9 @@ func transcriptDescription(task taskStatus) string {
 	if task.TranscriptSource == "" {
 		return ""
 	}
-	description := safeTitle(task.TranscriptSource)
+	description := terminaltext.Line(task.TranscriptSource)
 	if task.TranscriptionModel != "" {
-		description += " / " + safeTitle(task.TranscriptionModel)
+		description += " / " + terminaltext.Line(task.TranscriptionModel)
 	}
 	if task.TranscriptCached {
 		description += " (memory cache)"
@@ -344,7 +337,7 @@ func transcriptTableCell(task taskStatus, theme clitable.Theme) any {
 		}
 		return theme.Dim("-")
 	}
-	src := safeTitle(task.TranscriptSource)
+	src := terminaltext.Line(task.TranscriptSource)
 	if task.TranscriptCached {
 		return clitable.WithParen(src, "cached")
 	}
@@ -365,13 +358,9 @@ func biliAPIParts(s biliAPIStatus) []string {
 		fmt.Sprintf("requests=%d playback_metadata_reused=%d rejected=%d suppressed=%d", s.Requests, s.MetadataReused, s.Rejected, s.Suppressed),
 	}
 	if time.Now().Before(s.CooldownUntil) {
-		parts = append(parts, fmt.Sprintf("cooldown until %s (%s)", s.CooldownUntil.Format(time.RFC3339), safeTitle(s.LastRejection)))
+		parts = append(parts, fmt.Sprintf("cooldown until %s (%s)", s.CooldownUntil.Format(time.RFC3339), terminaltext.Line(s.LastRejection)))
 	}
 	return parts
-}
-
-func renderBiliAPI(s biliAPIStatus) string {
-	return "Bilibili API: " + strings.Join(biliAPIParts(s), "; ")
 }
 
 func segmentNumbers(indices []uint64) string {

@@ -130,10 +130,6 @@ func aidForBVID(bvid string) uint64 {
 	return value - aidLimit
 }
 
-func safeTitle(title string) string {
-	return terminaltext.Line(title)
-}
-
 func (p *bilijump) logTask(level log.Level, message string, status taskStatus, fields log.Fields) {
 	if p.log == nil {
 		return
@@ -217,7 +213,7 @@ func stageService(stage string) string {
 
 func taskErrorDetail(task taskStatus) string {
 	detail := task.Error
-	return safeTitle(strings.TrimPrefix(detail, task.Stage+": "))
+	return terminaltext.Line(strings.TrimPrefix(detail, task.Stage+": "))
 }
 
 // Keep status and daemon diagnostics consistent, without guessing why a server

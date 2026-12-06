@@ -96,7 +96,7 @@ func TestStatusReturnedDanmakuRanges(t *testing.T) {
 		want string
 	}{
 		{"partial", danmakuStatus{ChapterOnly: true, ReturnedRanges: []timeline.Window{{Start: 60000, End: 75000}}, FurthestThrough: 75},
-			"Chapters danmaku: returned=01:00–01:15; contiguous=00:00; furthest=01:15"},
+			"Danmaku (chapter client): returned=01:00–01:15; contiguous=00:00; furthest=01:15"},
 		{"whole", danmakuStatus{ReturnedRanges: []timeline.Window{{End: 720000}}, ReturnedSegments: []uint64{1, 2}, ContiguousThrough: 720},
 			"Danmaku: returned=1–2; contiguous=12:00"},
 		{"mixed", danmakuStatus{ReturnedRanges: []timeline.Window{{End: 360000}, {Start: 400000, End: 410000}}, ReturnedSegments: []uint64{1}, ContiguousThrough: 360, FurthestThrough: 410},
@@ -300,7 +300,7 @@ func TestReportKeepsDeliveryCategoriesAcrossContexts(t *testing.T) {
 		t.Fatalf("JSON lost a delivery category: %v %s", err, encoded)
 	}
 	text := renderTaskDetails(decoded.Tasks)
-	if strings.Count(text, "Delivery: manual chapters only") != 2 || strings.Count(text, "Chapters danmaku: returned=2") != 2 || strings.Count(text, "Danmaku: returned=1") != 2 {
+	if strings.Count(text, "Delivery: manual chapters only") != 2 || strings.Count(text, "Danmaku (chapter client): returned=2") != 2 || strings.Count(text, "Danmaku: returned=1") != 2 {
 		t.Fatalf("grouped text lost independent delivery categories: %s", text)
 	}
 	task.Contexts[0].Chapters.ReturnedRanges[0].End = 1

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -92,11 +93,11 @@ func (p *bilijump) lookupCloud(ctx context.Context, client *http.Client, cid uin
 	if err != nil {
 		return nil, cloudRow{}, false, errors.New("invalid shared cache intervals")
 	}
-	row.Model = safeTitle(row.Model)
+	row.Model = terminaltext.Line(row.Model)
 	if len(row.Model) > 256 {
 		row.Model = ""
 	}
-	row.Title = safeTitle(row.Title)
+	row.Title = terminaltext.Line(row.Title)
 	if len(row.Title) > 4096 {
 		row.Title = ""
 	}
@@ -151,13 +152,13 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 			if p.conf.APIURL == "" {
 				return nil, requestFailure("cloud_cache", err, "")
 			}
-			p.logTask(log.WarnLevel, "shared cache unavailable; continuing with local recognition", snapshot, log.Fields{"error": err.Error(), "configured_model": safeTitle(p.conf.Model)})
+			p.logTask(log.WarnLevel, "shared cache unavailable; continuing with local recognition", snapshot, log.Fields{"error": err.Error(), "configured_model": terminaltext.Line(p.conf.Model)})
 		}
 		if p.conf.APIURL == "" {
 			return nil, &failure{kind: "cache_miss", retryable: true, message: "shared cache has no result; configure api_url and model for local recognition"}
 		}
 		if err == nil {
-			p.logTask(log.InfoLevel, "shared cache miss; continuing with local recognition", snapshot, log.Fields{"configured_model": safeTitle(p.conf.Model)})
+			p.logTask(log.InfoLevel, "shared cache miss; continuing with local recognition", snapshot, log.Fields{"configured_model": terminaltext.Line(p.conf.Model)})
 		}
 	}
 	return p.recognize(ctx, client, task)

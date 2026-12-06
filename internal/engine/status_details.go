@@ -12,6 +12,7 @@ import (
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/pkg/clitable"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 )
 
 func hasTaskError(task taskStatus) bool {
@@ -20,10 +21,6 @@ func hasTaskError(task taskStatus) bool {
 
 // Group diagnostics by task/context so identities and provenance appear once.
 // Shared recovery advice and observation limits are printed once per report.
-func renderTaskDetails(tasks []taskReport) string {
-	return renderTaskDetailsWith(tasks, clitable.PlainTheme(0))
-}
-
 func renderTaskDetailsWith(tasks []taskReport, theme clitable.Theme) string {
 	capped := capThemeWidth(theme)
 	views := taskViews(tasks)
@@ -122,7 +119,7 @@ func renderTaskDetail(task taskView, hint string, now time.Time, theme clitable.
 		lines = append(lines, "Model tokens: "+strings.Join(counts, "; "))
 	}
 	for _, ad := range task.Segments {
-		if description := safeTitle(ad.Description()); description != "" {
+		if description := terminaltext.Line(ad.Description()); description != "" {
 			lines = append(lines, fmt.Sprintf("Ad %s–%s: %s", videoTimestamp(ad.Start), videoTimestamp(ad.End), description))
 		} else if task.contextNumber > 1 {
 			if task.Danmaku != nil && slices.ContainsFunc(task.Danmaku.Ads, func(a skipAdvice) bool { return a.Ad.Start == ad.Start && a.Ad.End == ad.End }) {
@@ -136,7 +133,7 @@ func renderTaskDetail(task taskView, hint string, now time.Time, theme clitable.
 	}
 	for _, observation := range []*danmakuStatus{task.Danmaku, task.Chapters} {
 		if observation != nil {
-			lines = append(lines, danmakuDetail(observation)...)
+			lines = append(lines, danmakuDetailFor(task.taskStatus, observation)...)
 		}
 	}
 	if hasError {
@@ -159,14 +156,14 @@ func renderTaskDetail(task taskView, hint string, now time.Time, theme clitable.
 		}
 	}
 	if task.CloudError != "" {
-		line := "Cloud write failed: " + safeTitle(task.CloudError)
+		line := "Cloud write failed: " + terminaltext.Line(task.CloudError)
 		if task.State == stateSuccess {
 			line += "; local result retained"
 		}
 		lines = append(lines, theme.Warn(line))
 	}
 	if task.MetadataError != "" {
-		lines = append(lines, theme.Warn("Duration unavailable: "+safeTitle(task.MetadataError)+"; ads retained; manual skipping until App duration arrives"))
+		lines = append(lines, theme.Warn("Duration unavailable: "+terminaltext.Line(task.MetadataError)+"; ads retained; manual skipping until App duration arrives"))
 	}
 	if len(lines) == 0 && task.contextNumber == 0 {
 		return ""
@@ -208,10 +205,10 @@ func returnedCoverage(dm *danmakuStatus) string {
 	return cmp.Or(segmentNumbers(dm.ReturnedSegments), "unknown")
 }
 
-func danmakuDetail(dm *danmakuStatus) []string {
+func danmakuDetailFor(task taskStatus, dm *danmakuStatus) []string {
 	label := "Danmaku"
 	if dm.ChapterOnly {
-		label = "Chapters danmaku"
+		label = "Danmaku (chapter client)"
 	}
 	line := fmt.Sprintf(label+": returned=%s; contiguous=%s", returnedCoverage(dm), videoTimestamp(dm.ContiguousThrough))
 	if dm.FurthestThrough > dm.ContiguousThrough {
@@ -225,7 +222,15 @@ func danmakuDetail(dm *danmakuStatus) []string {
 		lines = append(lines, line)
 	}
 	if dm.ChapterOnly {
-		lines = append(lines, "Delivery: manual chapters only; late results need another ViewProgress request")
+		delivery := "Delivery: manual chapters only"
+		if dm.ChaptersReturnedAt.IsZero() && task.State != stateSkipped && !(task.State == stateSuccess && task.Ads == 0) {
+			if task.Ads > 0 {
+				delivery += "; not yet returned (needs another ViewProgress request)"
+			} else {
+				delivery += "; late results need another ViewProgress request"
+			}
+		}
+		lines = append(lines, delivery)
 	}
 	if !dm.ChaptersReturnedAt.IsZero() {
 		lines = append(lines, "Chapter response returned at "+dm.ChaptersReturnedAt.Format(time.RFC3339)+"; client display and selection unconfirmed")

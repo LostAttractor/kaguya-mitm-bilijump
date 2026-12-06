@@ -17,10 +17,31 @@ import (
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/api"
 	"github.com/LostAttractor/kaguya/client/plugincli"
+	"github.com/LostAttractor/kaguya/pkg/clitable"
 	kaguyalog "github.com/LostAttractor/kaguya/pkg/logger"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 )
+
+func renderReport(state report) string {
+	return renderReportWith(state, clitable.PlainTheme(0))
+}
+
+func renderTasks(tasks []taskReport) string {
+	return renderTasksWith(tasks, clitable.PlainTheme(0))
+}
+
+func renderBiliAPI(s biliAPIStatus) string {
+	return "Bilibili API: " + strings.Join(biliAPIParts(s), "; ")
+}
+
+func renderTaskDetails(tasks []taskReport) string {
+	return renderTaskDetailsWith(tasks, clitable.PlainTheme(0))
+}
+
+func danmakuDetail(dm *danmakuStatus) []string {
+	return danmakuDetailFor(taskStatus{}, dm)
+}
 
 func TestRecognitionStatusLogsAndInjection(t *testing.T) {
 	logger, hook := test.NewNullLogger()

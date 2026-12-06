@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 )
 
 func (p *bilijump) recognize(ctx context.Context, client *http.Client, task *job) ([]timeline.Segment, error) {
@@ -71,7 +72,7 @@ func (p *bilijump) prepareTranscript(ctx context.Context, client *http.Client, t
 	if p.conf.ASRProvider == "" || ctx.Err() != nil || !canTranscribe(err) {
 		return transcriptInput{}, err
 	}
-	input.TranscriptSource, input.TranscriptionModel = p.conf.ASRProvider, safeTitle(p.conf.ASRModel)
+	input.TranscriptSource, input.TranscriptionModel = p.conf.ASRProvider, terminaltext.Line(p.conf.ASRModel)
 	p.mu.Lock()
 	task.entry.TranscriptSource, task.entry.TranscriptionModel = input.TranscriptSource, input.TranscriptionModel
 	if errors.Is(err, errEmptySubtitle) {

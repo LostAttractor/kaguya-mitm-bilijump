@@ -12,6 +12,7 @@ import (
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 )
 
 type taskStatus struct {
@@ -121,9 +122,9 @@ type report struct {
 func (p *bilijump) Report() any {
 	cookies := p.cookies.Report(time.Now())
 	p.mu.Lock()
-	status := report{ConfiguredModel: safeTitle(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, BilibiliAPI: p.api, Totals: p.totals, Tasks: make([]taskReport, 0)}
+	status := report{ConfiguredModel: terminaltext.Line(p.conf.Model), TaskTimeoutMS: p.conf.TaskTimeout.Milliseconds(), CloudCache: p.cloud, BilibiliAPI: p.api, Totals: p.totals, Tasks: make([]taskReport, 0)}
 	status.Transcription = transcriptionStatus{
-		Enabled: p.conf.ASRProvider != "", Provider: p.conf.ASRProvider, Model: safeTitle(p.conf.ASRModel),
+		Enabled: p.conf.ASRProvider != "", Provider: p.conf.ASRProvider, Model: terminaltext.Line(p.conf.ASRModel),
 	}
 	status.DanmakuWindowMS = danmakuInterval.Milliseconds()
 	status.DanmakuPrefixMS = danmakuPrefix.Milliseconds()
