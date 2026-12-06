@@ -25,6 +25,9 @@ func SegmentIndex(position uint64) uint64 {
 
 // SegmentWindow describes the legacy six-minute segment requested by index.
 func SegmentWindow(index uint64) Window {
+	if index == 0 || index > MaxVideoSeconds/SegmentSeconds {
+		return Window{}
+	}
 	return Window{Start: (index - 1) * SegmentMillis, End: index * SegmentMillis}
 }
 
@@ -36,11 +39,6 @@ func (w Window) Valid() bool {
 func OriginalCue(ad Segment) Cue {
 	at := ad.Start + min(2, (ad.End-ad.Start)/2)
 	return Cue{At: uint64(at * 1000), End: uint64(ad.End * 1000)}
-}
-
-// SegmentCue requires a normalized ad and a segment index validated at the request boundary.
-func SegmentCue(ad Segment, index uint64) (Cue, bool) {
-	return SegmentWindow(index).Cue(ad)
 }
 
 // Cue defers a future origin and offers a catch-up at a later window's boundary.

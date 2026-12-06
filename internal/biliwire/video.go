@@ -64,11 +64,28 @@ func ParseDMRequest(payload []byte, requireSegment bool) (Video, DMRequest, bool
 	var v Video
 	var request DMRequest
 	var kind uint64
+	var seen [9]bool
+	valid := true
 	ok := Fields(payload, func(num protowire.Number, wireType protowire.Type, value []byte) {
-		if wireType != protowire.VarintType {
+		switch num {
+		case 1, 2, 3:
+		case 4, 6, 7, 8:
+			if !requireSegment {
+				return
+			}
+		default:
 			return
 		}
-		n, _ := protowire.ConsumeVarint(value)
+		if seen[num] || wireType != protowire.VarintType {
+			valid = false
+			return
+		}
+		seen[num] = true
+		n, used := protowire.ConsumeVarint(value)
+		if used < 0 {
+			valid = false
+			return
+		}
 		switch num {
 		case 1:
 			v.Aid = n
@@ -78,22 +95,23 @@ func ParseDMRequest(payload []byte, requireSegment bool) (Video, DMRequest, bool
 			kind = n
 		case 4:
 			request.Index = n
+		case 6:
+			request.PS = n
+		case 7:
+			request.PE = n
+		case 8:
+			request.PullMode = n
 		}
 	})
-	identifiersOK := ok && v.Aid > 0 && v.Aid <= math.MaxInt64 && v.CID > 0 && v.CID <= math.MaxInt64 && kind == 1
+	identifiersOK := ok && valid && v.Aid > 0 && v.Aid <= math.MaxInt64 && v.CID > 0 && v.CID <= math.MaxInt64 && kind == 1
 	if !requireSegment {
 		return v, request, identifiersOK
 	}
-	for _, field := range []struct {
-		number protowire.Number
-		value  *uint64
-	}{{6, &request.PS}, {7, &request.PE}, {8, &request.PullMode}} {
-		value, _, valid := OptionalNumber(payload, field.number)
-		*field.value = value
-		ok = ok && valid
-	}
 	rangeOK := request.PS < request.PE && request.PE <= timeline.MaxVideoSeconds*1000
 	indexOK := request.Index > 0 && request.Index <= timeline.MaxVideoSeconds/timeline.SegmentSeconds
-	ok = ok && request.PullMode <= math.MaxInt32 && (request.PE == 0 && request.PS <= timeline.MaxVideoSeconds*1000 || rangeOK)
-	return v, request, identifiersOK && ok && (indexOK || request.Index == 0 && rangeOK)
+	segOK := request.PullMode <= 2 &&
+		(request.PE == 0 && request.PS <= timeline.MaxVideoSeconds*1000 || rangeOK) &&
+		(indexOK || request.Index == 0 && rangeOK) &&
+		request.Window().Valid()
+	return v, request, identifiersOK && segOK
 }

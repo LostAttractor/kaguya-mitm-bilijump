@@ -50,7 +50,7 @@ func FuzzCueSegmentBounds(f *testing.F) {
 		if !(start >= 0 && end > start && end <= timeline.MaxVideoSeconds && index > 0 && index <= timeline.MaxVideoSeconds/360) {
 			t.Skip()
 		}
-		cue, ok := timeline.SegmentCue(timeline.Segment{Start: start, End: end}, index)
+		cue, ok := timeline.SegmentWindow(index).Cue(timeline.Segment{Start: start, End: end})
 		if ok && (cue.At < (index-1)*360000 || cue.At >= index*360000 || cue.At >= cue.End || cue.End != uint64(end*1000)) {
 			t.Fatalf("cue is outside its requested segment or target: start=%g end=%g index=%d cue=%+v", start, end, index, cue)
 		}

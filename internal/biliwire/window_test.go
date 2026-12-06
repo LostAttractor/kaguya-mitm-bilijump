@@ -60,10 +60,25 @@ func TestSegmentRulesAndRangeRequests(t *testing.T) {
 	if !ok || v.CID != 200 || request.Index != 0 || request.PullMode != 2 || request.Window() != (timeline.Window{Start: 30000, End: 60000}) {
 		t.Fatalf("explicit range lost: %+v %+v %t", v, request, ok)
 	}
-	for _, malformed := range [][]byte{AppendNumber(bytes.Clone(raw), 6, 30000), AppendString(bytes.Clone(base), 7, "60000"), AppendNumber(bytes.Clone(base), 6, 30000), AppendNumber(AppendNumber(bytes.Clone(base), 7, 60000), 8, ^uint64(0))} {
+	for _, malformed := range [][]byte{
+		AppendNumber(bytes.Clone(raw), 6, 30000),
+		AppendString(bytes.Clone(base), 7, "60000"),
+		AppendNumber(bytes.Clone(base), 6, 30000),
+		AppendNumber(AppendNumber(bytes.Clone(base), 7, 60000), 8, ^uint64(0)),
+		// PullMode=0 with Index=0 and PS/PE would underflow SegmentWindow(0).
+		AppendNumber(AppendNumber(bytes.Clone(base), 6, 0), 7, 10000),
+		// Unknown pull_mode > 2.
+		AppendNumber(AppendNumber(bytes.Clone(base), 4, 1), 8, 3),
+		// Duplicate or wrongly typed identifier fields.
+		AppendNumber(AppendNumber(bytes.Clone(base), 4, 1), 1, 100),
+		AppendString(AppendNumber(bytes.Clone(base), 4, 1), 1, "bad"),
+	} {
 		if _, _, ok := ParseDMRequest(malformed, true); ok {
 			t.Fatalf("accepted malformed request %x", malformed)
 		}
+	}
+	if w := timeline.SegmentWindow(0); w.Valid() || w != (timeline.Window{}) {
+		t.Fatalf("SegmentWindow(0) underflowed: %+v", w)
 	}
 }
 

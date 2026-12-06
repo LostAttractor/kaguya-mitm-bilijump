@@ -32,10 +32,10 @@ func AdvertisementChapters(payload []byte, unite bool, ads []timeline.Segment, d
 	if len(payload) > MaxBody || !timeline.ValidDuration(duration) || duration < 1 || len(ads) == 0 {
 		return payload, false
 	}
-	if timeline.Validate(ads, duration) != nil {
+	ads, err := timeline.Normalize(slices.Clone(ads), duration)
+	if err != nil {
 		return payload, false
 	}
-	ads, _ = timeline.Normalize(slices.Clone(ads), duration)
 	end := uint64(math.Floor(duration))
 	for i := range ads {
 		ads[i].Start = min(math.Floor(ads[i].Start), float64(end))
