@@ -107,10 +107,11 @@ func (progress *danmakuProgress) pendingAds(ads []timeline.Segment, window timel
 }
 
 // recordDanmaku records the validated interval actually returned by Inject.
-func (p *bilijump) recordDanmaku(progress *danmakuProgress, index uint64, response biliwire.DanmakuResult) *entry {
+func (p *bilijump) recordDanmaku(key string, progress *danmakuProgress, index uint64, response biliwire.DanmakuResult) *entry {
 	p.mu.Lock()
-	// An idle expiry can retire an observation while an old request is in flight.
-	if p.stopped || progress.owner.danmaku[progress.slot] != progress {
+	now := time.Now()
+	// An idle expiry or entry replacement can retire an observation while an old request is in flight.
+	if p.stopped || p.entries[key] != progress.owner || progress.owner.danmaku[progress.slot] != progress || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
 		p.mu.Unlock()
 		return nil
 	}

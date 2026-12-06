@@ -40,26 +40,32 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	if message == nil {
 		return
 	}
-	if info.client == clientChapters {
+	if info.client == clientChapters && p.chaptersDelivered(progress) {
 		progress.releaseMu.Lock()
 		defer progress.releaseMu.Unlock()
 		if r.Context().Err() == nil {
 			result := message.OriginalResult()
-			owner = p.recordDanmaku(progress, request.Index, result)
+			owner = p.recordDanmaku(key, progress, request.Index, result)
 			if owner != nil && !result.Closed {
 				delivered = result.Window
 			}
 		}
 		return
 	}
-	initial := request.PullMode != 0 && request.PE == 0 && len(rules) > 0
+	cloudWait := request.PullMode != 0 && request.PE == 0
+	initial := cloudWait && len(rules) > 0
 	if request.PullMode == 0 {
 		p.mu.Lock()
-		done := progress.owner.done
+		done, cacheReady := progress.owner.done, progress.owner.cacheReady
 		p.mu.Unlock()
-		// Fixed six-minute segments cannot use the adaptive partition table.
-		waitDanmaku(r.Context(), started.Add(p.conf.WaitTimeout), done)
-	} else if initial {
+		if p.conf.WaitTimeout > 0 {
+			// Fixed six-minute segments cannot use the adaptive partition table.
+			waitDanmaku(r.Context(), started.Add(p.conf.WaitTimeout), done)
+		} else if cacheReady != nil {
+			// Give shared cloud hits a bounded wait without waiting for a model.
+			waitDanmaku(r.Context(), started.Add(p.conf.CloudTimeout), cacheReady)
+		}
+	} else if cloudWait {
 		p.mu.Lock()
 		cacheReady := progress.owner.cacheReady
 		p.mu.Unlock()
@@ -73,7 +79,8 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	original := message
 	if initial {
 		p.mu.Lock()
-		pending := !progress.owner.finished() && !shortVideo(progress.owner.Duration)
+		pending := !progress.owner.finished() && !shortVideo(progress.owner.Duration) &&
+			(info.client != clientChapters || progress.chaptersReturnedAt.IsZero())
 		p.mu.Unlock()
 		if pending {
 			// iOS chooses all later intervals from the first partition table.
@@ -86,7 +93,8 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	p.mu.Lock()
 	active := progress.owner
 	policy := active.playbackPolicy()
-	if active.finished() || policy.mode == skipShortVideo {
+	chaptersReturned := info.client == clientChapters && !progress.chaptersReturnedAt.IsZero()
+	if active.finished() || policy.mode == skipShortVideo || chaptersReturned {
 		// Recognition can finish while preparing a different table. Prefer
 		// the original response and its full cue range whenever it is ready.
 		message = original
@@ -94,18 +102,26 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	duration := active.Duration
 	var ads, pending []timeline.Segment
 	record := active.result
-	if policy.content != "" {
+	if policy.content != "" && !chaptersReturned {
 		ads = slices.Clone(active.advertisements())
 		pending = progress.pendingAds(ads, message.Window())
 	}
 	p.mu.Unlock()
 	result := original.OriginalResult()
 	var backup *responseBackup
-	if (message != original || len(ads) > 0) && r.Context().Err() == nil {
+	needsRewrite := message != original || len(ads) > 0
+	if info.client == clientChapters {
+		needsRewrite = message != original || len(pending) > 0
+	}
+	if needsRewrite && r.Context().Err() == nil {
 		backup = backupResponse(response)
 		if backup != nil {
 			defer backup.raw.Close()
-			result = message.Inject(response, info.video.CID, pending, ads, policy.content, p.budget)
+			if info.client == clientChapters {
+				result = message.InjectReminders(response, pending, p.budget)
+			} else {
+				result = message.Inject(response, info.video.CID, pending, ads, policy.content, p.budget)
+			}
 		}
 	}
 	// Replace closes upstream without p.mu. Decide what was delivered only after its callbacks.
@@ -113,17 +129,22 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	now := time.Now()
 	live := !p.stopped && r.Context().Err() == nil && p.entries[key] == active && progress.owner == active &&
 		active.danmaku[progress.slot] == progress && now.Sub(progress.lastActivity()) <= danmakuIdleTTL
+	restore := false
 	if result.Rewritten {
 		valid := live && active.Duration == duration && active.result == record && (record == nil || record.Valid()) &&
 			(message == original || !active.finished()) && active.playbackPolicy().content == policy.content &&
+			(info.client != clientChapters || progress.chaptersReturnedAt.IsZero()) &&
 			(policy.content == "" || slices.Equal(active.advertisements(), ads))
 		if !valid {
-			backup.restore(response)
+			restore = true
 			result = original.OriginalResult()
 		}
 	}
 	if !live {
 		p.mu.Unlock()
+		if restore {
+			backup.restore(response)
+		}
 		return
 	}
 	p.totals.Injected += uint64(result.Added)
@@ -132,14 +153,25 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	}
 	snapshot, warnings := p.recordDanmakuLocked(progress, request.Index, result)
 	p.mu.Unlock()
+	if restore {
+		backup.restore(response)
+	}
 	p.logDanmakuWarnings(snapshot, warnings)
 	if result.Added > 0 {
 		p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "cues": result.Added, "continuation_cues": result.Continuations})
+	} else if addedReminders := len(result.Cues) - len(original.OriginalResult().Cues); info.client == clientChapters && result.Rewritten && addedReminders > 0 {
+		p.logTask(log.InfoLevel, "ad reminder danmaku added for chapter client", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "reminders": addedReminders})
 	}
 	if !result.Closed {
 		delivered, owner = result.Window, active
 	}
 	return
+}
+
+func (p *bilijump) chaptersDelivered(progress *danmakuProgress) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return progress != nil && !progress.chaptersReturnedAt.IsZero()
 }
 
 func waitDanmaku(ctx context.Context, deadline time.Time, ready <-chan struct{}) {

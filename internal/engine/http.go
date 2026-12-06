@@ -6,6 +6,7 @@ package engine
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -82,7 +83,9 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 		if flow.Source.IsValid() {
 			source = flow.Source.Addr().Unmap().String()
 		} else if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			source = h
+			if addr, err := netip.ParseAddr(h); err == nil {
+				source = addr.Unmap().String()
+			}
 		}
 		cookie := p.cookies.SelectFor(source, r)
 		started := time.Now()
@@ -114,7 +117,7 @@ func (p *bilijump) Wrap(flow plugin.Flow, next plugin.Handler) plugin.Handler {
 			case clientAirborne:
 				p.rewriteChronos(response)
 			case clientChapters:
-				p.rewriteProgress(r, response, info, source, cookie)
+				p.rewriteProgress(r, response, info, source, cookie, started)
 			}
 		case mobileViewPath:
 			p.observeMobileView(source, cookie, info.payload, response)

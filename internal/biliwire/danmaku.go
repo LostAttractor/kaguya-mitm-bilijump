@@ -4,6 +4,7 @@
 package biliwire
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,7 @@ const (
 	AdvertisementCueText = "该视频可能为广告视频，点击跳过"
 	ManualCueText        = "疑似广告片段，点击跳过"
 	landingNoticeIDBase  = uint64(910000000000000000)
+	chapterNoticeIDBase  = uint64(920000000000000000)
 )
 
 // DanmakuResult describes cues present in the response, without claiming client playback.
@@ -65,8 +67,12 @@ func ParseDanmaku(payload []byte, window timeline.Window) *DanmakuMessage {
 		if !Fields(elem, func(num protowire.Number, kind protowire.Type, value []byte) {
 			if num == 12 && kind == protowire.BytesType {
 				id, _ := protowire.ConsumeString(value)
-				if number, err := strconv.ParseUint(id, 10, 64); err == nil && number >= landingNoticeIDBase && number <= landingNoticeIDBase+timeline.MaxVideoSeconds*1000 {
-					existing["notice:"+id] = true
+				if number, err := strconv.ParseUint(id, 10, 64); err == nil {
+					if number >= landingNoticeIDBase && number <= landingNoticeIDBase+timeline.MaxVideoSeconds*1000 {
+						existing["notice:"+id] = true
+					} else if number >= chapterNoticeIDBase && number <= chapterNoticeIDBase+timeline.MaxVideoSeconds*1000 {
+						existing["chapter:"+id] = true
+					}
 				}
 			}
 			if num == 10 && kind == protowire.BytesType {
@@ -160,6 +166,65 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, 
 	result.Continuations = continuations
 	result.Cues = append(result.Cues, added...)
 	return result
+}
+
+// InjectReminders adds plain text reminder danmaku (no airborne action) for
+// chapter-mode clients when ViewProgress missed a late recognition result.
+func (m *DanmakuMessage) InjectReminders(response *plugin.Response, pending []timeline.Segment, budget *membuffer.Budget) DanmakuResult {
+	result := m.result
+	if result.Closed {
+		return result
+	}
+	var addition []byte
+	var added []timeline.Cue
+	for _, ad := range pending {
+		cue, ok := result.Window.Cue(ad)
+		if !ok {
+			continue
+		}
+		key := "chapter:" + strconv.FormatUint(chapterNoticeIDBase+cue.At, 10)
+		if m.existing[key] {
+			continue
+		}
+		addition = append(addition, chapterNotice(ad, cue.At)...)
+		added = append(added, cue)
+		m.existing[key] = true
+	}
+	if len(addition) == 0 && m.original == nil {
+		return result
+	}
+	if !WriteResponse(response, budget, m.payload, addition) {
+		return m.OriginalResult()
+	}
+	result.Rewritten = true
+	result.Cues = append(result.Cues, added...)
+	return result
+}
+
+func chapterNotice(ad timeline.Segment, at uint64) []byte {
+	text := fmt.Sprintf("疑似广告 %s–%s", formatNoticeTime(ad.Start), formatNoticeTime(ad.End))
+	if desc := ad.Description(); desc != "" {
+		text += "：" + desc
+	}
+	if runes := []rune(text); len(runes) > timeline.MaxSummaryRunes {
+		text = string(runes[:timeline.MaxSummaryRunes-1]) + "…"
+	}
+	id := chapterNoticeIDBase + at
+	var elem []byte
+	for _, field := range [][2]uint64{{1, id}, {2, at}, {3, 5}, {4, 25}, {5, 0xffffff}} {
+		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
+	}
+	elem = AppendString(elem, 7, text)
+	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))
+	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)
+}
+
+func formatNoticeTime(seconds float64) string {
+	s := max(0, int64(seconds+0.5))
+	if s >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	return fmt.Sprintf("%02d:%02d", s/60, s%60)
 }
 
 func landingNotice(ad timeline.Segment, at uint64) []byte {

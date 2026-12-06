@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"math"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
+	log "github.com/sirupsen/logrus"
 )
 
 type clientPlayback uint8
@@ -130,9 +132,10 @@ func (b *responseBackup) restore(response *plugin.Response) {
 	_ = response.SetDelivery(b.delivery)
 }
 
-// ViewProgress only consumes existing results. It never queues recognition,
-// fetches duration, or waits for a model to populate this response.
-func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, info interceptedRequest, source, cookie string) {
+// ViewProgress consumes existing results and may perform or await a bounded
+// read-only shared cloud cache lookup. It never queues ASR/LLM recognition or
+// fetches missing Bilibili video metadata.
+func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, info interceptedRequest, source, cookie string, started time.Time) {
 	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return
@@ -140,6 +143,9 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	defer decoded.Close()
 
 	key := p.taskKey(source, cookie, info.video)
+	p.results.load()
+	cloudState := p.resolveProgressCloud(r.Context(), key, info.video, started)
+
 	p.mu.Lock()
 	now := time.Now()
 	original := p.entries[key]
@@ -154,6 +160,10 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	if len(state.chapterAds(now)) == 0 {
 		state = p.cachedEntryLocked(key, now)
 	}
+	if len(state.chapterAds(now)) == 0 && cloudState != nil {
+		p.applyMetadataLocked(key, cloudState)
+		state = cloudState
+	}
 	ads := slices.Clone(state.chapterAds(now))
 	if p.stopped || len(ads) == 0 || r.Context().Err() != nil {
 		p.mu.Unlock()
@@ -165,6 +175,9 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	payload := decoded.Payload()
 	updated, ok := biliwire.AdvertisementChapters(payload, info.path == viewUniteProgressPath, ads, duration)
 	if !ok {
+		if p.log != nil {
+			p.log.WithFields(log.Fields{"bvid": bvidForAid(info.video.Aid), "cid": info.video.CID, "unite": info.path == viewUniteProgressPath}).Debug("ViewProgress chapters skipped; payload incompatible or out of budget")
+		}
 		return
 	}
 	if progress != nil {
@@ -184,7 +197,6 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 		}
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.applyMetadataLocked(key, state)
 	now = time.Now()
 	valid := !p.stopped && r.Context().Err() == nil && p.entries[key] == original && state.Duration == duration && slices.Equal(state.chapterAds(now), ads)
@@ -197,6 +209,7 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 		victim, valid = p.cacheVictimLocked(key)
 	}
 	if !valid {
+		p.mu.Unlock()
 		if backup != nil {
 			backup.restore(response)
 		}
@@ -214,9 +227,141 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 		}
 		delete(p.entries, victim)
 		p.entries[key] = state
+		if state.result == nil {
+			p.rememberResultLocked(key, state)
+		}
 		original = state
 	}
 	progress = original.beginDelivery(now, clientChapters)
 	progress.chaptersReturnedAt = now
 	original.used = now
+	snapshot := original.snapshot()
+	p.mu.Unlock()
+	p.logTask(log.InfoLevel, "advertisement chapters added to ViewProgress", snapshot, log.Fields{"chapters_ads": len(ads), "unite": info.path == viewUniteProgressPath})
+}
+
+func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video biliwire.Video, started time.Time) *entry {
+	if !p.conf.CloudCache || ctx.Err() != nil {
+		return nil
+	}
+	deadline := started.Add(p.conf.CloudTimeout)
+	if time.Until(deadline) <= 0 {
+		return nil
+	}
+	p.mu.Lock()
+	now := time.Now()
+	original := p.entries[key]
+	state := original
+	var cacheReady <-chan struct{}
+	var knownDuration float64
+	if original != nil {
+		p.applyMetadataLocked(key, original)
+		knownDuration = original.Duration
+		cacheReady = original.cacheReady
+	} else if meta, ok := p.metadata[key]; ok && now.Before(meta.expires) {
+		knownDuration = meta.Duration
+	}
+	var cached *entry
+	if len(state.chapterAds(now)) == 0 {
+		cached = p.cachedEntryLocked(key, now)
+		state = cached
+	}
+	hasAds := len(state.chapterAds(now)) > 0
+	stopped := p.stopped
+	canQuery := !stopped && !hasAds && cached == nil && cacheReady == nil && (original == nil || original.State == stateObserved) && !shortVideo(knownDuration)
+	p.mu.Unlock()
+	if stopped || hasAds {
+		return nil
+	}
+	if cacheReady != nil {
+		waitDanmaku(ctx, deadline, cacheReady)
+		return nil
+	}
+	if !canQuery {
+		return nil
+	}
+	client := p.isolatedClient()
+	cloudCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	ads, row, hit, err := p.lookupCloud(cloudCtx, client, video.CID)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped || ctx.Err() != nil {
+		return nil
+	}
+	now = time.Now()
+	original = p.entries[key]
+	var duration float64
+	var title, metaSource string
+	if original != nil {
+		p.applyMetadataLocked(key, original)
+		duration, title, metaSource = original.Duration, original.Title, original.MetadataSource
+	} else if meta, ok := p.metadata[key]; ok && now.Before(meta.expires) {
+		duration, title, metaSource = meta.Duration, meta.Title, "playback"
+	}
+	if hit && shortVideo(duration) {
+		return nil
+	}
+	if hit && !timeline.ValidDuration(duration) {
+		// Leave full duration resolution to the danmaku worker without making
+		// extra Bilibili API calls from ViewProgress.
+		return nil
+	}
+	if hit && !asrCoversDuration(row.asrEndMS, duration) {
+		hit = false
+	}
+	if hit {
+		if validationErr := validateAdvertisementDuration(ads, duration); validationErr != nil {
+			hit, err = false, validationErr
+		}
+	}
+	switch {
+	case err != nil:
+		p.cloud.ReadFailed++
+		return nil
+	case !hit:
+		p.cloud.Misses++
+		return nil
+	default:
+		p.cloud.Hits++
+	}
+	done := make(chan struct{})
+	close(done)
+	cloudState := &entry{
+		State:             stateSuccess,
+		Stage:             "cloud_cache",
+		Attempt:           1,
+		Source:            "cloud",
+		Model:             row.Model,
+		AID:               video.Aid,
+		BVID:              bvidForAid(video.Aid),
+		CID:               video.CID,
+		Title:             cmp.Or(title, row.Title),
+		MetadataSource:    metaSource,
+		Duration:          duration,
+		Ads:               len(ads),
+		RecognitionWindow: timeline.Window{End: row.asrEndMS},
+		FinishedAt:        now,
+		ads:               ads,
+		expires:           now.Add(p.conf.CacheTTL),
+		used:              now,
+		done:              done,
+	}
+	if len(ads) == 0 && (original == nil || original.State == stateObserved) {
+		if victim, ok := p.cacheVictimLocked(key); ok {
+			if original != nil {
+				cloudState.danmaku = original.danmaku
+				for _, observation := range cloudState.danmaku {
+					if observation != nil {
+						observation.owner = cloudState
+					}
+				}
+			}
+			delete(p.entries, victim)
+			p.entries[key] = cloudState
+			p.rememberResultLocked(key, cloudState)
+		}
+	}
+	return cloudState
 }

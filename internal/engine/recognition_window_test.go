@@ -620,7 +620,7 @@ func TestRecognitionLookaheadRequiresDeliveredResponse(t *testing.T) {
 					response.Body = io.NopCloser(bytes.NewReader(original))
 					return response, nil
 				})
-				if chapters {
+				if chapters && name != "success" {
 					got, err := io.ReadAll(response.Body)
 					if err != nil || !bytes.Equal(got, original) {
 						t.Fatal("chapter client danmaku was changed")
@@ -693,4 +693,20 @@ func TestPreparationDoesNotSpendModelTimeout(t *testing.T) {
 			t.Fatalf("independent bounded phases failed: %+v", state.snapshot())
 		}
 	})
+}
+
+func TestAdvanceRecognitionClampsAtMaxVideoDuration(t *testing.T) {
+	p := newTestPlugin(t, asrTestConfig(t, "openai"))
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	lastStart := uint64((timeline.MaxVideoSeconds - timeline.SegmentSeconds) * 1000)
+	state := p.enqueueKey(key, "", v, lastStart)
+	p.advanceRecognition(key, "", v, state, timeline.Window{Start: lastStart, End: timeline.MaxVideoSeconds * 1000})
+	p.mu.Lock()
+	got := p.entries[key].demand
+	p.mu.Unlock()
+	want := timeline.Window{Start: lastStart, End: timeline.MaxVideoSeconds * 1000}
+	if !got.Valid() || got != want {
+		t.Fatalf("demand overflowed or reset at max duration: got=%+v want=%+v", got, want)
+	}
 }

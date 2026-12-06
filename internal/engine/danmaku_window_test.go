@@ -230,17 +230,19 @@ func TestDanmakuExplicitRangeRemainsComplete(t *testing.T) {
 
 func TestDanmakuPartialCoverageAndObservationBounds(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
-	state := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	state := p.enqueue("client", "", v)
 	progress := beginDanmakuForTest(t, p, state)
 	state.State, state.ads, state.expires = stateSuccess, []timeline.Segment{{Start: 20, End: 70}}, time.Now().Add(time.Hour)
 	for _, window := range []timeline.Window{{Start: 0, End: 30000}, {Start: 60000, End: 90000}} {
-		p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: window})
+		p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Window: window})
 	}
 	dm := danmakuSnapshot(state, time.Now(), clientAirborne)
 	if dm.ContiguousThrough != 30 || dm.FurthestThrough != 90 || dm.Ads[0].State != "late_partial" || dm.Ads[0].CueAt != 30 {
 		t.Fatalf("gap hidden by segment index: %+v", dm)
 	}
-	p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.Window{Start: 30000, End: 60000}, Cues: []timeline.Cue{{At: 30000, End: 70000}}})
+	p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Window: timeline.Window{Start: 30000, End: 60000}, Cues: []timeline.Cue{{At: 30000, End: 70000}}})
 	dm = danmakuSnapshot(state, time.Now(), clientAirborne)
 	if dm.ContiguousThrough != 90 || len(dm.ReturnedRanges) != 1 || dm.Ads[0].State != "continuation_returned" {
 		t.Fatalf("adjacent partial replies did not merge: %+v", dm)
@@ -249,7 +251,7 @@ func TestDanmakuPartialCoverageAndObservationBounds(t *testing.T) {
 	progress.ranges = nil
 	for i := range 1025 {
 		start := uint64(i) * 2
-		p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.Window{Start: start, End: start + 1}})
+		p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Window: timeline.Window{Start: start, End: start + 1}})
 	}
 	if len(progress.ranges) != 1024 || !progress.coverageIncomplete {
 		t.Fatal("unbounded sparse response coverage")
@@ -381,10 +383,12 @@ func TestDanmakuSnapshotOnlyCountsFullyCoveredLegacySegments(t *testing.T) {
 
 func TestDanmakuFullSegmentCanReopen(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
-	state := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	state := p.enqueue("client", "", v)
 	progress := beginDanmakuForTest(t, p, state)
 	for _, closed := range []bool{true, false} {
-		p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Closed: closed, Window: timeline.SegmentWindow(1)})
+		p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Closed: closed, Window: timeline.SegmentWindow(1)})
 		status := danmakuSnapshot(state, time.Now(), clientAirborne)
 		if !reflect.DeepEqual(status.ReturnedSegments, []uint64{1}) || (len(status.ClosedSegments) != 0) != closed {
 			t.Fatalf("closed=%t status=%+v", closed, status)

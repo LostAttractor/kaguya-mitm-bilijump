@@ -169,3 +169,36 @@ func TestRangeModesIgnoreLegacyWait(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyPullModeZeroWaitsForCloudHitWhenWaitTimeoutZero(t *testing.T) {
+	conf := cloudTestConfig(t)
+	conf.CloudWriteback = false
+	conf.WaitTimeout = 0
+	p := newTestPlugin(t, conf)
+	p.recordMetadata("192.0.2.1", "", biliwire.Video{Aid: 100, CID: 200}, observedMetadata{Duration: 720})
+	entered, release := make(chan struct{}), make(chan struct{})
+	stop := startWorker(t, p, &http.Client{Transport: cacheTransport(t, func(r *http.Request, _ cacheQuery) (*http.Response, error) {
+		close(entered)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+		return d1Response(map[string]any{"data": `{"ads":[{"start_time":10,"end_time":20}]}`}), nil
+	}, nil)})
+	defer stop()
+
+	returned := make(chan *http.Response, 1)
+	go func() { returned <- callMobile(t, p, dmRequest(t.Context(), 200, 1), nil) }()
+	await(t, entered)
+	select {
+	case resp := <-returned:
+		resp.Body.Close()
+		t.Fatal("pull_mode=0 did not wait for in-flight cloud cache lookup")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	if !hasCue(t, <-returned) {
+		t.Fatal("pull_mode=0 missed cloud hit cue")
+	}
+}

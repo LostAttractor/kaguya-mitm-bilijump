@@ -207,10 +207,12 @@ func TestDanmakuSparseObservationsAndWarningDedup(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	logger, hook := test.NewNullLogger()
 	p.log = log.NewEntry(logger)
-	e := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	e := p.enqueue("client", "", v)
 	progress := beginDanmakuForTest(t, p, e)
 	for _, index := range []uint64{3, 1, 3} {
-		p.recordDanmaku(progress, index, biliwire.DanmakuResult{Window: timeline.SegmentWindow(index)})
+		p.recordDanmaku(key, progress, index, biliwire.DanmakuResult{Window: timeline.SegmentWindow(index)})
 	}
 	p.mu.Lock()
 	e.State = stateSuccess
@@ -226,13 +228,13 @@ func TestDanmakuSparseObservationsAndWarningDedup(t *testing.T) {
 	}
 	warnings := len(hook.AllEntries())
 	for range 5 {
-		p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
+		p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
 	}
 	if len(hook.AllEntries()) != warnings {
 		t.Fatal("repeated warnings")
 	}
 	// Filling the missing segment changes the outcome and merits one update.
-	p.recordDanmaku(progress, 2, biliwire.DanmakuResult{Window: timeline.SegmentWindow(2)})
+	p.recordDanmaku(key, progress, 2, biliwire.DanmakuResult{Window: timeline.SegmentWindow(2)})
 	if len(hook.AllEntries()) != warnings+1 {
 		t.Fatal("missing changed-outcome warning")
 	}
@@ -290,11 +292,12 @@ func TestDanmakuObservationRejectsFailedOrCanceledResponses(t *testing.T) {
 func TestDanmakuObservationsSurviveRetryAndExpire(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "SESSDATA=one", v)
 	e := p.enqueue("client", "SESSDATA=one", v)
 	progress := beginDanmakuForTest(t, p, e)
-	chapters := p.beginDanmaku(p.taskKey("client", "SESSDATA=one", v), clientChapters)
-	p.recordDanmaku(chapters, 3, biliwire.DanmakuResult{Window: timeline.SegmentWindow(3)})
-	p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
+	chapters := p.beginDanmaku(key, clientChapters)
+	p.recordDanmaku(key, chapters, 3, biliwire.DanmakuResult{Window: timeline.SegmentWindow(3)})
+	p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
 	p.mu.Lock()
 	e.State, e.expires = stateRetryWait, time.Now().Add(-time.Second)
 	p.mu.Unlock()
@@ -303,7 +306,7 @@ func TestDanmakuObservationsSurviveRetryAndExpire(t *testing.T) {
 		t.Fatal("retry lost response history")
 	}
 	// Completion of a response holding the previous entry updates this attempt.
-	p.recordDanmaku(progress, 2, biliwire.DanmakuResult{Window: timeline.SegmentWindow(2)})
+	p.recordDanmaku(key, progress, 2, biliwire.DanmakuResult{Window: timeline.SegmentWindow(2)})
 	if dm := danmakuSnapshot(retried, time.Now(), clientAirborne); dm == nil || dm.ContiguousThrough != 720 {
 		t.Fatal("in-flight response lost across retry")
 	}
@@ -319,7 +322,7 @@ func TestDanmakuObservationsSurviveRetryAndExpire(t *testing.T) {
 		t.Fatal("stale cache assumption retained")
 	}
 	fresh := beginDanmakuForTest(t, p, retried)
-	p.recordDanmaku(progress, 3, biliwire.DanmakuResult{Window: timeline.SegmentWindow(3)})
+	p.recordDanmaku(key, progress, 3, biliwire.DanmakuResult{Window: timeline.SegmentWindow(3)})
 	if fresh == progress || len(fresh.ranges) != 0 {
 		t.Fatal("retired request contaminated fresh observation")
 	}
@@ -341,11 +344,13 @@ func TestDanmakuObservationsSurviveRetryAndExpire(t *testing.T) {
 
 func TestDanmakuCompletionResponseRace(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
-	e := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	e := p.enqueue("client", "", v)
 	progress := beginDanmakuForTest(t, p, e)
 	var work sync.WaitGroup
 	work.Go(func() {
-		p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
+		p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
 	})
 	work.Go(func() {
 		p.mu.Lock()
@@ -366,7 +371,9 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	logger, hook := test.NewNullLogger()
 	p.log = log.NewEntry(logger)
-	e := p.enqueue("client", "", biliwire.Video{Aid: 100, CID: 200})
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	e := p.enqueue("client", "", v)
 	progress := beginDanmakuForTest(t, p, e)
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(biliwire.Airborne(200, 302000, 420000, biliwire.AutomaticCueText), false)))}
 	controlled := plugin.NewResponse(response, testBodyMemory)
@@ -376,7 +383,7 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 	if result.Added != 0 || len(result.Cues) != 1 {
 		t.Fatalf("existing cue not observed: %+v", result)
 	}
-	p.recordDanmaku(progress, 1, result)
+	p.recordDanmaku(key, progress, 1, result)
 	p.mu.Lock()
 	e.State, e.expires = stateSuccess, time.Now().Add(time.Hour)
 	e.ads = []timeline.Segment{{Start: 300, End: 420}}
@@ -398,9 +405,10 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 func TestDanmakuStatusContextsAndCLI(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	for _, source := range []string{"client-one", "client-two"} {
-		e := p.enqueue(source, "private-cookie", biliwire.Video{Aid: 100, CID: 200})
+		v := biliwire.Video{Aid: 100, CID: 200}
+		e := p.enqueue(source, "private-cookie", v)
 		progress := beginDanmakuForTest(t, p, e)
-		p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
+		p.recordDanmaku(p.taskKey(source, "private-cookie", v), progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
 		p.mu.Lock()
 		e.State = stateSuccess
 		e.ads = []timeline.Segment{{Start: 300, End: 420}}
@@ -538,13 +546,35 @@ func TestDanmakuBindsCurrentAttemptAfterEnqueue(t *testing.T) {
 	old.State, old.expires = stateRetryWait, time.Now().Add(-time.Second)
 	p.mu.Unlock()
 	current := p.enqueue("client", "", v)
-	progress := p.beginDanmaku(p.taskKey("client", "", v), clientAirborne)
+	key := p.taskKey("client", "", v)
+	progress := p.beginDanmaku(key, clientAirborne)
 	if progress.owner != current || old == current {
 		t.Fatal("bound a stale entry")
 	}
-	p.recordDanmaku(progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
+	p.recordDanmaku(key, progress, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)})
 	if current.danmaku[0] == nil || old.danmaku[0] != nil {
 		t.Fatal("response attached to the wrong attempt")
+	}
+}
+
+func TestRecordDanmakuRejectsExpiredOrReplacedObservation(t *testing.T) {
+	p := newTestPlugin(t, testConfig(t))
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	p.enqueue("client", "", v)
+	chapters := p.beginDanmaku(key, clientChapters)
+	p.mu.Lock()
+	chapters.seen = time.Now().Add(-danmakuIdleTTL - time.Second)
+	p.mu.Unlock()
+	if owner := p.recordDanmaku(key, chapters, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)}); owner != nil || len(chapters.ranges) != 0 {
+		t.Fatalf("expired observation was revived: owner=%v ranges=%v", owner, chapters.ranges)
+	}
+	fresh := p.beginDanmaku(key, clientChapters)
+	p.mu.Lock()
+	p.entries[key] = &entry{State: stateObserved}
+	p.mu.Unlock()
+	if owner := p.recordDanmaku(key, fresh, 1, biliwire.DanmakuResult{Window: timeline.SegmentWindow(1)}); owner != nil || len(fresh.ranges) != 0 {
+		t.Fatalf("replaced entry observation was accepted: owner=%v ranges=%v", owner, fresh.ranges)
 	}
 }
 
