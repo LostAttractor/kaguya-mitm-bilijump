@@ -21,51 +21,75 @@ type cookieSnapshot struct {
 	Sessions map[string]credential `json:"sessions"`
 }
 
-// Caller holds mu. Preparation deliberately does not read mutable runtime state.
-// The return value requests a restore diagnostic after the caller unlocks.
-func (s *state) loadLocked() bool {
-	if s.loaded || s.sessions == nil {
-		return false
-	}
-	s.loaded = true
-	if s.storage == nil {
-		return false
-	}
-	raw, err := s.storage.Get(context.Background(), cookieStorageKey)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false
-	}
-	var snapshot cookieSnapshot
-	if err != nil || json.Unmarshal(raw, &snapshot) != nil || snapshot.Version != 1 || len(snapshot.Sessions) > cookieLimit {
-		s.persistenceErrors++
-		// Replace unknown disk state on the next successful save. Otherwise a
-		// logout while memory is empty could leave an old login to restore later.
-		s.revision++
-		return true
-	}
-	now := time.Now()
-	for source, session := range snapshot.Sessions {
-		addr, err := netip.ParseAddr(source)
-		if err != nil || addr.String() != source || len(session.Cookie) > maxCookieSize || strings.ContainsAny(session.Cookie, "\r\n") || session.Seen.IsZero() || session.Seen.After(now) || now.Sub(session.Seen) > cookieTTL {
-			s.revision++
-			continue
-		}
-		session.Cookie = Sanitize(session.Cookie)
-		if !HasSession(session.Cookie) {
-			s.revision++
-			continue
-		}
-		s.sessions[source] = session
-		s.restoredSessions++
-	}
-	return false
-}
-
 // Load restores the shared resource once, only after an instance is activated.
+// Disk I/O is serialized under writeMu and runs without holding mu.
 func (c *Cache) Load() {
-	c.state.mu.Lock()
-	restoreFailed := c.capture && !c.closed && c.state.loadLocked()
-	c.state.mu.Unlock()
+	s := c.state
+	s.mu.Lock()
+	need := c.capture && !c.closed && !s.loaded && s.sessions != nil
+	s.mu.Unlock()
+	if !need {
+		return
+	}
+	s.writeMu.Lock()
+	s.mu.Lock()
+	if !c.capture || c.closed || s.loaded || s.sessions == nil {
+		s.mu.Unlock()
+		s.writeMu.Unlock()
+		return
+	}
+	storage := s.storage
+	if storage == nil {
+		s.loaded = true
+		s.mu.Unlock()
+		s.writeMu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	raw, err := storage.Get(context.Background(), cookieStorageKey)
+	var snapshot cookieSnapshot
+	parseFailed := false
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		parseFailed = true
+	} else if err == nil {
+		if json.Unmarshal(raw, &snapshot) != nil || snapshot.Version != 1 || len(snapshot.Sessions) > cookieLimit {
+			parseFailed = true
+		}
+	}
+
+	s.mu.Lock()
+	restoreFailed := false
+	if !s.loaded && s.sessions != nil {
+		s.loaded = true
+		if parseFailed {
+			s.persistenceErrors++
+			// Replace unknown disk state on the next successful save. Otherwise a
+			// logout while memory is empty could leave an old login to restore later.
+			s.revision++
+			restoreFailed = true
+		} else if err == nil {
+			now := time.Now()
+			for source, session := range snapshot.Sessions {
+				addr, parseErr := netip.ParseAddr(source)
+				if parseErr != nil || addr.String() != source || len(session.Cookie) > maxCookieSize || strings.ContainsAny(session.Cookie, "\r\n") || session.Seen.IsZero() || session.Seen.After(now) || now.Sub(session.Seen) > cookieTTL {
+					s.revision++
+					continue
+				}
+				session.Cookie = Sanitize(session.Cookie)
+				if !HasSession(session.Cookie) {
+					s.revision++
+					continue
+				}
+				if _, exists := s.sessions[source]; !exists {
+					s.sessions[source] = session
+					s.restoredSessions++
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.writeMu.Unlock()
 	if restoreFailed {
 		c.warn("cannot restore Cookie state; using memory state")
 	}

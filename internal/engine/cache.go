@@ -112,25 +112,56 @@ func (l *resultCacheLease) load() {
 	}
 	c := l.state
 	c.mu.Lock()
-	if l.closed || c.closed || l.active {
+	if l.closed || c.closed || l.active && (c.loaded || c.pending != nil) {
 		c.mu.Unlock()
 		return
 	}
-	l.active = true
-	c.active[l] = l.limit
-	c.budgetLocked()
+	if c.loaded || c.pending != nil {
+		l.active = true
+		c.active[l] = l.limit
+		c.budgetLocked()
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+
+	c.writeMu.Lock()
+	c.mu.Lock()
+	if l.closed || c.closed {
+		c.mu.Unlock()
+		c.writeMu.Unlock()
+		return
+	}
+	needLoad := !c.loaded && c.pending == nil
+	path := c.path
+	c.mu.Unlock()
+
+	var data map[string]cachedResult
 	var err error
-	if !c.loaded && c.pending == nil {
-		var data map[string]cachedResult
-		data, err = readResultCache(c.path)
-		if err == nil {
-			c.restoreLocked(data)
-		} else {
-			c.pending = make(map[string]bool)
+	if needLoad {
+		data, err = readResultCache(path)
+	}
+
+	c.mu.Lock()
+	warn := false
+	if !l.closed && !c.closed {
+		if !l.active {
+			l.active = true
+			c.active[l] = l.limit
+			c.budgetLocked()
+		}
+		if needLoad && !c.loaded && c.pending == nil {
+			if err == nil {
+				c.restoreLocked(data)
+			} else {
+				c.pending = make(map[string]bool)
+				warn = true
+			}
 		}
 	}
 	c.mu.Unlock()
-	if err != nil {
+	c.writeMu.Unlock()
+	if warn {
 		c.warn()
 	}
 }

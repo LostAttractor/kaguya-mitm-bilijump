@@ -171,20 +171,12 @@ func (c *Cache) SelectFor(source string, r *http.Request) string {
 	current, identityOK := "", true
 	if c.capture {
 		current, identityOK = parseCookies(r, maxCookieSize)
+		c.Load()
 	}
 	s := c.state
 	s.mu.Lock()
-	restoreFailed := false
-	defer func() {
-		s.mu.Unlock()
-		if restoreFailed {
-			c.warn("cannot restore Cookie state; using memory state")
-		}
-	}()
+	defer s.mu.Unlock()
 	if c.capture {
-		if !c.closed {
-			restoreFailed = s.loadLocked()
-		}
 		now := time.Now()
 		if !c.closed {
 			s.expireLocked(now)
