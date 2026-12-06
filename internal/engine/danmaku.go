@@ -158,7 +158,7 @@ func (p *bilijump) recordDanmakuLocked(progress *danmakuProgress, index uint64, 
 
 func danmakuSnapshot(e *entry, now time.Time, client clientPlayback) *danmakuStatus {
 	progress := e.danmaku[deliverySlot(client)]
-	if progress == nil || len(progress.ranges) == 0 && client != clientChapters || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
+	if progress == nil || len(progress.ranges) == 0 && progress.chaptersReturnedAt.IsZero() || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
 		return nil
 	}
 	status := &danmakuStatus{ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete, ChapterOnly: client == clientChapters, ChaptersReturnedAt: progress.chaptersReturnedAt, RemindersReturned: progress.reminders}

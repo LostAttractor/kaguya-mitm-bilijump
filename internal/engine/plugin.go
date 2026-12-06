@@ -80,6 +80,8 @@ type bilijump struct {
 	results      *resultCacheLease
 	// Protected by mu; only recent unknown-version warnings are kept.
 	chronosWarnings []string
+
+	progressCloud map[string]*progressCloudLookup
 }
 
 func newPlugin(ctx context.Context, conf config, services plugin.RuntimeServices) (*bilijump, error) {

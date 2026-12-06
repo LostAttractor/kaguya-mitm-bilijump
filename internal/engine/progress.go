@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -75,12 +74,6 @@ func playbackClient(userAgent string) clientPlayback {
 		}
 	}
 	return mode
-}
-
-func progressVideo(payload []byte) (biliwire.Video, bool) {
-	aid, aidOK := biliwire.Number(payload, 1)
-	cid, cidOK := biliwire.Number(payload, 2)
-	return biliwire.Video{Aid: aid, CID: cid}, aidOK && cidOK && aid > 0 && aid <= math.MaxInt64 && cid > 0 && cid <= math.MaxInt64
 }
 
 // Caller holds p.mu. Full results expire as a unit; retained partial blocks
@@ -153,7 +146,6 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	var progress *danmakuProgress
 	var originalDuration float64
 	if original != nil {
-		progress = original.beginDelivery(now, clientChapters)
 		p.applyMetadataLocked(key, original)
 		originalDuration = original.Duration
 	}
@@ -168,6 +160,9 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	if p.stopped || len(ads) == 0 || r.Context().Err() != nil {
 		p.mu.Unlock()
 		return
+	}
+	if original != nil {
+		progress = original.beginDelivery(now, clientChapters)
 	}
 	duration := state.Duration
 	p.mu.Unlock()
@@ -217,15 +212,11 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	}
 	if attach {
 		state.AID, state.CID, state.BVID = info.video.Aid, info.video.CID, bvidForAid(info.video.Aid)
-		var prevDanmaku [2]*danmakuProgress
-		if original != nil {
-			prevDanmaku = original.danmaku
-		}
-		p.installEntryLocked(key, victim, state, prevDanmaku)
+		p.installEntryLocked(key, victim, state)
 		if state == cloudState {
 			p.totals.Succeeded++
 		}
-		if state.result == nil {
+		if state.result == nil && p.results.lookup(key, now) == nil {
 			p.rememberResultLocked(key, state)
 		}
 		original = state
@@ -249,7 +240,6 @@ func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video b
 	p.mu.Lock()
 	now := time.Now()
 	original := p.entries[key]
-	state := original
 	var cacheReady <-chan struct{}
 	var knownDuration float64
 	if original != nil {
@@ -259,33 +249,54 @@ func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video b
 	} else if meta, ok := p.metadata[key]; ok && now.Before(meta.expires) {
 		knownDuration = meta.Duration
 	}
-	var cached *entry
-	if len(state.chapterAds(now)) == 0 {
-		cached = p.cachedEntryLocked(key, now)
-		state = cached
-	}
-	hasAds := len(state.chapterAds(now)) > 0
-	stopped := p.stopped
-	canQuery := !stopped && !hasAds && cached == nil && cacheReady == nil && (original == nil || original.State == stateObserved) && timeline.ValidDuration(knownDuration) && !shortVideo(knownDuration)
-	p.mu.Unlock()
-	if stopped || hasAds {
+	if p.stopped || reusableProgressResult(original, now) || len(original.chapterAds(now)) > 0 || p.cachedEntryLocked(key, now) != nil {
+		p.mu.Unlock()
 		return nil
 	}
+	if lookup := p.progressCloud[key]; lookup != nil {
+		p.mu.Unlock()
+		waitDanmaku(ctx, deadline, lookup.done)
+		select {
+		case <-lookup.done:
+			return lookup.state
+		default:
+			return nil
+		}
+	}
 	if cacheReady != nil {
+		p.mu.Unlock()
 		waitDanmaku(ctx, deadline, cacheReady)
 		return nil
 	}
-	if !canQuery {
+	if original != nil && !original.finished() || p.recentCloudMissLocked(key, original, now) || !timeline.ValidDuration(knownDuration) || shortVideo(knownDuration) {
+		p.mu.Unlock()
 		return nil
 	}
-	client := p.isolatedClient()
+	lookup := &progressCloudLookup{done: make(chan struct{})}
+	if p.progressCloud == nil {
+		p.progressCloud = make(map[string]*progressCloudLookup)
+	}
+	p.progressCloud[key] = lookup
+	p.mu.Unlock()
+
+	defer func() {
+		p.mu.Lock()
+		delete(p.progressCloud, key)
+		close(lookup.done)
+		p.mu.Unlock()
+	}()
 	cloudCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	ads, row, hit, err := p.lookupCloud(cloudCtx, client, video.CID)
+	lookup.ads, lookup.row, lookup.hit, lookup.err = p.lookupCloud(cloudCtx, p.isolatedClient(), video.CID)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stopped || ctx.Err() != nil {
+	if p.stopped {
+		lookup.hit, lookup.err = false, context.Canceled
+		return nil
+	}
+	ads, row, hit, err := lookup.ads, lookup.row, lookup.hit, lookup.err
+	if err != nil && ctx.Err() != nil {
 		return nil
 	}
 	now = time.Now()
@@ -298,31 +309,26 @@ func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video b
 	} else if meta, ok := p.metadata[key]; ok && now.Before(meta.expires) {
 		duration, title, metaSource = meta.Duration, meta.Title, "playback"
 	}
-	if hit && shortVideo(duration) {
+	if hit && (shortVideo(duration) || !timeline.ValidDuration(duration)) {
 		return nil
 	}
-	if hit && !timeline.ValidDuration(duration) {
-		// Leave full duration resolution to the danmaku worker without making
-		// extra Bilibili API calls from ViewProgress.
+	hit, err = p.finishCloudLookupLocked(ads, row, duration, hit, err)
+	if err != nil {
 		return nil
 	}
-	if hit && !asrCoversDuration(row.asrEndMS, duration) {
-		hit = false
-	}
-	if hit {
-		if validationErr := validateAdvertisementDuration(ads, duration); validationErr != nil {
-			hit, err = false, validationErr
+	if !hit {
+		missUntil := now.Add(p.conf.RetryAfter)
+		if meta, ok := p.metadata[key]; ok && now.Before(meta.expires) {
+			meta.cloudMissUntil = missUntil
+			p.metadata[key] = meta
 		}
+		if original != nil {
+			original.cloudMissUntil = missUntil
+		}
+		return nil
 	}
-	switch {
-	case err != nil:
-		p.cloud.ReadFailed++
+	if reusableProgressResult(original, now) || p.cachedEntryLocked(key, now) != nil {
 		return nil
-	case !hit:
-		p.cloud.Misses++
-		return nil
-	default:
-		p.cloud.Hits++
 	}
 	done := make(chan struct{})
 	close(done)
@@ -346,16 +352,20 @@ func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video b
 		used:              now,
 		done:              done,
 	}
-	p.rememberResultLocked(key, cloudState)
-	if original == nil || original.State == stateObserved {
+	lookup.state = cloudState
+	if original == nil || original.finished() {
+		// An active worker will publish the same result through its normal completion path.
+		p.rememberResultLocked(key, cloudState)
 		if victim, ok := p.cacheVictimLocked(key); ok {
-			var prevDanmaku [2]*danmakuProgress
-			if original != nil {
-				prevDanmaku = original.danmaku
-			}
-			p.installEntryLocked(key, victim, cloudState, prevDanmaku)
+			p.installEntryLocked(key, victim, cloudState)
 			p.totals.Succeeded++
 		}
 	}
 	return cloudState
+}
+
+// A valid empty result also suppresses a cloud refresh.
+func reusableProgressResult(state *entry, now time.Time) bool {
+	return state != nil && state.State == stateSuccess && now.Before(state.expires) &&
+		asrCoversDuration(state.asrEndMS(), state.Duration) && state.playbackPolicy().mode != skipInvalidResult
 }

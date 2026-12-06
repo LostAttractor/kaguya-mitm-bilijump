@@ -98,11 +98,11 @@ func TestProgressVideoIdentifiers(t *testing.T) {
 		biliwire.AppendNumber(biliwire.AppendNumber(nil, 1, 0), 2, 200),
 		biliwire.AppendNumber(biliwire.AppendNumber(nil, 1, math.MaxUint64), 2, 200),
 	} {
-		if _, ok := progressVideo(payload); ok {
+		if _, ok := biliwire.ParseVideoIDs(payload); ok {
 			t.Fatalf("accepted malformed IDs: %x", payload)
 		}
 	}
-	if got, ok := progressVideo(valid); !ok || got.Aid != 100 || got.CID != 200 {
+	if got, ok := biliwire.ParseVideoIDs(valid); !ok || got.Aid != 100 || got.CID != 200 {
 		t.Fatal("valid progress IDs rejected")
 	}
 }
@@ -575,10 +575,12 @@ func TestProgressChaptersQueryCloudDirectlyBeforeDanmaku(t *testing.T) {
 		name      string
 		data      string
 		wantCount int
+		expired   bool
 	}{
-		{"hit ads", `{"ads":[{"start_time":10,"end_time":20,"product_name":"首播命中"}]}`, 3},
-		{"hit no ads", `{"ads":[]}`, 0},
-		{"miss", "", 0},
+		{"hit ads", `{"ads":[{"start_time":10,"end_time":20,"product_name":"首播命中"}]}`, 3, false},
+		{"hit no ads", `{"ads":[]}`, 0, false},
+		{"miss", "", 0, false},
+		{"refresh expired success", `{"ads":[{"start_time":10,"end_time":20}]}`, 3, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conf := cloudTestConfig(t)
@@ -596,6 +598,10 @@ func TestProgressChaptersQueryCloudDirectlyBeforeDanmaku(t *testing.T) {
 			video := biliwire.Video{Aid: 100, CID: 200}
 			p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 720})
 			p.observeVideo("192.0.2.1", "", video)
+			if tc.expired {
+				old := p.entries[p.taskKey("192.0.2.1", "", video)]
+				old.State, old.expires = stateSuccess, time.Now().Add(-time.Second)
+			}
 
 			resp := callMobile(t, p, progressRequest(t, viewUniteProgressPath, video, "bili-universal/91800000"), func(r *http.Request) (*http.Response, error) {
 				r.Body.Close()
@@ -650,11 +656,10 @@ func TestProgressCloudSkipsWithoutDurationAndSharesWithRacingWorker(t *testing.T
 		}
 	})
 
-	t.Run("racing DmSegMobile reuses published cloud hit without duplicate D1 query", func(t *testing.T) {
+	t.Run("racing DmSegMobile reuses in-flight cloud lookup without a disk cache", func(t *testing.T) {
 		conf := cloudTestConfig(t)
 		conf.CloudWriteback = false
 		p := newTestPlugin(t, conf)
-		p.results = newTestResultCache(t, p.conf.CacheEntries)
 		video := biliwire.Video{Aid: 100, CID: 200}
 		p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 720})
 
@@ -664,6 +669,8 @@ func TestProgressCloudSkipsWithoutDurationAndSharesWithRacingWorker(t *testing.T
 			if queries.Add(1) == 1 {
 				close(inCloud)
 				<-releaseCloud
+			} else {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
 			}
 			return d1Response(map[string]any{"data": `{"ads":[{"start_time":10,"end_time":20,"product_name":"竞态命中"}]}`, "model": "cloud-model"}), nil
 		}, nil)}
@@ -679,10 +686,22 @@ func TestProgressCloudSkipsWithoutDurationAndSharesWithRacingWorker(t *testing.T
 		}()
 		<-inCloud
 		queued := p.enqueue("192.0.2.1", "", video)
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			p.runTask(t.Context(), client, <-p.queue)
+		}()
+		deadline := time.Now().Add(time.Second)
+		for p.Report().(report).Running == 0 {
+			if time.Now().After(deadline) {
+				close(releaseCloud)
+				t.Fatal("worker did not start before cloud lookup completed")
+			}
+			time.Sleep(time.Millisecond)
+		}
 		close(releaseCloud)
-		<-done
-
-		p.runTask(t.Context(), client, <-p.queue)
+		await(t, done)
+		await(t, workerDone)
 		if queries.Load() != 1 || queued.State != stateSuccess || len(queued.advertisements()) != 1 {
 			t.Fatalf("racing worker did not reuse ViewProgress cloud hit: queries=%d state=%+v", queries.Load(), queued.snapshot())
 		}
@@ -730,7 +749,7 @@ func TestChapterDeliveryStatusText(t *testing.T) {
 			name: "late ads undelivered",
 			task: taskStatus{State: stateSuccess, Ads: 2},
 			dm:   danmakuStatus{ChapterOnly: true},
-			want: "Delivery: manual chapters only; not yet returned (needs another ViewProgress request)",
+			want: "Delivery: manual chapters only; not yet returned (upcoming danmaku will receive reminders, or reopen for chapters)",
 		},
 		{
 			name: "pending recognition",
@@ -749,4 +768,126 @@ func TestChapterDeliveryStatusText(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProgressCloudConcurrencyTTLAndPhantomStatus(t *testing.T) {
+	t.Run("concurrent ViewProgress cloud hits keep live result record valid", func(t *testing.T) {
+		conf := cloudTestConfig(t)
+		conf.CloudWriteback = false
+		p := newTestPlugin(t, conf)
+		p.results = newTestResultCache(t, p.conf.CacheEntries)
+		video := biliwire.Video{Aid: 100, CID: 200}
+		p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 720})
+		p.observeVideo("192.0.2.1", "", video)
+
+		inCloud, release := make(chan struct{}), make(chan struct{})
+		upstream := make(chan struct{}, 2)
+		var queries atomic.Int32
+		p.httpClient = &http.Client{Transport: cacheTransport(t, func(_ *http.Request, _ cacheQuery) (*http.Response, error) {
+			if queries.Add(1) == 1 {
+				close(inCloud)
+			}
+			<-release
+			return d1Response(map[string]any{"data": `{"ads":[{"start_time":10,"end_time":20,"product_name":"并发命中"}]}`, "model": "cloud-model"}), nil
+		}, nil)}
+
+		runProgress := func() []byte {
+			resp := callMobile(t, p, progressRequest(t, viewUniteProgressPath, video, "bili-universal/91800000"), func(r *http.Request) (*http.Response, error) {
+				r.Body.Close()
+				upstream <- struct{}{}
+				return progressResponse(nestedMessage(2, chronosFixture("45b564f5ba1fdd3746406937059addd8"))), nil
+			})
+			return readProgress(t, resp)
+		}
+		res1, res2 := make(chan []byte, 1), make(chan []byte, 1)
+		go func() { res1 <- runProgress() }()
+		go func() { res2 <- runProgress() }()
+		await(t, inCloud)
+		await(t, upstream)
+		await(t, upstream)
+		close(release)
+		got1, got2 := <-res1, <-res2
+		if queries.Load() != 1 {
+			t.Fatalf("concurrent ViewProgress issued %d D1 queries", queries.Load())
+		}
+		for i, got := range [][]byte{got1, got2} {
+			if container, ok := biliwire.BytesField(got, 1, 2); !ok || len(container) == 0 {
+				t.Fatalf("concurrent response %d lost chapters", i+1)
+			}
+		}
+		key := p.taskKey("192.0.2.1", "", video)
+		p.mu.Lock()
+		entry := p.entries[key]
+		valid := entry != nil && entry.State == stateSuccess && entry.result != nil && entry.result.Valid()
+		p.mu.Unlock()
+		if !valid {
+			t.Fatalf("concurrent ViewProgress revoked live result record: %+v", entry)
+		}
+	})
+
+	t.Run("racing worker reusing p.results preserves TTL and does not revoke record", func(t *testing.T) {
+		conf := cloudTestConfig(t)
+		conf.CloudWriteback = false
+		conf.CacheTTL = 24 * time.Hour
+		p := newTestPlugin(t, conf)
+		p.results = newTestResultCache(t, p.conf.CacheEntries)
+		video := biliwire.Video{Aid: 100, CID: 200}
+		key := p.taskKey("192.0.2.1", "", video)
+		p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 720})
+		queued := p.enqueue("192.0.2.1", "", video)
+		originalExpiry := time.Now().Add(time.Hour)
+		record := p.results.publish(key, cachedResult{
+			Ads:         []timeline.Segment{{Start: 10, End: 20}},
+			CompletedAt: time.Now().Add(-23 * time.Hour),
+			Expires:     originalExpiry,
+			Duration:    720,
+		})
+		p.runTask(t.Context(), &http.Client{}, <-p.queue)
+		if !record.Valid() {
+			t.Fatal("worker reusing p.results revoked the existing result record")
+		}
+		if queued.State != stateSuccess || queued.result != record || !queued.expires.Equal(originalExpiry) {
+			t.Fatalf("worker did not preserve original record/TTL: state=%s sameRecord=%t expires=%v want=%v", queued.State, queued.result == record, queued.expires, originalExpiry)
+		}
+	})
+
+	t.Run("ViewProgress miss does not create phantom Chapters status or repeat D1 query", func(t *testing.T) {
+		conf := cloudTestConfig(t)
+		conf.CloudWriteback = false
+		p := newTestPlugin(t, conf)
+		video := biliwire.Video{Aid: 100, CID: 200}
+		p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 720})
+		p.observeVideo("192.0.2.1", "", video)
+
+		var d1Queries, modelCalls atomic.Int32
+		client := fixtureClient(t, func(*http.Request) (*http.Response, error) {
+			modelCalls.Add(1)
+			return modelResponse(`{"ads":[]}`), nil
+		}, nil)
+		base := client.Transport
+		client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == conf.CloudAPIURL {
+				d1Queries.Add(1)
+				return d1Response(), nil
+			}
+			return base.RoundTrip(r)
+		})
+		p.httpClient = client
+
+		callMobile(t, p, progressRequest(t, viewUniteProgressPath, video, "bili-universal/91800000"), func(r *http.Request) (*http.Response, error) {
+			r.Body.Close()
+			return progressResponse(nestedMessage(2, chronosFixture("45b564f5ba1fdd3746406937059addd8"))), nil
+		}).Body.Close()
+
+		status := p.Report().(report)
+		if len(status.Tasks) != 0 || status.CloudCache.Misses != 1 {
+			t.Fatalf("ViewProgress miss leaked phantom status or wrong miss count: tasks=%d cloud=%+v", len(status.Tasks), status.CloudCache)
+		}
+
+		sameKey := p.enqueue("192.0.2.1", "", video)
+		p.runTask(t.Context(), client, <-p.queue)
+		if d1Queries.Load() != 1 || modelCalls.Load() != 1 || sameKey.State != stateSuccess {
+			t.Fatalf("subsequent worker repeated D1 query after ViewProgress miss: d1=%d model=%d state=%+v", d1Queries.Load(), modelCalls.Load(), sameKey.snapshot())
+		}
+	})
 }

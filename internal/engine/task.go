@@ -25,6 +25,7 @@ type entry struct {
 	ads                 []timeline.Segment // Immutable after completion.
 	expires             time.Time
 	used                time.Time
+	cloudMissUntil      time.Time
 	subtitleURL         string
 	subtitleAttempted   string
 	subtitleHandoffUsed bool
@@ -70,11 +71,12 @@ func (e *entry) finishCacheLookup() {
 }
 
 type job struct {
-	key          string // Same video, configuration and credential isolation as entries.
-	video        biliwire.Video
-	cookie       string
-	entry        *entry
-	durationOnly bool // Enrich a completed disk result without rerunning recognition.
+	key           string // Same video, configuration and credential isolation as entries.
+	video         biliwire.Video
+	cookie        string
+	entry         *entry
+	progressCloud *progressCloudLookup // Set when queued during a ViewProgress lookup.
+	durationOnly  bool                 // Enrich a completed disk result without rerunning recognition.
 }
 
 // Recovery is derived from the terminal outcome and stage, not mirrored flags.
@@ -126,7 +128,12 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	state.durationFailure = nil
 	state.ads, state.Ads = ads, len(ads)
 	state.FinishedAt = now
-	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
+	if err == nil && state.Source == "cache" && state.result != nil && !shortVideo(state.Duration) {
+		// Preserve the shared record's original expiry lifetime.
+	} else {
+		state.result = nil
+		state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
+	}
 	switch {
 	case (err == nil || policyStopped && !canceled) && shortVideo(state.Duration):
 		state.State, state.Reason = stateSkipped, "short_video"

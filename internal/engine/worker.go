@@ -56,17 +56,19 @@ func (p *bilijump) enqueue(source, cookie string, v biliwire.Video) *entry {
 type enqueueCarry struct {
 	attempt             int
 	position            uint64
-	progress            [2]*danmakuProgress
 	blocks              []recognitionResult
+	cloudMissUntil      time.Time
 	policyHandoffUsed   bool
 	subtitleHandoffUsed bool
 }
 
-func (p *bilijump) installEntryLocked(key, victim string, state *entry, progress [2]*danmakuProgress) {
-	state.danmaku = progress
-	for _, observation := range progress {
-		if observation != nil {
-			observation.owner = state
+func (p *bilijump) installEntryLocked(key, victim string, state *entry) {
+	if prev := p.entries[key]; prev != nil {
+		state.danmaku = prev.danmaku
+		for _, observation := range state.danmaku {
+			if observation != nil {
+				observation.owner = state
+			}
 		}
 	}
 	if victim != "" {
@@ -147,11 +149,7 @@ func (p *bilijump) promoteCachedLocked(key string, previous *entry, now time.Tim
 	if !available {
 		return false
 	}
-	var progress [2]*danmakuProgress
-	if previous != nil {
-		progress = previous.danmaku
-	}
-	p.installEntryLocked(key, victim, state, progress)
+	p.installEntryLocked(key, victim, state)
 	return true
 }
 
@@ -167,6 +165,7 @@ func (p *bilijump) reuseEntryLocked(key, cookie string, v *biliwire.Video, state
 		})
 	}
 	carry.blocks = slices.Clone(state.blocks)
+	carry.cloudMissUntil = state.cloudMissUntil
 	carry.policyHandoffUsed, carry.subtitleHandoffUsed = state.policyHandoffUsed, state.subtitleHandoffUsed
 	if v.SubtitleURL != "" {
 		state.subtitleURL = v.SubtitleURL
@@ -176,7 +175,6 @@ func (p *bilijump) reuseEntryLocked(key, cookie string, v *biliwire.Video, state
 			state.position = next
 		}
 	}
-	carry.progress = state.danmaku
 	previousDuration := state.Duration
 	p.applyMetadataLocked(key, state)
 	if state.Duration != previousDuration {
@@ -231,7 +229,7 @@ func (p *bilijump) commitEntryLocked(key, cookie string, v biliwire.Video, deman
 		return nil, 0, "", taskStatus{}
 	}
 	state := &entry{
-		done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL,
+		done: make(chan struct{}), used: now, subtitleURL: v.SubtitleURL, cloudMissUntil: carry.cloudMissUntil,
 		policyHandoffUsed: carry.policyHandoffUsed, subtitleHandoffUsed: carry.subtitleHandoffUsed,
 		position: carry.position, demand: demand, blocks: carry.blocks,
 		State: stateQueued, BVID: v.BVID, AID: v.Aid, CID: v.CID, Attempt: carry.attempt, QueuedAt: now,
@@ -248,15 +246,15 @@ func (p *bilijump) commitEntryLocked(key, cookie string, v biliwire.Video, deman
 		}
 	}
 	if shortVideo(state.Duration) {
-		p.installEntryLocked(key, victim, state, carry.progress)
+		p.installEntryLocked(key, victim, state)
 		snapshot := p.finishTaskLocked(state, nil, nil, false)
 		p.rememberResultLocked(key, state)
 		close(state.done)
 		return state, log.InfoLevel, "short video; recognition skipped", snapshot
 	}
 	select {
-	case p.queue <- job{key: key, video: v, cookie: cookie, entry: state}:
-		p.installEntryLocked(key, victim, state, carry.progress)
+	case p.queue <- job{key: key, video: v, cookie: cookie, entry: state, progressCloud: p.progressCloud[key]}:
+		p.installEntryLocked(key, victim, state)
 		return state, log.InfoLevel, "recognition queued", state.snapshot()
 	default:
 		return nil, log.WarnLevel, "queue full; recognition skipped", state.snapshot()

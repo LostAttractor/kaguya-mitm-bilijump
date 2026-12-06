@@ -105,12 +105,58 @@ func (p *bilijump) lookupCloud(ctx context.Context, client *http.Client, cid uin
 	return ads, row, true, nil
 }
 
+// Caller holds p.mu.
+func (p *bilijump) recentCloudMissLocked(key string, state *entry, now time.Time) bool {
+	if state != nil && now.Before(state.cloudMissUntil) {
+		return true
+	}
+	meta, ok := p.metadata[key]
+	return ok && now.Before(meta.expires) && now.Before(meta.cloudMissUntil)
+}
+
+// A worker queued during a ViewProgress read keeps this pointer after the read leaves the map.
+type progressCloudLookup struct {
+	done  chan struct{}
+	state *entry
+	ads   []timeline.Segment
+	row   cloudRow
+	hit   bool
+	err   error
+}
+
+func validateCloudLookup(ads []timeline.Segment, row cloudRow, duration float64, hit bool, err error) (bool, error) {
+	if hit && !asrCoversDuration(row.asrEndMS, duration) {
+		hit = false
+	}
+	if hit && !shortVideo(duration) {
+		if validationErr := validateAdvertisementDuration(ads, duration); validationErr != nil {
+			return false, validationErr
+		}
+	}
+	return hit, err
+}
+
+// Caller holds p.mu. Records each cloud query once, regardless of how many readers use it.
+func (p *bilijump) finishCloudLookupLocked(ads []timeline.Segment, row cloudRow, duration float64, hit bool, err error) (bool, error) {
+	hit, err = validateCloudLookup(ads, row, duration, hit, err)
+	switch {
+	case err != nil:
+		p.cloud.ReadFailed++
+	case hit:
+		p.cloud.Hits++
+	default:
+		p.cloud.Misses++
+	}
+	return hit, err
+}
+
 func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, task *job) ([]timeline.Segment, error) {
 	if p.taskIsShort(task) {
 		return nil, errRecognitionPolicyStopped
 	}
 	if p.conf.CloudCache {
-		if record := p.results.lookup(task.key, time.Now()); record != nil {
+		now := time.Now()
+		if record := p.results.lookup(task.key, now); record != nil {
 			value := record.Result()
 			p.mu.Lock()
 			duration := cmp.Or(task.entry.Duration, value.Duration)
@@ -121,6 +167,8 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 					task.entry.MetadataSource = "local_cache"
 				}
 				task.entry.Source = "cache"
+				task.entry.result = record
+				task.entry.expires = value.Expires
 				task.entry.RecognitionWindow = timeline.Window{End: value.ASREndMS}
 				task.entry.finishCacheLookup()
 				p.mu.Unlock()
@@ -128,35 +176,56 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 			}
 			p.mu.Unlock()
 		}
+		p.mu.Lock()
+		recentMiss := p.recentCloudMissLocked(task.key, task.entry, now)
+		if recentMiss {
+			task.entry.finishCacheLookup()
+		}
+		p.mu.Unlock()
+		if recentMiss {
+			if p.conf.APIURL == "" {
+				return nil, &failure{kind: "cache_miss", retryable: true, message: "shared cache has no result; configure api_url and model for local recognition"}
+			}
+			return p.recognize(ctx, client, task)
+		}
 		p.stage(task, "cloud_cache")
-		ads, row, hit, err := p.lookupCloud(ctx, client, task.video.CID)
+		var ads []timeline.Segment
+		var row cloudRow
+		var hit, shared bool
+		var err error
+		if lookup := task.progressCloud; lookup != nil {
+			select {
+			case <-ctx.Done():
+				return nil, requestFailure("cloud_cache", ctx.Err(), "")
+			case <-lookup.done:
+				ads, row, hit, err = lookup.ads, lookup.row, lookup.hit, lookup.err
+				// The caller's ViewProgress deadline or cancellation must not exhaust the worker's budget.
+				shared = !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+			}
+		}
+		if !shared {
+			ads, row, hit, err = p.lookupCloud(ctx, client, task.video.CID)
+		}
 		if hit && (len(ads) > 0 || row.asrEndMS != 0) {
 			p.resolveResultDuration(ctx, client, task)
 		}
 		p.mu.Lock()
-		if hit && !asrCoversDuration(row.asrEndMS, task.entry.Duration) {
-			hit = false
+		wasHit := hit
+		if shared {
+			hit, err = validateCloudLookup(ads, row, task.entry.Duration, hit, err)
+		} else {
+			hit, err = p.finishCloudLookupLocked(ads, row, task.entry.Duration, hit, err)
 		}
-		if hit && !shortVideo(task.entry.Duration) {
-			if err = validateAdvertisementDuration(ads, task.entry.Duration); err != nil {
-				hit = false
-				task.entry.Stage, task.entry.StageStartedAt = "cloud_cache", time.Now()
-			}
-		}
-		switch {
-		case err != nil:
-			p.cloud.ReadFailed++
-		case hit:
-			p.cloud.Hits++
+		if hit {
 			task.entry.Source, task.entry.Model = "cloud", row.Model
 			task.entry.RecognitionWindow = timeline.Window{End: row.asrEndMS}
 			if task.entry.Title == "" {
 				task.entry.Title = row.Title
 			}
-		default:
-			p.cloud.Misses++
-		}
-		if !hit {
+		} else {
+			if wasHit && err != nil {
+				task.entry.Stage, task.entry.StageStartedAt = "cloud_cache", time.Now()
+			}
 			task.entry.finishCacheLookup()
 		}
 		snapshot := task.entry.snapshot()

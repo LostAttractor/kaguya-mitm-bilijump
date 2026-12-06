@@ -227,7 +227,7 @@ func danmakuDetailFor(task taskStatus, dm *danmakuStatus) []string {
 			if dm.RemindersReturned > 0 {
 				delivery += fmt.Sprintf("; fallback reminder danmaku returned (%d)", dm.RemindersReturned)
 			} else if task.Ads > 0 {
-				delivery += "; not yet returned (needs another ViewProgress request)"
+				delivery += "; not yet returned (upcoming danmaku will receive reminders, or reopen for chapters)"
 			} else {
 				delivery += "; late results fall back to reminder danmaku or another ViewProgress request"
 			}

@@ -24,12 +24,13 @@ import (
 const mobileViewPath = "/bilibili.app.view.v1.View/View"
 
 type observedMetadata struct {
-	Title       string
-	Duration    float64
-	AudioURLs   []string
-	viewSeconds bool
-	sequence    uint64
-	expires     time.Time
+	Title          string
+	Duration       float64
+	AudioURLs      []string
+	viewSeconds    bool
+	sequence       uint64
+	expires        time.Time
+	cloudMissUntil time.Time
 }
 
 // View cannot distinguish two durations within one whole second; PlayView can.
@@ -87,6 +88,9 @@ func (p *bilijump) recordMetadata(source, cookie string, v biliwire.Video, info 
 		info.Duration = info.durationWith(previous.Duration)
 		if len(info.AudioURLs) == 0 {
 			info.AudioURLs = previous.AudioURLs
+		}
+		if info.cloudMissUntil.IsZero() {
+			info.cloudMissUntil = previous.cloudMissUntil
 		}
 	}
 	if _, exists := p.metadata[key]; !exists && len(p.metadata) >= p.conf.CacheEntries {

@@ -50,7 +50,7 @@ func (p *bilijump) cachedEntryLocked(key string, now time.Time) *entry {
 
 // Only a newly completed attempt starts a new result lifetime.
 func (p *bilijump) rememberResultLocked(key string, state *entry) {
-	if p.results == nil || state.State != stateSuccess && state.State != stateSkipped {
+	if p.results == nil || state.State != stateSuccess && state.State != stateSkipped || state.Source == "cache" && state.result != nil {
 		return
 	}
 	result := cachedResult{Ads: state.ads, CompletedAt: state.FinishedAt, Expires: state.expires, Duration: state.Duration}
