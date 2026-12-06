@@ -17,20 +17,11 @@ type Video struct {
 	SubtitleURL string
 }
 
-// ParseVideoIDs reads the AID and CID from a mobile playback request.
+// ParseVideoIDs reads singular AID and CID varints from a mobile playback or progress request.
 func ParseVideoIDs(payload []byte) (Video, bool) {
-	var v Video
-	ok := Fields(payload, func(num protowire.Number, kind protowire.Type, value []byte) {
-		if kind == protowire.VarintType {
-			n, _ := protowire.ConsumeVarint(value)
-			if num == 1 {
-				v.Aid = n
-			} else if num == 2 {
-				v.CID = n
-			}
-		}
-	})
-	return v, ok && v.Aid > 0 && v.Aid <= math.MaxInt64 && v.CID > 0 && v.CID <= math.MaxInt64
+	aid, aidOK := Number(payload, 1)
+	cid, cidOK := Number(payload, 2)
+	return Video{Aid: aid, CID: cid}, aidOK && cidOK && aid > 0 && aid <= math.MaxInt64 && cid > 0 && cid <= math.MaxInt64
 }
 
 // DMRequest describes the interval requested by the client. Live

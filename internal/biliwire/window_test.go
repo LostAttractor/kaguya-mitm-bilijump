@@ -249,4 +249,7 @@ func TestPrefixPartitionRespectsRuleLimit(t *testing.T) {
 	if message.SubdividePrefix(15000, 120000, upstream) != message || !bytes.Equal(message.payload, payload) {
 		t.Fatal("expanded an already full partition table")
 	}
+	if message.SubdividePrefix(0, 120000, upstream) != message || message.SubdividePrefix(15000, 120000, nil) != message {
+		t.Fatal("SubdividePrefix did not guard invalid step or empty upstream")
+	}
 }

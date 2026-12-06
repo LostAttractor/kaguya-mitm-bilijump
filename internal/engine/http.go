@@ -54,14 +54,12 @@ func readInterceptedRequest(request *plugin.Request) (interceptedRequest, *codec
 	info := interceptedRequest{path: path, payload: payload, client: playbackClient(r.UserAgent())}
 	var ok bool
 	switch path {
-	case viewProgressPath, viewUniteProgressPath:
-		info.video, ok = progressVideo(payload)
+	case viewProgressPath, viewUniteProgressPath, playViewPath:
+		info.video, ok = biliwire.ParseVideoIDs(payload)
 	case mobileViewPath:
 		return info, message
 	case playUnitePath:
 		payload, _ = biliwire.BytesField(payload, 1)
-		fallthrough
-	case playViewPath:
 		info.video, ok = biliwire.ParseVideoIDs(payload)
 	default:
 		info.video, info.danmaku, ok = biliwire.ParseDMRequest(payload, path == dmSegmentPath)

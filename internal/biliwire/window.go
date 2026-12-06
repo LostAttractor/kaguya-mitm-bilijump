@@ -68,7 +68,7 @@ func ResponseWindow(request DMRequest, rules []uint64) (timeline.Window, bool) {
 // if recognition finishes before Inject commits the prepared response.
 func (m *DanmakuMessage) SubdividePrefix(step, span uint64, upstream []uint64) *DanmakuMessage {
 	window := m.result.Window
-	if m.result.Closed {
+	if m.result.Closed || step == 0 || len(upstream) < 2 {
 		return m
 	}
 	end := min(window.Start+span, upstream[len(upstream)-1])
