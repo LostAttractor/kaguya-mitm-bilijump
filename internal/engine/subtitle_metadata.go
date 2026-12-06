@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -91,6 +92,20 @@ func (p playerMetadata) subtitleURL(cookie string) (string, error) {
 		return "", loginFailure(cookie)
 	}
 	return "", &failure{kind: "subtitle_unavailable", message: "empty subtitle metadata without login/access evidence; cannot confirm that the video has no subtitles"}
+}
+
+func (p playerMetadata) authenticated(cookie string) bool {
+	if !session.HasSession(cookie) || p.Code == nil || *p.Code != 0 || p.Data == nil || p.apiVoucher() != "" {
+		return false
+	}
+	if p.Data.LoginMID != nil {
+		return *p.Data.LoginMID > 0
+	}
+	if p.Data.NeedLogin != nil && *p.Data.NeedLogin {
+		return false
+	}
+	return p.Data.Subtitle != nil && p.Data.Subtitle.Subtitles != nil && len(*p.Data.Subtitle.Subtitles) > 0 &&
+		selectSubtitle(*p.Data.Subtitle.Subtitles, p.Data.Subtitle.Language) != ""
 }
 
 func (p *playerMetadata) apiCode() *int { return p.Code }
@@ -181,7 +196,7 @@ func mobileSubtitleURL(payload []byte) string {
 	return selectSubtitle(tracks, string(language))
 }
 
-func (p *bilijump) observePlayer(source, cookie string, r *http.Request, response *plugin.Response) {
+func (p *bilijump) observePlayer(ctx context.Context, source, cookie string, r *http.Request, response *plugin.HTTPResponse) bool {
 	query := r.URL.Query()
 	v := biliwire.Video{BVID: query.Get("bvid")}
 	v.Aid, _ = strconv.ParseUint(query.Get("aid"), 10, 63)
@@ -189,29 +204,34 @@ func (p *bilijump) observePlayer(source, cookie string, r *http.Request, respons
 	if v.BVID != "" {
 		aid := aidForBVID(v.BVID)
 		if aid == 0 || v.Aid != 0 && v.Aid != aid {
-			return
+			return false
 		}
 		v.Aid = aid
 	}
 	if v.CID == 0 || v.Aid == 0 {
-		return
+		return false
 	}
-	view, err := response.Body().Snapshot(r.Context(), biliwire.MaxBody)
+	view, err := response.Body().Snapshot(ctx, biliwire.MaxBody)
 	if err != nil {
 		view.Close()
-		return
+		return false
 	}
-	decoded, err := biliwire.DecodeHTTP(r.Context(), view, response.Head.Header)
+	decoded, err := biliwire.DecodeHTTP(ctx, view, response.Head.Header)
 	if err != nil {
-		return
+		return false
 	}
 	defer decoded.Close()
 	var player playerMetadata
 	if json.Unmarshal(decoded.Bytes(), &player) != nil || !player.matchesVideo(v, true) {
-		return
+		return false
+	}
+	if player.authenticated(cookie) {
+		p.clearInvalidCookie()
 	}
 	v.SubtitleURL, err = player.subtitleURL(cookie)
 	if err == nil {
 		p.observeVideo(source, cookie, v)
+		return true
 	}
+	return false
 }

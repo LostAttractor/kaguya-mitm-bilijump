@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
 )
 
@@ -216,7 +217,7 @@ func (o audioOutput) Write(data []byte) (int, error) {
 
 type audioRangeSource struct {
 	mu                      sync.Mutex
-	client                  http.Client
+	client                  *http.Client
 	endpoint                string
 	budget                  *membuffer.Budget
 	limit, downloaded, size int64
@@ -225,7 +226,7 @@ type audioRangeSource struct {
 }
 
 func (p *bilijump) audioSource(client *http.Client, endpoint string) *audioRangeSource {
-	return &audioRangeSource{client: isolateClient(client), endpoint: endpoint, budget: p.budget, limit: int64(p.conf.ASRMaxAudioBytes)}
+	return &audioRangeSource{client: (plugin.RuntimeServices{HTTPClient: client}).IsolatedHTTPClient(), endpoint: endpoint, budget: p.budget, limit: int64(p.conf.ASRMaxAudioBytes)}
 }
 
 // A wildcard, list or malformed tag must not become an identity precondition.

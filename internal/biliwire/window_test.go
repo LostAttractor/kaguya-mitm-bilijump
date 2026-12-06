@@ -157,7 +157,7 @@ func TestShortWindowFiltersAndInjectsAtomically(t *testing.T) {
 			budget := membuffer.NewBudget(budgetSize)
 			original := frame(payload, false)
 			rawResponse := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(original))}
-			response := plugin.NewResponse(rawResponse, budget)
+			response := plugin.NewHTTPResponse(rawResponse, budget)
 			originalMessage := ParseDanmaku(payload, timeline.SegmentWindow(1))
 			message := originalMessage.SubdividePrefix(30000, 60000, []uint64{0, 360000})
 			if message == originalMessage || originalMessage.Window() != timeline.SegmentWindow(1) {

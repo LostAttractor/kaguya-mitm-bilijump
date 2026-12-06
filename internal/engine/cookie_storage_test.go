@@ -46,18 +46,21 @@ func loadCookieHost(t *testing.T, base string, customize ...func(*plugin.Runtime
 		if err != nil {
 			return plugin.Configured{}, err
 		}
-		build := cfg.Build
-		cfg.Build = func(ctx context.Context, services plugin.RuntimeServices) (plugin.Plugin, error) {
-			for _, customize := range customize {
-				customize(&services)
-			}
-			p, err := build(ctx, services)
-			if err == nil {
-				prepared = p.(*bilijump)
-			}
-			return p, err
-		}
-		return cfg, nil
+		build := cfg.BuildFunc()
+		return plugin.Static(plugin.StaticOptions{
+			Config: cfg.ConfigValue(),
+			Plan:   cfg.StaticPlan(),
+			Build: func(ctx context.Context, services plugin.RuntimeServices) (*plugin.Instance, error) {
+				for _, customize := range customize {
+					customize(&services)
+				}
+				inst, err := build(ctx, services)
+				if err == nil {
+					prepared, _ = plugin.InstanceState[*bilijump](inst)
+				}
+				return inst, err
+			},
+		}), nil
 	}}}
 	configured, err := pluginhost.Configure(definitions, []plugin.Spec{{Type: "bilijump", ID: "personal", Config: sections[0]}})
 	if err != nil {
@@ -81,11 +84,14 @@ func setupCookiePlugin(t *testing.T, storage plugin.Storage, settings string, lo
 	if err != nil {
 		t.Fatal(err)
 	}
-	implementation, err := cfg.Build(t.Context(), plugin.RuntimeServices{Storage: storage, Logger: logger, BodyMemory: testBodyMemory})
+	inst, err := cfg.BuildFunc()(t.Context(), plugin.RuntimeServices{Storage: storage, Logger: logger, BodyMemory: testBodyMemory})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := implementation.(*bilijump)
+	p, ok := plugin.InstanceState[*bilijump](inst)
+	if !ok {
+		t.Fatal("bilijump instance missing private state")
+	}
 	t.Cleanup(func() { _ = p.Close() })
 	return p
 }

@@ -72,7 +72,11 @@ func sharedHost(t *testing.T, pool *pluginhost.StatePool, base, id string, worke
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeSharedHost(t, h) })
-	return h, h.Instances()[0].Plugin.(*bilijump)
+	p, ok := plugin.InstanceState[*bilijump](h.Instances()[0].Plugin)
+	if !ok {
+		t.Fatalf("unexpected plugin state %T", h.Instances()[0].Plugin)
+	}
+	return h, p
 }
 
 func startSharedHost(t *testing.T, h *mitm.Host) {

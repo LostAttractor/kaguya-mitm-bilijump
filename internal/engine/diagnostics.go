@@ -131,7 +131,11 @@ func aidForBVID(bvid string) uint64 {
 }
 
 func (p *bilijump) logTask(level log.Level, message string, status taskStatus, fields log.Fields) {
-	if p.log == nil {
+	p.logTaskWith(p.log, level, message, status, fields)
+}
+
+func (p *bilijump) logTaskWith(logger *log.Entry, level log.Level, message string, status taskStatus, fields log.Fields) {
+	if logger == nil {
 		return
 	}
 	values := log.Fields{"cid": status.CID}
@@ -180,7 +184,7 @@ func (p *bilijump) logTask(level log.Level, message string, status taskStatus, f
 		}
 	}
 	maps.Copy(values, fields)
-	p.log.WithFields(values).Log(level, message)
+	logger.WithFields(values).Log(level, message)
 }
 
 func (p *bilijump) stage(task *job, stage string) {

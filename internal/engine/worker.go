@@ -13,6 +13,7 @@ import (
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/component/plugin"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -257,6 +258,7 @@ func (p *bilijump) commitEntryLocked(key, cookie string, v biliwire.Video, deman
 		p.installEntryLocked(key, victim, state)
 		return state, log.InfoLevel, "recognition queued", state.snapshot()
 	default:
+		p.outcomes.Record("recognition", "queue_full")
 		return nil, log.WarnLevel, "queue full; recognition skipped", state.snapshot()
 	}
 }
@@ -275,19 +277,8 @@ func (p *bilijump) cacheVictimLocked(key string) (string, bool) {
 	return oldest, oldest != ""
 }
 
-func isolateClient(base *http.Client) http.Client {
-	if base == nil {
-		base = http.DefaultClient
-	}
-	isolated := *base
-	isolated.Jar = nil
-	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return isolated
-}
-
 func (p *bilijump) isolatedClient() *http.Client {
-	client := isolateClient(p.httpClient)
-	return &client
+	return (plugin.RuntimeServices{HTTPClient: p.httpClient}).IsolatedHTTPClient()
 }
 
 func (p *bilijump) Run(ctx context.Context) error {

@@ -406,6 +406,16 @@ func (l *resultCacheLease) Flush() error {
 	return c.Flush()
 }
 
+func (l *resultCacheLease) hasSaveError() bool {
+	if l == nil {
+		return false
+	}
+	c := l.state
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !l.closed && !c.closed && c.saveErr != nil
+}
+
 func (l *resultCacheLease) Close() error {
 	if l == nil {
 		return nil

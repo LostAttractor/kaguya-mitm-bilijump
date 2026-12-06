@@ -75,6 +75,9 @@ func (p *bilijump) readSubtitles(ctx context.Context, client *http.Client, task 
 		if !player.matchesVideo(v, false) {
 			return nil, &failure{kind: "invalid_response", message: "subtitle metadata identifiers do not match the requested video"}
 		}
+		if player.authenticated(cookie) {
+			p.clearInvalidCookie()
+		}
 		var err error
 		v.SubtitleURL, err = player.subtitleURL(cookie)
 		if err != nil {

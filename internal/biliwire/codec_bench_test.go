@@ -26,7 +26,7 @@ func BenchmarkUnaryCodec(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(len(payload)))
 			for b.Loop() {
-				response := plugin.NewResponse(&http.Response{
+				response := plugin.NewHTTPResponse(&http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": {"application/grpc"}, "Grpc-Encoding": {"gzip"}},
 					Body:       io.NopCloser(bytes.NewReader(wire)),

@@ -248,6 +248,10 @@ func takeDanmakuWarnings(e *entry) *danmakuStatus {
 }
 
 func (p *bilijump) logDanmakuWarnings(task taskStatus, status *danmakuStatus) {
+	p.logDanmakuWarningsWith(p.log, task, status)
+}
+
+func (p *bilijump) logDanmakuWarningsWith(logger *log.Entry, task taskStatus, status *danmakuStatus) {
 	if status == nil {
 		return
 	}
@@ -263,7 +267,7 @@ func (p *bilijump) logDanmakuWarnings(task taskStatus, status *danmakuStatus) {
 		} else {
 			fields["hint"] = "Seek to " + videoTimestamp(advice.Ad.End) + " manually if needed; fresh danmaku requests can still receive cues"
 		}
-		p.logTask(log.WarnLevel, message, task, fields)
+		p.logTaskWith(logger, log.WarnLevel, message, task, fields)
 	}
 }
 

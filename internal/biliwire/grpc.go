@@ -16,7 +16,7 @@ import (
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
 )
 
-func ReadResponse(response *plugin.Response) (*codec.Message, bool) {
+func ReadResponse(response *plugin.HTTPResponse) (*codec.Message, bool) {
 	if response == nil || response.Head.StatusCode != http.StatusOK || !IsGRPC(response.Head.Header) {
 		return nil, false
 	}
@@ -37,7 +37,7 @@ func ReadResponse(response *plugin.Response) (*codec.Message, bool) {
 	return message, true
 }
 
-func WriteResponse(response *plugin.Response, budget *membuffer.Budget, payload ...[]byte) bool {
+func WriteResponse(response *plugin.HTTPResponse, budget *membuffer.Budget, payload ...[]byte) bool {
 	c, err := newCodec(responseContext(response), budget)
 	if err != nil {
 		return false
@@ -61,7 +61,7 @@ func newCodec(ctx context.Context, budget *membuffer.Budget) (*codec.Codec, erro
 	return codec.New(ctx, budget, codec.Limits{Wire: MaxBody, Decoded: MaxBody})
 }
 
-func responseContext(response *plugin.Response) context.Context {
+func responseContext(response *plugin.HTTPResponse) context.Context {
 	if response.Head.Request != nil {
 		return response.Head.Request.Context()
 	}

@@ -281,8 +281,8 @@ func TestProgressChapterWriteFailureDoesNotReportDelivery(t *testing.T) {
 	defer r.Body.Close()
 	raw := frame(nil, false)
 	header := http.Header{"Content-Type": {"application/grpc"}, "Etag": {"keep"}}
-	response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: header.Clone(), Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, p.budget)
-	p.rewriteProgress(r, response, interceptedRequest{path: viewUniteProgressPath, video: video, client: clientChapters}, "client", "", time.Now())
+	response := plugin.NewHTTPResponse(&http.Response{StatusCode: 200, Header: header.Clone(), Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, p.budget)
+	p.rewriteProgress(r.Context(), nil, nil, response, interceptedRequest{path: viewUniteProgressPath, video: video, client: clientChapters}, "client", "", time.Now())
 	wire := takeResponse(t, response)
 	got, err := io.ReadAll(wire.Body)
 	wire.Body.Close()
@@ -366,7 +366,7 @@ func TestProgressChapterCloseRollback(t *testing.T) {
 					}
 				}}
 				head.Body = probe
-				response := plugin.NewResponse(head, p.budget)
+				response := plugin.NewHTTPResponse(head, p.budget)
 				head = response.Head
 				if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
 					t.Fatal(err)
@@ -374,7 +374,7 @@ func TestProgressChapterCloseRollback(t *testing.T) {
 				original := *head
 				original.Header, original.Trailer = head.Header.Clone(), head.Trailer.Clone()
 				original.TransferEncoding = slices.Clone(head.TransferEncoding)
-				p.rewriteProgress(r, response, interceptedRequest{path: viewProgressPath, video: video, client: clientChapters}, "client", "", time.Now())
+				p.rewriteProgress(r.Context(), nil, nil, response, interceptedRequest{path: viewProgressPath, video: video, client: clientChapters}, "client", "", time.Now())
 				if probe.closedWithLock || probe.closes != 1 {
 					t.Fatalf("unsafe upstream close: held=%t closes=%d", probe.closedWithLock, probe.closes)
 				}

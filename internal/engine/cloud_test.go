@@ -208,7 +208,7 @@ func TestDefaultCloudUsesUpstreamResult(t *testing.T) {
 				t.Fatalf("default cloud result was not used: %+v", got)
 			}
 			response := dmResponse()
-			controlled := plugin.NewResponse(response, testBodyMemory)
+			controlled := plugin.NewHTTPResponse(response, testBodyMemory)
 			if injectResponse(controlled, cid, 1, state.ads) != 1 {
 				t.Fatal("reported video's cloud result did not produce an airborne cue")
 			}

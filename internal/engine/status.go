@@ -12,6 +12,7 @@ import (
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/session"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 )
 
@@ -111,6 +112,57 @@ type report struct {
 	InvalidCookie   int                 `json:"invalid_cookie"`
 	Totals          totals              `json:"totals"`
 	Tasks           []taskReport        `json:"tasks"`
+}
+
+// Health reports runtime degradation without exposing credentials or client addresses.
+func (p *bilijump) Health() plugin.HealthStatus {
+	now := time.Now()
+	cookies := p.cookies.Report(now)
+
+	p.mu.Lock()
+	stopped := p.stopped
+	cooldownUntil := p.api.CooldownUntil
+	lastRejection := p.api.LastRejection
+	invalidCookie := p.invalidCookie
+	cloudReadFails := p.cloudConsecutiveReadFails
+	cloudOnly := p.conf.CloudCache && p.conf.APIURL == ""
+	localNoASR := p.conf.APIURL != "" && p.conf.ASRProvider == ""
+	missingCookies := 0
+	for _, e := range p.entries {
+		if e.finished() && e.State != stateRetryWait && !now.Before(e.expires) {
+			continue
+		}
+		if e.State == stateMissingCookie {
+			missingCookies++
+		}
+	}
+	p.mu.Unlock()
+
+	if stopped {
+		return plugin.Degraded("plugin stopped")
+	}
+	if now.Before(cooldownUntil) {
+		if reason := terminaltext.Line(lastRejection); reason != "" {
+			return plugin.Degraded("bilibili api cooldown: " + reason)
+		}
+		return plugin.Degraded("bilibili api cooldown active")
+	}
+	if invalidCookie {
+		return plugin.Degraded("bilibili login cookie invalid or expired")
+	}
+	if localNoASR && missingCookies > 0 && !cookies.ConfiguredSession && cookies.CachedSessions == 0 {
+		return plugin.Degraded("bilibili login cookie missing")
+	}
+	if cloudOnly && cloudReadFails > 0 || cloudReadFails >= 3 {
+		return plugin.Degraded("cloud cache read failing")
+	}
+	if p.cookies.HasSaveError() {
+		return plugin.Degraded("cookie persistence failing")
+	}
+	if p.results.hasSaveError() {
+		return plugin.Degraded("result cache persistence failing")
+	}
+	return plugin.Healthy()
 }
 
 // Report groups tasks by video, retaining all request contexts within a group.

@@ -37,7 +37,15 @@ func Commands(services plugincli.Services) []*cobra.Command {
 				return fmt.Errorf("plugins.%s: Bilijump status unavailable; plugin details require administrator access", id)
 			}
 			header := theme.Section(fmt.Sprintf("Bilijump %s (%s)", id, terminaltext.Line(entry.Status.State)))
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s%s\n%s", separator, header, renderReportWith(entry.Report, theme)); err != nil {
+			healthLine := ""
+			if h := terminaltext.Line(entry.Status.Health); h != "" && h != "healthy" {
+				detail := h
+				if reason := terminaltext.Line(entry.Status.HealthReason); reason != "" {
+					detail += ": " + reason
+				}
+				healthLine = fmt.Sprintf("%s %s\n", theme.Dim("Health:"), theme.Warn(detail))
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s%s\n%s%s", separator, header, healthLine, renderReportWith(entry.Report, theme)); err != nil {
 				return err
 			}
 		}

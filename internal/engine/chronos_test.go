@@ -162,8 +162,8 @@ func TestChronosVersionSelection(t *testing.T) {
 			p := newTestPlugin(t, testConfig(t))
 			p.log = log.NewEntry(logger)
 			response := progressResponse(nestedMessage(2, chronosFixture(tc.md5)))
-			controlled := plugin.NewResponse(response, p.budget)
-			p.rewriteChronos(controlled)
+			controlled := plugin.NewHTTPResponse(response, p.budget)
+			p.rewriteChronos(nil, nil, controlled)
 			response = takeResponse(t, controlled)
 			payload := readProgress(t, response)
 			md5, _ := biliwire.BytesField(payload, 2, 1)
@@ -197,8 +197,8 @@ func TestChronosUnknownVersionWarnings(t *testing.T) {
 				version = strings.ToUpper(version)
 			}
 			original := nestedMessage(2, chronosFixture(version))
-			controlled := plugin.NewResponse(progressResponse(original), p.budget)
-			p.rewriteChronos(controlled)
+			controlled := plugin.NewHTTPResponse(progressResponse(original), p.budget)
+			p.rewriteChronos(nil, nil, controlled)
 			if payload := readProgress(t, takeResponse(t, controlled)); !bytes.Equal(payload, original) {
 				t.Error("unknown resource was changed")
 			}
@@ -223,8 +223,8 @@ func TestChronosUnknownVersionWarnings(t *testing.T) {
 		t.Fatalf("repeated unknown-version diagnostics: warnings=%d debug=%d", warnings, repeats)
 	}
 	const other = "e69d438bd71f425ec90b347b8ee720a5"
-	controlled := plugin.NewResponse(progressResponse(nestedMessage(2, chronosFixture(other))), p.budget)
-	p.rewriteChronos(controlled)
+	controlled := plugin.NewHTTPResponse(progressResponse(nestedMessage(2, chronosFixture(other))), p.budget)
+	p.rewriteChronos(nil, nil, controlled)
 	controlled.Close()
 	if entry := hook.LastEntry(); entry.Level != log.WarnLevel || entry.Data["original_md5"] != other {
 		t.Fatalf("distinct version lost warning: %+v", entry)
@@ -291,8 +291,8 @@ func TestChronosFallbackPreservesOriginalResponse(t *testing.T) {
 			response.Body.Close()
 			response.Body = io.NopCloser(bytes.NewReader(raw))
 			header, trailer := response.Header.Clone(), response.Trailer.Clone()
-			controlled := plugin.NewResponse(response, p.budget)
-			p.rewriteChronos(controlled)
+			controlled := plugin.NewHTTPResponse(response, p.budget)
+			p.rewriteChronos(nil, nil, controlled)
 			response = takeResponse(t, controlled)
 			got, err := io.ReadAll(response.Body)
 			response.Body.Close()
@@ -305,7 +305,7 @@ func TestChronosFallbackPreservesOriginalResponse(t *testing.T) {
 
 func TestAirborneAutomaticSkipContract(t *testing.T) {
 	response := dmResponse()
-	controlled := plugin.NewResponse(response, testBodyMemory)
+	controlled := plugin.NewHTTPResponse(response, testBodyMemory)
 	if count := injectResponse(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); count != 1 {
 		t.Fatalf("injected %d cues", count)
 	}

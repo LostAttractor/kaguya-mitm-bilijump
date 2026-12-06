@@ -38,7 +38,7 @@ func FuzzDanmakuPreservation(f *testing.F) {
 			Body: io.NopCloser(bytes.NewReader(original)),
 		}
 		budget := membuffer.NewBudget(4 << 20)
-		controlled := plugin.NewResponse(response, budget)
+		controlled := plugin.NewHTTPResponse(response, budget)
 		decoded, ok := ReadResponse(controlled)
 		if !ok {
 			t.Fatal("valid fixture frame could not be read")

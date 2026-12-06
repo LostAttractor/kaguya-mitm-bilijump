@@ -83,8 +83,8 @@ func TestObservedPlayerValidatesIdentityAndAPIEnvelope(t *testing.T) {
 				r, _ := http.NewRequest("GET", "https://api.bilibili.com/x/player/wbi/v2?"+query, nil)
 				raw := zipped([]byte(tc.response))
 				response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {"gzip"}}, Body: io.NopCloser(bytes.NewReader(raw))}
-				controlled := plugin.NewResponse(response, p.budget)
-				p.observePlayer("client", "", r, controlled)
+				controlled := plugin.NewHTTPResponse(response, p.budget)
+				p.observePlayer(r.Context(), "client", "", r, controlled)
 				response = takeResponse(t, controlled)
 				if len(p.queue) != 0 || (len(p.entries) == 1) != tc.observed {
 					t.Fatalf("queue=%d entries=%d, want observed=%v without recognition", len(p.queue), len(p.entries), tc.observed)
@@ -124,12 +124,12 @@ func TestObservedPlayerHTTPBudgetReplay(t *testing.T) {
 				raw = zipped(raw)
 			}
 			r, _ := http.NewRequestWithContext(t.Context(), "GET", "https://api.bilibili.com/x/player/wbi/v2?aid=100&cid=200", nil)
-			response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {tc.encoding}, "Etag": {"original"}}, Body: io.NopCloser(bytes.NewReader(raw))}, p.budget)
+			response := plugin.NewHTTPResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {tc.encoding}, "Etag": {"original"}}, Body: io.NopCloser(bytes.NewReader(raw))}, p.budget)
 			defer response.Close()
 			if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
 				t.Fatal(err)
 			}
-			p.observePlayer("client", "", r, response)
+			p.observePlayer(r.Context(), "client", "", r, response)
 			wire, delivery, err := plugin.TakeHTTPResponse(response)
 			if err != nil {
 				t.Fatal(err)
@@ -244,7 +244,7 @@ func TestDanmakuClosedResponseIsPreserved(t *testing.T) {
 		payload := append(state, nestedMessage(99, []byte("unknown field"))...)
 		raw := frame(zipped(payload), true)
 		response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}, "Grpc-Encoding": {"gzip"}, "Etag": {"original"}}, Body: io.NopCloser(bytes.NewReader(raw))}
-		controlled := plugin.NewResponse(response, testBodyMemory)
+		controlled := plugin.NewHTTPResponse(response, testBodyMemory)
 		if count := injectResponse(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}}); count != 0 {
 			t.Fatal("injected into a closed or ambiguous danmaku response")
 		}

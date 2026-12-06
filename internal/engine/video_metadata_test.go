@@ -323,7 +323,7 @@ func TestInvalidPlaybackMetadataIsIgnored(t *testing.T) {
 	} {
 		p := newTestPlugin(t, testConfig(t))
 		response := metadataResponse(payload)
-		controlled := plugin.NewResponse(response, p.budget)
+		controlled := plugin.NewHTTPResponse(response, p.budget)
 		p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playUnitePath, controlled)
 		response = takeResponse(t, controlled)
 		response.Body.Close()
@@ -334,7 +334,7 @@ func TestInvalidPlaybackMetadataIsIgnored(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
 	response := metadataResponse(nestedMessage(1, biliwire.AppendNumber(nil, 3, 720000)))
 	response.Trailer.Set("Grpc-Status", "7")
-	controlled := plugin.NewResponse(response, p.budget)
+	controlled := plugin.NewHTTPResponse(response, p.budget)
 	p.observePlayback("client", "", biliwire.Video{Aid: 100, CID: 200}, playViewPath, controlled)
 	response = takeResponse(t, controlled)
 	response.Body.Close()

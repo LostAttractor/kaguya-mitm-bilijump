@@ -53,7 +53,7 @@ func TestUnsupportedResponsesRemainByteIdentical(t *testing.T) {
 			}
 			response.Body = io.NopCloser(bytes.NewReader(raw))
 			before := response.Header.Clone()
-			controlled := plugin.NewResponse(response, testBodyMemory)
+			controlled := plugin.NewHTTPResponse(response, testBodyMemory)
 			injectResponse(controlled, 200, 1, []timeline.Segment{{Start: 10, End: 20}})
 			response = takeResponse(t, controlled)
 			got, err := io.ReadAll(response.Body)

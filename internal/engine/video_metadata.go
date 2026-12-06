@@ -218,10 +218,10 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 
 // A known singular field must not be duplicated or encoded with another wire
 // type. Unknown fields are retained by the response snapshot, not re-encoded.
-func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path string, response *plugin.Response) {
+func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path string, response *plugin.HTTPResponse) bool {
 	message, ok := biliwire.ReadResponse(response)
 	if !ok {
-		return
+		return false
 	}
 	defer message.Close()
 	payload := message.Payload()
@@ -229,16 +229,16 @@ func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path
 	// timelength=3, in milliseconds. This is the requested CID's media length.
 	info, ok := biliwire.Bytes(payload, 1)
 	if !ok {
-		return
+		return false
 	}
 	ms, ok := biliwire.Number(info, 3)
 	if !ok || ms == 0 || ms > timeline.MaxVideoSeconds*1000 {
-		return
+		return false
 	}
 	if path == playUnitePath {
 		raw, found, valid := biliwire.Field(payload, 6, protowire.BytesType)
 		if !valid {
-			return
+			return false
 		}
 		if found {
 			arc, _ := protowire.ConsumeBytes(raw)
@@ -246,17 +246,17 @@ func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path
 			cid, hasCID, validCID := biliwire.OptionalNumber(arc, 3)
 			preview, _, validPreview := biliwire.OptionalNumber(arc, 9)
 			if !validAid || !validCID || !validPreview || hasAid && aid != v.Aid || hasCID && cid != v.CID || preview != 0 {
-				return
+				return false
 			}
 		}
 	} else {
 		raw, found, valid := biliwire.Field(payload, 8, protowire.BytesType)
 		if !valid {
-			return
+			return false
 		}
 		if found {
 			if limit, _ := protowire.ConsumeBytes(raw); len(limit) > 0 {
-				return
+				return false
 			}
 		}
 	}
@@ -264,6 +264,7 @@ func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path
 		Duration:  float64(ms) / 1000,
 		AudioURLs: playbackAudioURLs(info),
 	})
+	return true
 }
 
 // Both VideoInfo and VodInfo place repeated DashItem audio tracks at field 6
@@ -302,31 +303,31 @@ func playbackAudioURLs(info []byte) []string {
 	return selectAudioCandidates(tracks)
 }
 
-func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *plugin.Response) {
+func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *plugin.HTTPResponse) bool {
 	message, ok := biliwire.ReadResponse(response)
 	if !ok {
-		return
+		return false
 	}
 	defer message.Close()
 	payload := message.Payload()
 	arc, ok := biliwire.Bytes(payload, 1)
 	if !ok {
-		return
+		return false
 	}
 	aid, ok := biliwire.Number(arc, 1)
 	if !ok || aid == 0 || bvidForAid(aid) == "" {
-		return
+		return false
 	}
 	requestAid, _, validRequest := biliwire.OptionalNumber(request, 1)
 	if !validRequest {
-		return
+		return false
 	}
 	if requestAid != 0 {
 		if requestAid != aid {
-			return
+			return false
 		}
 	} else if bvid, ok := biliwire.Bytes(request, 2); !ok || string(bvid) != bvidForAid(aid) {
-		return
+		return false
 	}
 	title, _ := biliwire.Bytes(arc, 7)
 	// ViewReply.pages[].page.duration is in seconds and belongs to that CID;
@@ -358,10 +359,11 @@ func (p *bilijump) observeMobileView(source, cookie string, request []byte, resp
 			pages = append(pages, pageInfo{cid, float64(duration)})
 		}
 	})
-	if !valid || ambiguous {
-		return
+	if !valid || ambiguous || len(pages) == 0 {
+		return false
 	}
 	for _, page := range pages {
 		p.recordMetadata(source, cookie, biliwire.Video{Aid: aid, CID: page.cid}, observedMetadata{Title: string(title), Duration: page.duration, viewSeconds: true})
 	}
+	return true
 }

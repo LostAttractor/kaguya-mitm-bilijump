@@ -5,8 +5,8 @@ package engine
 
 import (
 	"context"
-	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
@@ -20,12 +20,16 @@ const (
 	danmakuPrefix   = 2 * time.Minute
 )
 
-func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, info interceptedRequest, started time.Time, key string, progress *danmakuProgress, cacheKey [32]byte) (delivered timeline.Window, owner *entry) {
-	if r.Context().Err() != nil {
+func (p *bilijump) processDanmaku(ctx context.Context, logger *log.Entry, tr *plugin.TraceRecorder, response *plugin.HTTPResponse, info interceptedRequest, started time.Time, key string, progress *danmakuProgress, cacheKey [32]byte, cached bool) (delivered timeline.Window, owner *entry) {
+	if logger == nil {
+		logger = p.log
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
+		p.recordTrace(tr, "danmaku", "decode_error", "pass", "skip:unreadable_danmaku")
 		return
 	}
 	defer decoded.Close()
@@ -34,22 +38,25 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	rules, valid := biliwire.SegmentRules(payload)
 	window, known := biliwire.ResponseWindow(request, rules)
 	if !valid || !known {
+		p.recordTrace(tr, "danmaku", "decode_error", "pass", "skip:invalid_danmaku_window")
 		return
 	}
 	message := biliwire.ParseDanmaku(payload, window)
 	if message == nil {
+		p.recordTrace(tr, "danmaku", "decode_error", "pass", "skip:malformed_danmaku")
 		return
 	}
 	if p.chaptersDelivered(progress) {
 		progress.releaseMu.Lock()
 		defer progress.releaseMu.Unlock()
-		if r.Context().Err() == nil {
+		if ctx.Err() == nil {
 			result := message.OriginalResult()
 			owner = p.recordDanmaku(key, progress, request.Index, result)
 			if owner != nil && !result.Closed {
 				delivered = result.Window
 			}
 		}
+		p.recordTrace(tr, "danmaku", "pass", "pass", "skip:chapters_delivered")
 		return
 	}
 	initial := request.PullMode != 0 && request.PE == 0 && len(rules) > 0
@@ -59,13 +66,13 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 		p.mu.Unlock()
 		if request.PullMode == 0 && p.conf.WaitTimeout > 0 {
 			// Fixed six-minute segments cannot use the adaptive partition table.
-			waitDanmaku(r.Context(), started.Add(p.conf.WaitTimeout), done)
+			waitDanmaku(ctx, started.Add(p.conf.WaitTimeout), done)
 		} else {
 			// Give shared cloud hits a bounded wait without waiting for a model.
-			waitDanmaku(r.Context(), started.Add(p.conf.CloudTimeout), cacheReady)
+			waitDanmaku(ctx, started.Add(p.conf.CloudTimeout), cacheReady)
 		}
 	}
-	if r.Context().Err() != nil {
+	if ctx.Err() != nil {
 		return
 	}
 	original := message
@@ -99,13 +106,14 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	}
 	p.mu.Unlock()
 	result := original.OriginalResult()
-	var backup *responseBackup
+	var checkpoint *plugin.ResponseCheckpoint
 	reminderOnly := info.client == clientChapters
 	needsRewrite := message != original || len(pending) > 0 || !reminderOnly && len(ads) > 0
-	if needsRewrite && r.Context().Err() == nil {
-		backup = backupResponse(response)
-		if backup != nil {
-			defer backup.raw.Close()
+	if needsRewrite && ctx.Err() == nil {
+		var err error
+		checkpoint, err = response.Checkpoint(ctx, biliwire.MaxBody)
+		if err == nil {
+			defer checkpoint.Close()
 			if reminderOnly {
 				result = message.InjectReminders(response, pending, p.budget)
 			} else {
@@ -116,7 +124,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	// Replace closes upstream without p.mu. Decide what was delivered only after its callbacks.
 	p.mu.Lock()
 	now := time.Now()
-	live := !p.stopped && r.Context().Err() == nil && p.entries[key] == active && progress.owner == active &&
+	live := !p.stopped && ctx.Err() == nil && p.entries[key] == active && progress.owner == active &&
 		active.danmaku[progress.slot] == progress && now.Sub(progress.lastActivity()) <= danmakuIdleTTL
 	restore := false
 	if result.Rewritten {
@@ -131,8 +139,9 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	}
 	if !live {
 		p.mu.Unlock()
-		if restore {
-			backup.restore(response)
+		if restore && checkpoint != nil {
+			_ = checkpoint.Restore(response)
+			p.recordRollback(tr, "danmaku")
 		}
 		return
 	}
@@ -142,14 +151,38 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	}
 	snapshot, warnings := p.recordDanmakuLocked(progress, request.Index, result)
 	p.mu.Unlock()
-	if restore {
-		backup.restore(response)
+	if restore && checkpoint != nil {
+		_ = checkpoint.Restore(response)
+		p.recordRollback(tr, "danmaku")
 	}
-	p.logDanmakuWarnings(snapshot, warnings)
-	if result.Added > 0 {
-		p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "cues": result.Added, "continuation_cues": result.Continuations})
-	} else if result.Reminders > 0 {
-		p.logTask(log.InfoLevel, "ad reminder danmaku added for chapter client", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "reminders": result.Reminders})
+	p.logDanmakuWarningsWith(logger, snapshot, warnings)
+	switch {
+	case restore:
+	case result.Added > 0:
+		p.recordTrace(tr, "danmaku", "injected_airborne", "injected", "inject:airborne")
+		if tr.Enabled() {
+			tr.SetAttr("cues", strconv.Itoa(result.Added))
+			if result.Continuations > 0 {
+				tr.SetAttr("continuations", strconv.Itoa(result.Continuations))
+			}
+		}
+		p.logTaskWith(logger, log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "cues": result.Added, "continuation_cues": result.Continuations})
+	case result.Reminders > 0:
+		p.recordTrace(tr, "danmaku", "injected_reminder", "injected", "inject:reminder")
+		if tr.Enabled() {
+			tr.SetAttr("reminders", strconv.Itoa(result.Reminders))
+		}
+		p.logTaskWith(logger, log.InfoLevel, "ad reminder danmaku added for chapter client", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "reminders": result.Reminders})
+	case result.Rewritten:
+		p.recordTrace(tr, "danmaku", "subdivided", "subdivided", "rewrite:subdivide")
+	case !cached:
+		reason := "pass:no_ads"
+		if result.Closed {
+			reason = "skip:danmaku_closed"
+		} else if policy.mode == skipShortVideo {
+			reason = "skip:short_video"
+		}
+		p.recordTrace(tr, "danmaku", "pass", "pass", reason)
 	}
 	if !result.Closed {
 		delivered, owner = result.Window, active

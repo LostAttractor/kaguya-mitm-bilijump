@@ -54,7 +54,7 @@ hostname = grpc.biliapi.net, app.bilibili.com, api.bilibili.com, www.bilibili.co
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := configured.Prepare(context.Background(), plugin.ResourceServices{BaseDir: dir, HTTPClient: http.DefaultClient})
+	prepared, err := configured.PrepareFunc()(t.Context(), plugin.ResourceServices{BaseDir: dir, HTTPClient: http.DefaultClient})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestCompressedGRPCThroughPublicHost(t *testing.T) {
 					startWorker(t, p, fixtureClient(t, func(*http.Request) (*http.Response, error) {
 						return modelResponse(`{"ads":[{"start_time":10,"end_time":20}]}`), nil
 					}, nil))
-					host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p, Plan: plan()})
+					host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p.instance(), Plan: plan()})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -227,7 +227,7 @@ func TestDanmakuCacheThroughPublicHost(t *testing.T) {
 		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
 			const hostname = "grpc.biliapi.net"
 			p := newTestPlugin(t, testConfig(t))
-			host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p, Plan: plan()})
+			host, err := mitm.New(mitm.Options{Authority: authority, UpstreamTLSConfig: &tls.Config{RootCAs: roots}}, mitm.Instance{ID: "native", Type: "bilijump", Plugin: p.instance(), Plan: plan()})
 			if err != nil {
 				t.Fatal(err)
 			}

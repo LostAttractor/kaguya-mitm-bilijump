@@ -7,7 +7,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"path/filepath"
 	"sync"
@@ -16,12 +15,6 @@ import (
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
 	log "github.com/sirupsen/logrus"
-)
-
-var (
-	_ plugin.HTTPPlugin = (*bilijump)(nil)
-	_ plugin.Worker     = (*bilijump)(nil)
-	_ io.Closer         = (*bilijump)(nil)
 )
 
 // Configure validates settings once and returns a static configuration for isolated instances.
@@ -33,10 +26,10 @@ func Configure(spec plugin.Spec) (plugin.Configured, error) {
 	if err := conf.validate(); err != nil {
 		return plugin.Configured{}, err
 	}
-	return plugin.Configured{
+	return plugin.Static(plugin.StaticOptions{
 		Config: conf,
 		Plan:   plan(),
-		Build: func(ctx context.Context, services plugin.RuntimeServices) (plugin.Plugin, error) {
+		Build: func(ctx context.Context, services plugin.RuntimeServices) (*plugin.Instance, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -47,9 +40,13 @@ func Configure(spec plugin.Spec) (plugin.Configured, error) {
 			if local.CacheFile != "" && !filepath.IsAbs(local.CacheFile) {
 				local.CacheFile = filepath.Join(services.BaseDir, local.CacheFile)
 			}
-			return newPlugin(ctx, local, services)
+			p, err := newPlugin(ctx, local, services)
+			if err != nil {
+				return nil, err
+			}
+			return p.instance(), nil
 		},
-	}, nil
+	}), nil
 }
 
 const (
@@ -60,28 +57,42 @@ const (
 )
 
 type bilijump struct {
-	conf         config
-	log          *log.Entry
-	httpClient   *http.Client
-	googleOAuth  googleOAuthState
-	cloud        cloudStatus
-	api          biliAPIStatus
-	apiGate      chan struct{}
-	metadata     map[string]observedMetadata
-	transcripts  transcriptCache
-	danmakuCache danmakuCache
-	totals       totals
-	mu           sync.Mutex
-	entries      map[string]*entry
-	cookies      *session.Cache
-	budget       *membuffer.Budget
-	queue        chan job
-	stopped      bool
-	results      *resultCacheLease
+	conf                      config
+	log                       *log.Entry
+	outcomes                  *plugin.OutcomeRecorder
+	httpClient                *http.Client
+	googleOAuth               googleOAuthState
+	cloud                     cloudStatus
+	cloudConsecutiveReadFails int
+	api                       biliAPIStatus
+	apiGate                   chan struct{}
+	metadata                  map[string]observedMetadata
+	transcripts               transcriptCache
+	danmakuCache              danmakuCache
+	totals                    totals
+	mu                        sync.Mutex
+	entries                   map[string]*entry
+	cookies                   *session.Cache
+	invalidCookie             bool
+	budget                    *membuffer.Budget
+	queue                     chan job
+	stopped                   bool
+	results                   *resultCacheLease
 	// Protected by mu; only recent unknown-version warnings are kept.
 	chronosWarnings []string
 
 	progressCloud map[string]*progressCloudLookup
+}
+
+func (p *bilijump) instance() *plugin.Instance {
+	return &plugin.Instance{
+		HTTP:   p.handleHTTP,
+		Worker: p.Run,
+		Report: p.Report,
+		Health: p.Health,
+		Close:  p.Close,
+		State:  p,
+	}
 }
 
 func newPlugin(ctx context.Context, conf config, services plugin.RuntimeServices) (*bilijump, error) {
@@ -99,7 +110,7 @@ func newPlugin(ctx context.Context, conf config, services plugin.RuntimeServices
 		return nil, err
 	}
 	p := &bilijump{
-		conf: conf, log: services.Logger, httpClient: services.HTTPClient, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
+		conf: conf, log: services.Logger, outcomes: services.Outcomes, httpClient: services.HTTPClient, entries: make(map[string]*entry), queue: make(chan job, conf.QueueSize),
 		cookies: cookies, results: results, budget: services.BodyMemory,
 	}
 	p.apiGate = make(chan struct{}, 1)

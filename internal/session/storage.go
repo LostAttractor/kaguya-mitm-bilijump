@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -71,8 +72,7 @@ func (c *Cache) Load() {
 		} else if err == nil {
 			now := time.Now()
 			for source, session := range snapshot.Sessions {
-				addr, parseErr := netip.ParseAddr(source)
-				if parseErr != nil || addr.String() != source || len(session.Cookie) > maxCookieSize || strings.ContainsAny(session.Cookie, "\r\n") || session.Seen.IsZero() || session.Seen.After(now) || now.Sub(session.Seen) > cookieTTL {
+				if !validPersistedSource(source) || len(session.Cookie) > maxCookieSize || strings.ContainsAny(session.Cookie, "\r\n") || session.Seen.IsZero() || session.Seen.After(now) || now.Sub(session.Seen) > cookieTTL {
 					s.revision++
 					continue
 				}
@@ -111,6 +111,17 @@ func (c *Cache) Flush() error {
 		c.warn("cannot save Cookie state")
 	}
 	return err
+}
+
+// HasSaveError reports whether the latest shared cookie persistence attempt failed.
+func (c *Cache) HasSaveError() bool {
+	if c == nil {
+		return false
+	}
+	s := c.state
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !c.closed && s.saveErr != nil
 }
 
 // Caller holds writeMu. Snapshot under mu, but never hold mu during a
@@ -169,6 +180,16 @@ func (s *state) Close() error {
 	s.sessions = nil
 	s.mu.Unlock()
 	return nil
+}
+
+func validPersistedSource(source string) bool {
+	if addr, err := netip.ParseAddr(source); err == nil {
+		return addr.String() == source
+	}
+	if mac, err := net.ParseMAC(source); err == nil {
+		return len(mac) == 6 && mac.String() == source
+	}
+	return false
 }
 
 func (c *Cache) warn(message string) {

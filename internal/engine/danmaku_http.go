@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"context"
 	"crypto/sha256"
 	"io"
 	"net/http"
@@ -15,35 +16,43 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source, cookie string, info interceptedRequest, started time.Time) (*plugin.Response, error) {
+func (p *bilijump) serveDanmaku(ctx context.Context, e *plugin.HTTPExchange, next plugin.HTTPHandler, source, cookie string, info interceptedRequest, started time.Time) (*plugin.HTTPResponse, error) {
+	tr := e.Trace()
 	key := p.taskKey(source, cookie, info.video)
 	position := recognitionPosition(info.danmaku)
-	if e.Request.Head.Context().Err() != nil || position == noRecognitionPosition || p.enqueueKey(key, cookie, info.video, position) == nil {
-		return next(e)
+	if ctx.Err() != nil || position == noRecognitionPosition || p.enqueueKey(key, cookie, info.video, position) == nil {
+		p.recordTrace(tr, "", "", "pass", "skip:invalid_or_unavailable")
+		return next(ctx, e)
 	}
 	progress := p.beginDanmaku(key, info.client)
 	if progress == nil {
-		return next(e)
+		p.recordTrace(tr, "", "", "pass", "skip:no_progress")
+		return next(ctx, e)
 	}
 	r := e.Request.Head
 	var cacheKey [32]byte
-	var response *plugin.Response
+	var response *plugin.HTTPResponse
+	cached := false
 	if !p.chaptersDelivered(progress) {
 		cacheKey = danmakuCacheKey(key, r, info.payload)
-		response = p.cachedDanmakuResponse(e, info.danmaku, cacheKey)
+		response = p.cachedDanmakuResponse(ctx, e, info.danmaku, cacheKey)
 	}
 	if response == nil {
 		var err error
-		response, err = next(e)
+		response, err = next(ctx, e)
 		if err != nil {
 			return response, err
 		}
 	} else {
+		cached = true
 		e.Request.Body().Close()
+		p.recordTrace(tr, "danmaku", "cache_hit", "cache_hit", "hit:danmaku_cache")
+		tr.Event("danmaku_cache_hit")
+		tr.SetAttr("danmaku_source", "cache")
 	}
 	// Cached bytes contain only upstream comments. Both sources select cues
 	// from the latest recognition result and share the same delivery record.
-	if delivered, owner := p.processDanmaku(r, response, info, started, key, progress, cacheKey); delivered.Valid() {
+	if delivered, owner := p.processDanmaku(ctx, e.Logger(), tr, response, info, started, key, progress, cacheKey, cached); delivered.Valid() {
 		p.advanceRecognition(key, cookie, info.video, owner, delivered)
 	}
 	return response, nil
@@ -71,15 +80,14 @@ func danmakuCacheKey(contextKey string, r *http.Request, payload []byte) [32]byt
 	return [32]byte(hash.Sum(nil))
 }
 
-func (p *bilijump) cachedDanmakuResponse(e *plugin.Exchange, request biliwire.DMRequest, key [32]byte) *plugin.Response {
-	r := e.Request.Head
+func (p *bilijump) cachedDanmakuResponse(ctx context.Context, e *plugin.HTTPExchange, request biliwire.DMRequest, key [32]byte) *plugin.HTTPResponse {
 	window := request.Window()
 	var view *membuffer.View
 	p.mu.Lock()
 	if request.PE == 0 {
 		// A fresh table request starts a new snapshot of the upstream comments.
 		p.danmakuCache.remove(key)
-	} else if r.Context().Err() == nil {
+	} else if ctx.Err() == nil {
 		view = p.danmakuCache.get(key, window, time.Now())
 	}
 	p.mu.Unlock()
@@ -89,12 +97,14 @@ func (p *bilijump) cachedDanmakuResponse(e *plugin.Exchange, request biliwire.DM
 	defer view.Close()
 	// Successful subdivision validated these immutable bytes before caching.
 	payload, _ := biliwire.SliceDanmaku(view.Bytes(), window, nil)
-	response := e.NewResponse(&http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/grpc"}},
-		Trailer:    http.Header{"Grpc-Status": {"0"}},
-		Body:       http.NoBody,
-	})
+	response, err := e.Respond(http.StatusOK, http.Header{"Content-Type": {"application/grpc"}}, nil)
+	if err != nil {
+		return nil
+	}
+	if err := response.SetTrailers(http.Header{"Grpc-Status": {"0"}}); err != nil {
+		_ = response.Close()
+		return nil
+	}
 	if !biliwire.WriteResponse(response, p.budget, payload) {
 		_ = response.Close()
 		return nil

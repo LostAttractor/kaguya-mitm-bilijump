@@ -142,10 +142,16 @@ func (p *bilijump) finishCloudLookupLocked(ads []timeline.Segment, row cloudRow,
 	switch {
 	case err != nil:
 		p.cloud.ReadFailed++
+		p.cloudConsecutiveReadFails++
+		p.outcomes.Record("cloud_cache", "read_failed")
 	case hit:
 		p.cloud.Hits++
+		p.cloudConsecutiveReadFails = 0
+		p.outcomes.Record("cloud_cache", "hit")
 	default:
 		p.cloud.Misses++
+		p.cloudConsecutiveReadFails = 0
+		p.outcomes.Record("cloud_cache", "miss")
 	}
 	return hit, err
 }
@@ -321,9 +327,11 @@ func (p *bilijump) storeCloud(ctx context.Context, client *http.Client, task *jo
 	case err != nil:
 		task.entry.CloudWrite, task.entry.CloudError = "failed", err.Error()
 		p.cloud.WriteFailed++
+		p.outcomes.Record("cloud_cache", "write_failed")
 	default:
 		task.entry.CloudWrite = "saved"
 		p.cloud.Written++
+		p.outcomes.Record("cloud_cache", "written")
 	}
 	snapshot = task.entry.snapshot()
 	p.mu.Unlock()

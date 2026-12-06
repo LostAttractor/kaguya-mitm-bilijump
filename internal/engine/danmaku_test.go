@@ -81,7 +81,7 @@ func TestContinuationCuesAndBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := dmResponse()
-			controlled := plugin.NewResponse(response, testBodyMemory)
+			controlled := plugin.NewHTTPResponse(response, testBodyMemory)
 			result := prepareDanmaku(controlled, 200, tc.index, []timeline.Segment{tc.ad})
 			if result.Added != len(tc.want) {
 				t.Fatalf("added %d", result.Added)
@@ -96,7 +96,7 @@ func TestContinuationCuesAndBoundaries(t *testing.T) {
 		})
 	}
 	response := dmResponse()
-	controlled := plugin.NewResponse(response, testBodyMemory)
+	controlled := plugin.NewHTTPResponse(response, testBodyMemory)
 	if injectResponse(controlled, 200, 2, []timeline.Segment{{Start: 300, End: 420}}) != 1 || injectResponse(controlled, 200, 2, []timeline.Segment{{Start: 300, End: 420}}) != 0 {
 		t.Fatal("duplicate continuation cue")
 	}
@@ -376,7 +376,7 @@ func TestDanmakuObservesExistingCueBeforeRecognition(t *testing.T) {
 	e := p.enqueue("client", "", v)
 	progress := beginDanmakuForTest(t, p, e)
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(biliwire.Airborne(200, 302000, 420000, biliwire.AutomaticCueText), false)))}
-	controlled := plugin.NewResponse(response, testBodyMemory)
+	controlled := plugin.NewHTTPResponse(response, testBodyMemory)
 	result := prepareDanmaku(controlled, 200, 1, nil)
 	response = takeResponse(t, controlled)
 	response.Body.Close()
@@ -578,7 +578,7 @@ func TestRecordDanmakuRejectsExpiredOrReplacedObservation(t *testing.T) {
 	}
 }
 
-func prepareDanmaku(response *plugin.Response, cid, index uint64, ads []timeline.Segment) biliwire.DanmakuResult {
+func prepareDanmaku(response *plugin.HTTPResponse, cid, index uint64, ads []timeline.Segment) biliwire.DanmakuResult {
 	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
 		return biliwire.DanmakuResult{}
@@ -591,6 +591,6 @@ func prepareDanmaku(response *plugin.Response, cid, index uint64, ads []timeline
 	return message.Inject(response, cid, ads, ads, biliwire.AutomaticCueText, testBodyMemory)
 }
 
-func injectResponse(response *plugin.Response, cid, index uint64, ads []timeline.Segment) int {
+func injectResponse(response *plugin.HTTPResponse, cid, index uint64, ads []timeline.Segment) int {
 	return prepareDanmaku(response, cid, index, ads).Added
 }

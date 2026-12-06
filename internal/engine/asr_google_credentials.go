@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LostAttractor/kaguya/component/plugin"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/jwt"
 )
@@ -153,10 +154,10 @@ func (c *googleCredentials) refresh(ctx context.Context, client *http.Client, re
 		defer cancel()
 	}
 	transport := &googleOAuthTransport{ctx: ctx, base: cmp.Or(client.Transport, http.DefaultTransport)}
-	isolated := isolateClient(client)
+	isolated := (plugin.RuntimeServices{HTTPClient: client}).IsolatedHTTPClient()
 	isolated.Transport = transport
 	isolated.Timeout = 0
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, &isolated)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, isolated)
 	var source oauth2.TokenSource
 	if c.serviceAccount != nil {
 		source = c.serviceAccount.TokenSource(ctx)

@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/component/plugin"
-	"github.com/LostAttractor/kaguya/pkg/membuffer"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -27,6 +25,17 @@ const (
 	clientAirborne
 	clientChapters
 )
+
+func (c clientPlayback) String() string {
+	switch c {
+	case clientAirborne:
+		return "airborne"
+	case clientChapters:
+		return "chapters"
+	default:
+		return "unknown"
+	}
+}
 
 func deliverySlot(client clientPlayback) int {
 	if client == clientChapters {
@@ -95,49 +104,23 @@ func (e *entry) chapterAds(now time.Time) []timeline.Segment {
 	return ads
 }
 
-type responseBackup struct {
-	raw      *membuffer.View
-	head     http.Response
-	delivery plugin.Delivery
-}
-
-// After ReadResponse the body is replayable and the upstream trailers are complete.
-func backupResponse(response *plugin.Response) *responseBackup {
-	ctx := context.Background()
-	if response.Head.Request != nil {
-		ctx = response.Head.Request.Context()
-	}
-	raw, err := response.Body().Snapshot(ctx, biliwire.MaxBody)
-	if err != nil {
-		raw.Close()
-		return nil
-	}
-	head := *response.Head
-	head.Header, head.Trailer = head.Header.Clone(), head.Trailer.Clone()
-	head.TransferEncoding = slices.Clone(head.TransferEncoding)
-	return &responseBackup{raw: raw, head: head, delivery: response.Delivery()}
-}
-
-func (b *responseBackup) restore(response *plugin.Response) {
-	// Only the provisional memory body is closed; upstream is already closed.
-	_ = response.Body().Replace(b.raw)
-	*response.Head = b.head
-	_ = response.SetDelivery(b.delivery)
-}
-
 // ViewProgress consumes existing results and may perform or await a bounded
 // read-only shared cloud cache lookup. It never queues ASR/LLM recognition or
 // fetches missing Bilibili video metadata.
-func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, info interceptedRequest, source, cookie string, started time.Time) {
+func (p *bilijump) rewriteProgress(ctx context.Context, logger *log.Entry, tr *plugin.TraceRecorder, response *plugin.HTTPResponse, info interceptedRequest, source, cookie string, started time.Time) {
+	if logger == nil {
+		logger = p.log
+	}
 	decoded, ok := biliwire.ReadResponse(response)
 	if !ok {
+		p.recordTrace(tr, "view_progress", "pass", "pass", "skip:unreadable_progress")
 		return
 	}
 	defer decoded.Close()
 
 	key := p.taskKey(source, cookie, info.video)
 	p.results.load()
-	cloudState := p.resolveProgressCloud(r.Context(), key, info.video, started)
+	cloudState := p.resolveProgressCloud(ctx, key, info.video, started)
 
 	p.mu.Lock()
 	now := time.Now()
@@ -157,8 +140,14 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 		state = cloudState
 	}
 	ads := slices.Clone(state.chapterAds(now))
-	if p.stopped || len(ads) == 0 || r.Context().Err() != nil {
+	isShort := state != nil && shortVideo(state.Duration) || original != nil && shortVideo(original.Duration)
+	if p.stopped || len(ads) == 0 || ctx.Err() != nil {
 		p.mu.Unlock()
+		reason := "pass:no_chapters"
+		if isShort {
+			reason = "skip:short_video"
+		}
+		p.recordTrace(tr, "view_progress", "pass", "pass", reason)
 		return
 	}
 	if original != nil {
@@ -170,31 +159,35 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	payload := decoded.Payload()
 	updated, ok := biliwire.AdvertisementChapters(payload, info.path == viewUniteProgressPath, ads, duration)
 	if !ok {
-		if p.log != nil {
-			p.log.WithFields(log.Fields{"bvid": bvidForAid(info.video.Aid), "cid": info.video.CID, "unite": info.path == viewUniteProgressPath}).Debug("ViewProgress chapters skipped; payload incompatible or out of budget")
+		if logger != nil {
+			logger.WithFields(log.Fields{"bvid": bvidForAid(info.video.Aid), "cid": info.video.CID, "unite": info.path == viewUniteProgressPath}).Debug("ViewProgress chapters skipped; payload incompatible or out of budget")
 		}
+		p.recordTrace(tr, "view_progress", "pass", "pass", "skip:chapters_incompatible")
 		return
 	}
 	if progress != nil {
 		progress.releaseMu.Lock()
 		defer progress.releaseMu.Unlock()
 	}
-	var backup *responseBackup
+	var checkpoint *plugin.ResponseCheckpoint
 	// Installation is provisional: Close may call status or change result validity.
 	if !bytes.Equal(payload, updated) {
-		backup = backupResponse(response)
-		if backup == nil {
+		var err error
+		checkpoint, err = response.Checkpoint(ctx, biliwire.MaxBody)
+		if err != nil {
+			p.recordTrace(tr, "view_progress", "pass", "pass", "skip:checkpoint_failed")
 			return
 		}
-		defer backup.raw.Close()
+		defer checkpoint.Close()
 		if !biliwire.WriteResponse(response, p.budget, updated) {
+			p.recordTrace(tr, "view_progress", "pass", "pass", "skip:write_failed")
 			return
 		}
 	}
 	p.mu.Lock()
 	p.applyMetadataLocked(key, state)
 	now = time.Now()
-	valid := !p.stopped && r.Context().Err() == nil && p.entries[key] == original && state.Duration == duration && slices.Equal(state.chapterAds(now), ads)
+	valid := !p.stopped && ctx.Err() == nil && p.entries[key] == original && state.Duration == duration && slices.Equal(state.chapterAds(now), ads)
 	if original != nil {
 		valid = valid && original.Duration == originalDuration && original.danmaku[deliverySlot(clientChapters)] == progress && progress.owner == original && now.Sub(progress.lastActivity()) <= danmakuIdleTTL
 	}
@@ -205,8 +198,11 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	}
 	if !valid {
 		p.mu.Unlock()
-		if backup != nil {
-			backup.restore(response)
+		if checkpoint != nil {
+			_ = checkpoint.Restore(response)
+			p.recordRollback(tr, "view_progress")
+		} else {
+			p.recordTrace(tr, "view_progress", "pass", "pass", "skip:validation_race")
 		}
 		return
 	}
@@ -215,6 +211,7 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 		p.installEntryLocked(key, victim, state)
 		if state == cloudState {
 			p.totals.Succeeded++
+			p.outcomes.Record("recognition", "succeeded")
 		}
 		if state.result == nil && p.results.lookup(key, now) == nil {
 			p.rememberResultLocked(key, state)
@@ -226,7 +223,11 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	original.used = now
 	snapshot := original.snapshot()
 	p.mu.Unlock()
-	p.logTask(log.InfoLevel, "advertisement chapters added to ViewProgress", snapshot, log.Fields{"chapters_ads": len(ads), "unite": info.path == viewUniteProgressPath})
+	p.recordTrace(tr, "view_progress", "chapters_injected", "injected", "inject:chapters")
+	if tr.Enabled() {
+		tr.SetAttr("chapter_ads", strconv.Itoa(len(ads)))
+	}
+	p.logTaskWith(logger, log.InfoLevel, "advertisement chapters added to ViewProgress", snapshot, log.Fields{"chapters_ads": len(ads), "unite": info.path == viewUniteProgressPath})
 }
 
 func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video biliwire.Video, started time.Time) *entry {
@@ -359,6 +360,7 @@ func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video b
 		if victim, ok := p.cacheVictimLocked(key); ok {
 			p.installEntryLocked(key, victim, cloudState)
 			p.totals.Succeeded++
+			p.outcomes.Record("recognition", "succeeded")
 		}
 	}
 	return cloudState

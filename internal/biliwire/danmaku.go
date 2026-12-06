@@ -133,7 +133,7 @@ func (m *DanmakuMessage) injectPending(pending []timeline.Segment, build func(ad
 }
 
 // Inject adds pending cues and landing descriptions, retaining original fields.
-func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
+func (m *DanmakuMessage) Inject(response *plugin.HTTPResponse, cid uint64, pending, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
 	if result.Closed {
 		return result
@@ -186,7 +186,7 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, 
 
 // InjectReminders adds plain text reminder danmaku (no airborne action) for
 // chapter-mode clients when ViewProgress missed a late recognition result.
-func (m *DanmakuMessage) InjectReminders(response *plugin.Response, pending []timeline.Segment, budget *membuffer.Budget) DanmakuResult {
+func (m *DanmakuMessage) InjectReminders(response *plugin.HTTPResponse, pending []timeline.Segment, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
 	if result.Closed {
 		return result

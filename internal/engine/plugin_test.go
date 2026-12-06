@@ -26,6 +26,7 @@ import (
 	"github.com/LostAttractor/kaguya/component/plugin"
 	"github.com/LostAttractor/kaguya/pkg/config_parser"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
+	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -331,9 +332,16 @@ func callMobile(t *testing.T, p *bilijump, r *http.Request, next func(*http.Requ
 
 func callHTTP(t *testing.T, p *bilijump, flow plugin.Flow, raw *http.Request, next func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	t.Helper()
-	request, forward := plugin.NewHostRequest(raw, plugin.RequestOptions{Budget: p.budget})
+	request, forward := plugin.NewHostHTTPRequest(raw, plugin.HTTPRequestOptions{Budget: p.budget})
 	defer request.Body().Close()
-	handler := p.Wrap(flow, func(e *plugin.Exchange) (*plugin.Response, error) {
+	logger := p.log
+	if logger == nil {
+		silent := log.New()
+		silent.SetOutput(io.Discard)
+		logger = log.NewEntry(silent)
+	}
+	ex := (&plugin.HTTPExchange{Request: request, Flow: flow}).WithStep("", logger, nil)
+	response, err := p.handleHTTP(raw.Context(), ex, func(_ context.Context, e *plugin.HTTPExchange) (*plugin.HTTPResponse, error) {
 		wire, err := forward()
 		if err != nil {
 			return nil, err
@@ -344,7 +352,6 @@ func callHTTP(t *testing.T, p *bilijump, flow plugin.Flow, raw *http.Request, ne
 		}
 		return e.NewResponse(response), nil
 	})
-	response, err := handler(&plugin.Exchange{Request: request})
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +362,7 @@ func callHTTP(t *testing.T, p *bilijump, flow plugin.Flow, raw *http.Request, ne
 	return wire, err
 }
 
-func takeResponse(t *testing.T, response *plugin.Response) *http.Response {
+func takeResponse(t *testing.T, response *plugin.HTTPResponse) *http.Response {
 	t.Helper()
 	wire, _, err := plugin.TakeHTTPResponse(response)
 	if err != nil {

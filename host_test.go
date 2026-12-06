@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,8 +60,19 @@ func TestPublicHostComposition(t *testing.T) {
 	}
 	defer host.Close()
 	// Cached danmaku can return before selecting an upstream route.
-	if snapshot := host.Status(); len(snapshot.Plugins) != 1 || snapshot.Plugins[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPRequest || host.Match("model.test", 443) != mitm.HTTPBypass {
+	snapshot := host.Status()
+	if len(snapshot.Plugins) != 1 || snapshot.Plugins[0].Type != "bilijump" || host.Match("grpc.biliapi.net", 443) != mitm.HTTPRequest || host.Match("model.test", 443) != mitm.HTTPBypass {
 		t.Fatal("external plugin was not composed correctly")
+	}
+	entry := snapshot.Plugins[0]
+	if entry.Health != "healthy" {
+		t.Fatalf("health = %q, want healthy", entry.Health)
+	}
+	if want := []string{"health", "http", "report", "worker"}; !slices.Equal(entry.Capabilities, want) {
+		t.Fatalf("capabilities = %v, want %v", entry.Capabilities, want)
+	}
+	if want := []string{"grpc.biliapi.net", "app.bilibili.com", "api.bilibili.com", "www.bilibili.com"}; !slices.Equal(entry.HTTPScopePatterns, want) {
+		t.Fatalf("http scope patterns = %v, want %v", entry.HTTPScopePatterns, want)
 	}
 	commands := bilijump.Plugin.Commands(plugincli.Services{Status: func(context.Context) (api.PluginStatus, error) {
 		return host.Status(), nil

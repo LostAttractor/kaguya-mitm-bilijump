@@ -80,7 +80,7 @@ func TestGRPCUnaryFailurePreservesResponse(t *testing.T) {
 					wantErr = errors.New("upstream EOF failure")
 					response.Body = errorAtEOF{response.Body, wantErr}
 				}
-				controlled := plugin.NewResponse(response, p.budget)
+				controlled := plugin.NewHTTPResponse(response, p.budget)
 				defer controlled.Close()
 				if err := controlled.SetDelivery(plugin.DeliveryStreaming); err != nil {
 					t.Fatal(err)
@@ -95,7 +95,7 @@ func TestGRPCUnaryFailurePreservesResponse(t *testing.T) {
 				case "mobile-view":
 					p.observeMobileView("client", "", biliwire.AppendNumber(nil, 1, 100), controlled)
 				case "chronos":
-					p.rewriteChronos(controlled)
+					p.rewriteChronos(nil, nil, controlled)
 				}
 				if len(p.metadata) != 0 || len(p.entries) != 0 || len(p.queue) != 0 {
 					t.Fatal("failed unary response created business state")

@@ -25,7 +25,7 @@ func TestManualCuesRetainClickActionWithoutAutomaticMarker(t *testing.T) {
 			budget := membuffer.NewBudget(1 << 20)
 			original := append(AppendString(nil, 99, "unknown preserved"), windowElement(1000, "ordinary comment")...)
 			rawResponse := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}
-			response := plugin.NewResponse(rawResponse, budget)
+			response := plugin.NewHTTPResponse(rawResponse, budget)
 			ads := []timeline.Segment{{Start: 10, End: 200, ProductName: "合成耳机", Summary: "推广降噪耳机"}}
 			message := ParseDanmaku(original, timeline.SegmentWindow(1))
 			result := message.Inject(response, 200, ads, ads, content, budget)
@@ -88,7 +88,7 @@ func TestOriginalAndCatchUpCueContent(t *testing.T) {
 		{timeline.Window{Start: 30000, End: 45000}, AdvertisementCueText, AdvertisementCueText, 30000, 1},
 	} {
 		budget := membuffer.NewBudget(1 << 20)
-		response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(nil, false)))}, budget)
+		response := plugin.NewHTTPResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(nil, false)))}, budget)
 		ads := []timeline.Segment{ad}
 		result := ParseDanmaku(nil, tc.window).Inject(response, 200, ads, ads, tc.policy, budget)
 		decoded, ok := ReadResponse(response)
@@ -124,7 +124,7 @@ func TestLandingNoticeFieldsAndDeduplication(t *testing.T) {
 			if tc.closed {
 				original = AppendNumber(original, 2, 1)
 			}
-			response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}, budget)
+			response := plugin.NewHTTPResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}, budget)
 			ads := []timeline.Segment{{Start: 10, End: 20, ProductName: tc.product, Summary: tc.summary}}
 			result := ParseDanmaku(original, tc.window).Inject(response, 200, nil, ads, AutomaticCueText, budget)
 			decoded, ok := ReadResponse(response)
@@ -201,7 +201,7 @@ func TestLandingNoticeBudgetFallback(t *testing.T) {
 				limit = 1
 			}
 			budget := membuffer.NewBudget(limit)
-			response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}, budget)
+			response := plugin.NewHTTPResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: io.NopCloser(bytes.NewReader(frame(original, false)))}, budget)
 			if tc.canceled {
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()

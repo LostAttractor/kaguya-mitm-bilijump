@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -16,7 +15,7 @@ import (
 
 	"github.com/LostAttractor/kaguya/api"
 	"github.com/LostAttractor/kaguya/client/plugincli"
-	"github.com/LostAttractor/kaguya/component/plugin"
+	"github.com/LostAttractor/kaguya/component/plugin/plugintest"
 )
 
 func selectTestCookie(p *bilijump, source string, headers ...string) string {
@@ -81,20 +80,17 @@ func TestConcurrentCookieCaptureAndReport(t *testing.T) {
 
 func TestRemoteAddrFallbackNormalizesClientIP(t *testing.T) {
 	p := newTestPlugin(t, testConfig(t))
-	handler := p.Wrap(plugin.Flow{}, func(*plugin.Exchange) (*plugin.Response, error) {
-		return plugin.NewResponse(&http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, testBodyMemory), nil
-	})
+	inst := p.instance()
 	send := func(remoteAddr, cookie string) {
 		r := httptest.NewRequest("GET", "https://www.bilibili.com/", nil)
 		r.RemoteAddr = remoteAddr
 		if cookie != "" {
 			r.Header.Set("Cookie", cookie)
 		}
-		resp, err := handler(&plugin.Exchange{Request: plugin.NewRequest(r, testBodyMemory)})
-		if err != nil {
+		ex := plugintest.NewHTTPExchange(r, testBodyMemory)
+		if _, err := plugintest.RunHTTP(t.Context(), inst, ex, nil); err != nil {
 			t.Fatal(err)
 		}
-		resp.Close()
 	}
 	send("[::ffff:192.0.2.10]:1234", "SESSDATA=v4mapped")
 	if got := selectTestCookie(p, "192.0.2.10", "buvid3=dev"); got != "SESSDATA=v4mapped" {

@@ -172,24 +172,38 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	switch state.State {
 	case stateSkipped:
 		p.totals.Skipped++
+		p.outcomes.Record("recognition", "skipped_short")
 	case statePartial:
 		p.totals.Partial++
+		p.outcomes.Record("recognition", "partial")
 	case stateSuccess:
 		p.totals.Succeeded++
+		p.outcomes.Record("recognition", "succeeded")
 		if state.Source == "model" && p.conf.CloudCache && p.conf.CloudWriteback {
 			state.CloudWrite = "pending"
 			p.cloud.Pending++
 		}
 	case stateNoSubtitle:
 		p.totals.NoSubtitle++
+		p.outcomes.Record("recognition", "no_subtitle")
 	case stateMissingCookie:
 		p.totals.MissingCookie++
+		p.outcomes.Record("recognition", "missing_cookie")
 	case stateInvalidCookie:
 		p.totals.InvalidCookie++
+		p.invalidCookie = true
+		p.outcomes.Record("recognition", "invalid_cookie")
 	case stateFailed, stateRetryWait:
 		if state.Reason != "bilibili_cooldown" {
 			p.totals.Failed++
 		}
+		if state.State == stateRetryWait {
+			p.outcomes.Record("recognition", "retry_wait")
+		} else {
+			p.outcomes.Record("recognition", "failed")
+		}
+	case stateCanceled:
+		p.outcomes.Record("recognition", "canceled")
 	}
 	state.finishCacheLookup()
 	return state.snapshot()

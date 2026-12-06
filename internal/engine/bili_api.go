@@ -31,6 +31,12 @@ func verificationFailure(stage string) *failure {
 	return &failure{kind: "verification_required", retryable: true, message: stage + ": Bilibili requested verification (v_voucher)"}
 }
 
+func (p *bilijump) clearInvalidCookie() {
+	p.mu.Lock()
+	p.invalidCookie = false
+	p.mu.Unlock()
+}
+
 // Only background metadata lookups pass through this gate. Cloud, subtitles,
 // models and the App's own traffic retain their original routing/concurrency.
 // Serialize API lookups so a 412 cannot be followed by a burst from all workers.
@@ -49,6 +55,7 @@ func (p *bilijump) fetchBiliJSON(ctx context.Context, client *http.Client, stage
 		p.api.Suppressed++
 		until, cause := p.api.CooldownUntil, p.api.LastRejection
 		p.mu.Unlock()
+		p.outcomes.Record("bilibili_api", "suppressed")
 		return &failure{kind: "bilibili_cooldown", retryable: true, retryAt: until, message: stage + ": additional Bilibili API requests paused after " + cause}
 	}
 	p.api.Requests++
@@ -67,10 +74,12 @@ func (p *bilijump) fetchBiliJSON(ctx context.Context, client *http.Client, stage
 		err, rejected = verificationFailure(stage), true
 	}
 	if err == nil {
+		p.outcomes.Record("bilibili_api", "ok")
 		return nil
 	}
 	result := requestFailure(stage, err, cookie)
 	if rejected {
+		p.outcomes.Record("bilibili_api", "rejected")
 		cause := err.Error()
 		if out.apiCode() != nil && *out.apiCode() != 0 {
 			cause = fmt.Sprintf("Bilibili API code %d", *out.apiCode())
@@ -87,6 +96,8 @@ func (p *bilijump) fetchBiliJSON(ctx context.Context, client *http.Client, stage
 		if p.log != nil {
 			p.log.WithFields(log.Fields{"error": cause, "retry_at": until.Format(time.RFC3339)}).Warn("Bilibili API rejected the request; pausing additional API requests for this instance")
 		}
+	} else {
+		p.outcomes.Record("bilibili_api", "error")
 	}
 	return result
 }

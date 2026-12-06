@@ -65,32 +65,43 @@ func (p *bilijump) firstChronosWarning(md5 string) bool {
 // Both ViewProgressReply variants put Chronos at field 2, with md5/file/sign
 // at fields 1/2/3. Only these fields change; unrelated metadata stays intact.
 // The App downloads and executes the resource. Kaguya does not run this JavaScript.
-func (p *bilijump) rewriteChronos(response *plugin.Response) {
+func (p *bilijump) rewriteChronos(logger *log.Entry, tr *plugin.TraceRecorder, response *plugin.HTTPResponse) {
+	if logger == nil {
+		logger = p.log
+	}
+	pass := func(reason string) { p.recordTrace(tr, "view_progress", "pass", "pass", reason) }
 	message, ok := biliwire.ReadResponse(response)
 	if !ok {
+		pass("skip:unreadable_chronos")
 		return
 	}
 	defer message.Close()
 	payload := message.Payload()
 	chronos, ok := biliwire.BytesField(payload, 2)
 	if !ok {
+		pass("pass:no_chronos")
 		return
 	}
 	md5, ok := biliwire.BytesField(chronos, 1)
 	if !ok || len(md5) != 32 {
+		pass("pass:invalid_chronos")
 		return
 	}
 	if _, err := hex.DecodeString(string(md5)); err != nil {
+		pass("pass:invalid_chronos")
 		return
 	}
 	if file, ok := biliwire.BytesField(chronos, 2); !ok || len(file) == 0 {
+		pass("pass:invalid_chronos")
 		return
 	}
 	version := strings.ToLower(string(md5))
 	target := selectChronos(version)
 	if target == "" {
-		if p.log != nil {
-			entry := p.log.WithFields(log.Fields{"original_md5": version, "selection": "unknown_version", "compatibility": "unverified"})
+		p.recordTrace(tr, "view_progress", "chronos_unknown", "pass", "skip:unknown_chronos")
+		tr.SetAttr("chronos_md5", version)
+		if logger != nil {
+			entry := logger.WithFields(log.Fields{"original_md5": version, "selection": "unknown_version", "compatibility": "unverified"})
 			if p.firstChronosWarning(version) {
 				entry.Warn("Chronos version not in mapping; original resource preserved; automatic skipping compatibility is unverified")
 			} else {
@@ -105,18 +116,23 @@ func (p *bilijump) rewriteChronos(response *plugin.Response) {
 		3: nil, // The upstream signature cannot describe the replacement resource.
 	})
 	if !ok {
+		pass("pass:chronos_incompatible")
 		return
 	}
 	updated, ok := biliwire.ReplaceBytesFields(payload, map[protowire.Number][]byte{
 		2: protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), updatedChronos),
 	})
 	if !ok || bytes.Equal(updated, payload) {
+		pass("pass:chronos_unchanged")
 		return
 	}
 	if !biliwire.WriteResponse(response, p.budget, updated) {
+		pass("skip:write_failed")
 		return
 	}
-	if p.log != nil {
-		p.log.WithFields(log.Fields{"chronos": target, "original_md5": version, "selection": "version_map"}).Info("Chronos resource updated for automatic skipping")
+	p.recordTrace(tr, "view_progress", "chronos_patched", "patched", "patch:chronos")
+	tr.SetAttr("chronos_md5", target)
+	if logger != nil {
+		logger.WithFields(log.Fields{"chronos": target, "original_md5": version, "selection": "version_map"}).Info("Chronos resource updated for automatic skipping")
 	}
 }

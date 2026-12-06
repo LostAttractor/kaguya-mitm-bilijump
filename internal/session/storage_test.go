@@ -25,12 +25,13 @@ func TestCookiePersistenceValidationAndExpiry(t *testing.T) {
 	storage := &memoryStorage{values: make(map[string][]byte)}
 	now := time.Now()
 	snapshot := cookieSnapshot{Version: 1, Sessions: map[string]credential{
-		"192.0.2.1": {Cookie: "SESSDATA=valid; unrelated=discard", Seen: now.Add(-time.Minute)},
-		"192.0.2.2": {Cookie: "SESSDATA=expired", Seen: now.Add(-cookieTTL - time.Second)},
-		"192.0.2.3": {Cookie: "SESSDATA=future", Seen: now.Add(time.Hour)},
-		"192.0.2.4": {Cookie: "buvid3=device", Seen: now},
-		"192.0.2.5": {Cookie: "SESSDATA=oversize" + strings.Repeat("x", 16384), Seen: now},
-		"not-an-ip": {Cookie: "SESSDATA=invalid-source", Seen: now},
+		"192.0.2.1":         {Cookie: "SESSDATA=valid; unrelated=discard", Seen: now.Add(-time.Minute)},
+		"00:11:22:33:44:55": {Cookie: "SESSDATA=valid-mac", Seen: now.Add(-time.Minute)},
+		"192.0.2.2":         {Cookie: "SESSDATA=expired", Seen: now.Add(-cookieTTL - time.Second)},
+		"192.0.2.3":         {Cookie: "SESSDATA=future", Seen: now.Add(time.Hour)},
+		"192.0.2.4":         {Cookie: "buvid3=device", Seen: now},
+		"192.0.2.5":         {Cookie: "SESSDATA=oversize" + strings.Repeat("x", 16384), Seen: now},
+		"not-an-ip":         {Cookie: "SESSDATA=invalid-source", Seen: now},
 	}}
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
@@ -40,13 +41,17 @@ func TestCookiePersistenceValidationAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newTestCache(t, true, "", storage, nil)
-	if got := selectTestCookie(c, "192.0.2.1"); got != "SESSDATA=valid" || len(c.state.sessions) != 1 {
+	if got := selectTestCookie(c, "192.0.2.1"); got != "SESSDATA=valid" || len(c.state.sessions) != 2 {
 		t.Fatalf("invalid stored state restored: %q, %d sessions", got, len(c.state.sessions))
+	}
+	if got := selectTestCookie(c, "00:11:22:33:44:55"); got != "SESSDATA=valid-mac" {
+		t.Fatalf("MAC-keyed stored state not restored: %q", got)
 	}
 	if !c.state.sessions["192.0.2.1"].Seen.Equal(now.Add(-time.Minute)) {
 		t.Fatal("restoration or device traffic renewed the login lifetime")
 	}
 	c.state.sessions["192.0.2.1"] = credential{Cookie: "SESSDATA=valid", Seen: now.Add(-cookieTTL - time.Second)}
+	c.state.sessions["00:11:22:33:44:55"] = credential{Cookie: "SESSDATA=valid-mac", Seen: now.Add(-cookieTTL - time.Second)}
 	c.Close()
 	if _, err := storage.Get(t.Context(), cookieStorageKey); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expired state was not removed: %v", err)

@@ -110,7 +110,7 @@ func TestReadResponseUnaryBudgetAndReplay(t *testing.T) {
 			}
 			header.Set("Content-Type", "application/grpc")
 			header.Set("Etag", "original")
-			response := plugin.NewResponse(&http.Response{StatusCode: 200, Header: header.Clone(), Body: io.NopCloser(bytes.NewReader(tc.raw))}, budget)
+			response := plugin.NewHTTPResponse(&http.Response{StatusCode: 200, Header: header.Clone(), Body: io.NopCloser(bytes.NewReader(tc.raw))}, budget)
 			defer response.Close()
 			if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
 				t.Fatal(err)

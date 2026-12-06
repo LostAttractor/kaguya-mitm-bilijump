@@ -429,13 +429,13 @@ func TestDanmakuCloseRollback(t *testing.T) {
 			head := &http.Response{StatusCode: 200, Request: r, Body: probe, ContentLength: -1, TransferEncoding: []string{"chunked"},
 				Header:  http.Header{"Content-Type": {"application/grpc"}, "Content-Encoding": {"gzip"}, "Grpc-Encoding": {"gzip"}, "Etag": {"original"}},
 				Trailer: http.Header{"Grpc-Status": {"0"}, "Digest": {"keep"}}}
-			response := plugin.NewResponse(head, p.budget)
+			response := plugin.NewHTTPResponse(head, p.budget)
 			if err := response.SetDelivery(plugin.DeliveryStreaming); err != nil {
 				t.Fatal(err)
 			}
 			original := *head
 			original.Header, original.Trailer, original.TransferEncoding = head.Header.Clone(), head.Trailer.Clone(), slices.Clone(head.TransferEncoding)
-			delivered, owner := p.processDanmaku(r, response, interceptedRequest{video: video, danmaku: request}, time.Now(), key, progress, [32]byte{})
+			delivered, owner := p.processDanmaku(r.Context(), nil, nil, response, interceptedRequest{video: video, danmaku: request}, time.Now(), key, progress, [32]byte{}, false)
 			if probe.closes != 1 || probe.closedWithLock || !reflect.DeepEqual(*response.Head, original) || response.Delivery() != plugin.DeliveryStreaming {
 				t.Fatal("provisional write did not close upstream unlocked and restore all response metadata")
 			}
@@ -515,9 +515,9 @@ func TestPartialDanmakuLandingNoticeAfterReturnedCue(t *testing.T) {
 	for _, window := range []timeline.Window{{Start: 300000, End: 315000}, {Start: 420000, End: 435000}} {
 		request := biliwire.DMRequest{PS: window.Start, PE: window.End, PullMode: 1}
 		r := rangeRequest(t, video.CID, request)
-		response := plugin.NewResponse(rangeResponse(nil), p.budget)
+		response := plugin.NewHTTPResponse(rangeResponse(nil), p.budget)
 		info := interceptedRequest{video: video, danmaku: request}
-		if got, owner := p.processDanmaku(r, response, info, time.Now(), key, progress, [32]byte{}); got != window || owner != state {
+		if got, owner := p.processDanmaku(r.Context(), nil, nil, response, info, time.Now(), key, progress, [32]byte{}, false); got != window || owner != state {
 			t.Fatalf("wrong returned window: %+v", got)
 		}
 		payload := readProgress(t, takeResponse(t, response))
