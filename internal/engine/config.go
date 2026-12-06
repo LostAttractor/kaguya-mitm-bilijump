@@ -197,7 +197,7 @@ func (c *config) validateASR() error {
 			return errors.New("google_cloud asr_api_url must end in /v2/projects/PROJECT/locations/LOCATION/recognizers/RECOGNIZER:recognize without a query")
 		}
 	case "cloudflare":
-		if u.RawQuery != "" || !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/ai/run") {
+		if u.RawQuery != "" || u.ForceQuery || !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/ai/run") {
 			return errors.New("cloudflare asr_api_url must end in /ai/run without a query")
 		}
 	}

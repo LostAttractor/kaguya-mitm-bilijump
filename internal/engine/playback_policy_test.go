@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
+	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -294,5 +295,25 @@ func TestCachedResultGetsOneDurationLookupWithoutBlockingDelivery(t *testing.T) 
 	entry := restored.enqueue("192.0.2.1", "", v)
 	if entry.Duration != 720 || len(restored.queue) != 0 || entry.playbackPolicy().mode != skipAdvertisement {
 		t.Fatalf("duration lost across restart: %+v", entry.snapshot())
+	}
+}
+
+func TestShortVideoFinishWhileCanceledSkipsInsteadOfPublishingAds(t *testing.T) {
+	c := testConfig(t)
+	c.CacheFile = filepath.Join(t.TempDir(), "results.json")
+	p := newTestPlugin(t, c)
+	v := biliwire.Video{Aid: 100, CID: 200}
+	key := p.taskKey("client", "", v)
+	state := p.enqueue("client", "", v)
+	p.mu.Lock()
+	state.Duration = 90
+	p.finishTaskLocked(state, []timeline.Segment{{Start: 10, End: 200}}, nil, true)
+	p.rememberResultLocked(key, state)
+	p.mu.Unlock()
+	if state.State != stateSkipped || state.Reason != "short_video" || len(state.advertisements()) != 0 {
+		t.Fatalf("canceled short video published ads or wrong state: %+v ads=%v", state.snapshot(), state.advertisements())
+	}
+	if rec := p.results.lookup(key, time.Now()); rec != nil && len(rec.Ads) != 0 {
+		t.Fatalf("canceled short video cached ads: %+v", rec)
 	}
 }

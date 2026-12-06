@@ -219,32 +219,49 @@ func (s *audioRangeSource) readSegmentIndex(ctx context.Context, box audioBox, f
 		return nil, invalid
 	}
 	position := first
-	for at += 4; at < len(data); at += 12 {
-		reference, duration := binary.BigEndian.Uint32(data[at:]), binary.BigEndian.Uint32(data[at+4:])
+	var firstEnd, lastStart int64
+	for i := 0; i < count; i++ {
+		entryOffset := at + 4 + 12*i
+		reference, duration := binary.BigEndian.Uint32(data[entryOffset:]), binary.BigEndian.Uint32(data[entryOffset+4:])
 		if reference>>31 != 0 || reference == 0 || duration == 0 || int64(reference) > fileEnd-position || uint64(duration) > math.MaxUint64-ticks {
 			return nil, invalid
 		}
 		ticks += uint64(duration)
-		end := position + int64(reference)
-		fragment := false
-		for position < end {
-			child, err := s.audioBox(ctx, position, end)
-			if err != nil {
-				return nil, err
-			}
-			if child.kind == "sidx" || child.kind == "moov" {
-				return nil, invalid
-			}
-			fragment = fragment || child.kind == "moof"
-			position = child.end
+		if i == 0 {
+			firstEnd = position + int64(reference)
 		}
-		if !fragment {
-			return nil, invalid
-		}
+		lastStart = position
+		position += int64(reference)
 	}
 	seconds := float64(ticks) / float64(scale)
 	if position != fileEnd || !timeline.ValidDuration(seconds) {
 		return nil, invalid
+	}
+	verifyFragment := func(start, end int64) error {
+		fragment := false
+		for pos := start; pos < end; {
+			child, err := s.audioBox(ctx, pos, end)
+			if err != nil {
+				return err
+			}
+			if child.kind == "sidx" || child.kind == "moov" {
+				return invalid
+			}
+			fragment = fragment || child.kind == "moof"
+			pos = child.end
+		}
+		if !fragment {
+			return invalid
+		}
+		return nil
+	}
+	if err := verifyFragment(first, firstEnd); err != nil {
+		return nil, err
+	}
+	if count > 1 {
+		if err := verifyFragment(lastStart, fileEnd); err != nil {
+			return nil, err
+		}
 	}
 	end := int64(math.Round(seconds * audioSampleRate))
 	if end == 0 {

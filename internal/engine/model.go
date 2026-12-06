@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 )
 
 const maxTranscript = 1 << 20
@@ -112,8 +113,10 @@ func (p *bilijump) identifyAds(ctx context.Context, client *http.Client, task *j
 
 func parseRecognitionResponse(content string) ([]timeline.Segment, *string, error) {
 	content = strings.TrimSpace(content)
-	if after, ok := strings.CutPrefix(content, "```json\n"); ok && strings.HasSuffix(after, "```") {
-		content = strings.TrimSpace(strings.TrimSuffix(after, "```"))
+	if after, ok := strings.CutPrefix(content, "```"); ok && strings.HasSuffix(after, "```") {
+		if _, body, hasNewline := strings.Cut(after, "\n"); hasNewline {
+			content = strings.TrimSpace(strings.TrimSuffix(body, "```"))
+		}
 	}
 	var result struct {
 		Ads         []timeline.Segment `json:"ads"`
@@ -198,7 +201,7 @@ func (p *bilijump) completeModel(ctx context.Context, client *http.Client, task 
 		p.mu.Unlock()
 		return "", errRecognitionPolicyStopped
 	}
-	task.entry.Source, task.entry.Model = "model", safeTitle(p.conf.Model)
+	task.entry.Source, task.entry.Model = "model", terminaltext.Line(p.conf.Model)
 	task.entry.RequestedModel = task.entry.Model
 	p.mu.Unlock()
 	p.stage(task, "model")
@@ -211,9 +214,11 @@ func (p *bilijump) completeModel(ctx context.Context, client *http.Client, task 
 		Model   json.RawMessage `json:"model"`
 		Usage   json.RawMessage `json:"usage"`
 		Choices []struct {
-			Message struct{ Content string }
-			Finish  string `json:"finish_reason"`
-		}
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Finish string `json:"finish_reason"`
+		} `json:"choices"`
 	}
 	err := fetchJSON(ctx, client, "POST", p.conf.APIURL, "", p.conf.APIKey, body, &completion)
 	var reportedModel string
@@ -236,7 +241,7 @@ func (p *bilijump) completeModel(ctx context.Context, client *http.Client, task 
 		*next = modelUsage{InputTokens: usage.Prompt, OutputTokens: usage.Completion, TotalTokens: usage.Total, CachedTokens: usage.Details.Cached}
 	}
 	p.mu.Lock()
-	if model := strings.TrimSpace(safeTitle(reportedModel)); model != "" && len(model) <= 256 {
+	if model := strings.TrimSpace(terminaltext.Line(reportedModel)); model != "" && len(model) <= 256 {
 		task.entry.Model = model
 	}
 	if round > 0 {

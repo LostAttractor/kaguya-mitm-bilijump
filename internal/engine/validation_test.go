@@ -184,3 +184,31 @@ func TestConfigValidationKeepsSecretsOutOfErrors(t *testing.T) {
 		t.Fatal("conflicting secret sources accepted")
 	}
 }
+
+func TestCloudflareASRRejectsTrailingEmptyQuery(t *testing.T) {
+	conf := asrTestConfig(t, "cloudflare")
+	conf.ASRAPIURL = "https://api.cloudflare.com/client/v4/accounts/acct/ai/run?"
+	if err := conf.validate(); err == nil {
+		t.Fatal("cloudflare asr_api_url with trailing empty query was accepted")
+	}
+}
+
+func TestParseRecognitionResponseCodeFences(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"plain", `{"ads":[{"start_time":10,"end_time":25}]}`},
+		{"lf json", "```json\n{\"ads\":[{\"start_time\":10,\"end_time\":25}]}\n```"},
+		{"crlf json", "```json\r\n{\"ads\":[{\"start_time\":10,\"end_time\":25}]}\r\n```"},
+		{"uppercase JSON", "```JSON\n{\"ads\":[{\"start_time\":10,\"end_time\":25}]}\n```"},
+		{"unlabeled fence", "```\n{\"ads\":[{\"start_time\":10,\"end_time\":25}]}\n```"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ads, need, err := parseRecognitionResponse(tc.content)
+			if err != nil || need != nil || len(ads) != 1 || ads[0].Start != 10 || ads[0].End != 25 {
+				t.Fatalf("parseRecognitionResponse(%q): ads=%+v need=%v err=%v", tc.content, ads, need, err)
+			}
+		})
+	}
+}

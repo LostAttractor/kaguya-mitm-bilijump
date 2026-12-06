@@ -20,7 +20,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-	"unsafe"
 
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
@@ -402,13 +401,13 @@ func TestTranscriptCacheIsolationLifetimeAndOwnership(t *testing.T) {
 	input := transcriptInput{AID: 100, BVID: bvidForAid(100), Title: task.entry.Title, Duration: 720, TranscriptSource: "openai", TranscriptionModel: "whisper-1", checkedEmptySubtitleURL: "https://aisubtitle.hdslb.com/private-empty-track"}
 	p.cacheTranscript(task, input, part, nil)
 	cachedURL := p.transcripts.entries[key].input.checkedEmptySubtitleURL
-	if cachedURL != input.checkedEmptySubtitleURL || unsafe.StringData(cachedURL) == unsafe.StringData(input.checkedEmptySubtitleURL) {
-		t.Fatal("cache did not own the checked-empty URL storage")
+	if cachedURL != input.checkedEmptySubtitleURL {
+		t.Fatal("cache did not retain the checked-empty URL")
 	}
 	lines[0].Content = "changed after caching"
 	input, hit := p.cachedTranscript(task)
-	if !hit || input.Parts[0].Subtitles[0].Content != "private transcript" || input.checkedEmptySubtitleURL != cachedURL || unsafe.StringData(input.checkedEmptySubtitleURL) == unsafe.StringData(cachedURL) {
-		t.Fatal("cache did not return an owned subtitle and provenance snapshot")
+	if !hit || input.Parts[0].Subtitles[0].Content != "private transcript" || input.checkedEmptySubtitleURL != cachedURL {
+		t.Fatal("cache did not return an isolated subtitle and provenance snapshot")
 	}
 	input.Parts[0].Subtitles[0].Content = "changed after reading"
 	if input, hit := p.cachedTranscript(task); !hit || input.Parts[0].Subtitles[0].Content != "private transcript" {
@@ -591,5 +590,15 @@ func TestFreshNativeSubtitlesReplacePartialASR(t *testing.T) {
 	cached := p.transcripts.entries[key].input
 	if calls != 2 || state.State != stateSuccess || state.TranscriptSource != "bilibili" || len(state.advertisements()) != 2 || cached.TranscriptSource != "bilibili" || len(cached.Parts) != 1 || cached.Parts[0].Window != (timeline.Segment{End: 1800}) || p.results.lookup(key, time.Now()) == nil {
 		t.Fatalf("native replacement did not yield a full result: state=%+v input=%+v", state.snapshot(), cached)
+	}
+}
+
+func TestGoogleChunkProgressKeyPreservesLongVideoPrecision(t *testing.T) {
+	p := newTestPlugin(t, asrTestConfig(t, "google_cloud"))
+	task := &job{key: "video-key"}
+	a := p.googleChunkProgress(task, 10800.12, timeline.Segment{Start: 10440.12, End: 10800.12})
+	b := p.googleChunkProgress(task, 10800.14, timeline.Segment{Start: 10440.14, End: 10800.14})
+	if a.key == b.key {
+		t.Fatalf("long video progress keys collided: %q", a.key)
 	}
 }

@@ -225,3 +225,44 @@ func TestAudioEndRejectsUntrustedContainerLayout(t *testing.T) {
 		})
 	}
 }
+
+func TestAudioSegmentIndexManyFragmentsStaysBounded(t *testing.T) {
+	const count = 600
+	box := func(kind string, payload []byte) []byte {
+		data := binary.BigEndian.AppendUint32(nil, uint32(8+len(payload)))
+		data = append(data, kind...)
+		return append(data, payload...)
+	}
+	fragment := append(box("moof", nil), box("mdat", []byte{1})...)
+	data := box("moov", box("mvex", nil))
+	body := []byte{0, 0, 0, 0}
+	body = binary.BigEndian.AppendUint32(body, 1)
+	body = binary.BigEndian.AppendUint32(body, 1000)
+	body = binary.BigEndian.AppendUint32(body, 0)
+	body = binary.BigEndian.AppendUint32(body, 0)
+	body = binary.BigEndian.AppendUint32(body, count)
+	for range count {
+		body = binary.BigEndian.AppendUint32(body, uint32(len(fragment)))
+		body = binary.BigEndian.AppendUint32(body, 2000)
+		body = binary.BigEndian.AppendUint32(body, 0)
+	}
+	data = append(data, box("sidx", body)...)
+	for range count {
+		data = append(data, fragment...)
+	}
+	p := newTestPlugin(t, asrTestConfig(t, "openai"))
+	p.budget = membuffer.NewBudget(1 << 20)
+	source := p.audioSource(audioRangeClient(data), "https://audio.bilivideo.com/fixture")
+	view, err := source.fetch(t.Context(), 0, 0)
+	view.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := source.movieIndex(t.Context())
+	if err != nil || index == nil || *index != (audioSegmentIndex{track: 1, end: count * 2 * audioSampleRate}) {
+		t.Fatalf("600-fragment sidx failed: index=%+v err=%v", index, err)
+	}
+	if source.requests > 20 || p.budget.Status().Used != 0 {
+		t.Fatalf("600-fragment sidx issued too many requests or leaked memory: requests=%d budget=%+v", source.requests, p.budget.Status())
+	}
+}

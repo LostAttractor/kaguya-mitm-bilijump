@@ -146,7 +146,7 @@ func (p *bilijump) advanceRecognition(key, cookie string, video biliwire.Video, 
 		return
 	}
 	state.demand = recognitionWindow(delivered.Start, 0)
-	state.demand.End += timeline.SegmentMillis
+	state.demand.End = min(state.demand.End+timeline.SegmentMillis, timeline.MaxVideoSeconds*1000)
 	p.mu.Unlock()
 	p.enqueueKey(key, cookie, video, noRecognitionPosition)
 }

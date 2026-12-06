@@ -5,10 +5,9 @@ package engine
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"slices"
-	"strings"
+	"strconv"
 	"time"
 	"unsafe"
 
@@ -80,16 +79,9 @@ func (input transcriptInput) size() int {
 }
 
 func (input transcriptInput) clone() transcriptInput {
-	input.BVID, input.Title = strings.Clone(input.BVID), strings.Clone(input.Title)
-	input.TranscriptSource, input.TranscriptionModel = strings.Clone(input.TranscriptSource), strings.Clone(input.TranscriptionModel)
-	input.checkedEmptySubtitleURL = strings.Clone(input.checkedEmptySubtitleURL)
 	input.Parts = slices.Clone(input.Parts)
 	for i := range input.Parts {
 		input.Parts[i].Subtitles = slices.Clone(input.Parts[i].Subtitles)
-		for j := range input.Parts[i].Subtitles {
-			line := &input.Parts[i].Subtitles[j]
-			line.Content = strings.Clone(line.Content)
-		}
 	}
 	return input
 }
@@ -174,7 +166,10 @@ func (p *bilijump) cachedTranscript(task *job) (transcriptInput, bool) {
 
 func (p *bilijump) googleChunkProgress(task *job, duration float64, window timeline.Segment) *googleChunkProgress {
 	// Progress cannot satisfy a model coverage lookup until the whole window completes.
-	key := fmt.Sprintf("%s/google-progress/%g/%g/%g", task.key, duration, window.Start, window.End)
+	key := task.key + "/google-progress/" +
+		strconv.FormatFloat(duration, 'g', -1, 64) + "/" +
+		strconv.FormatFloat(window.Start, 'g', -1, 64) + "/" +
+		strconv.FormatFloat(window.End, 'g', -1, 64)
 	progress := &googleChunkProgress{key: key, window: window}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -230,12 +225,15 @@ func (p *bilijump) cacheTranscript(task *job, input transcriptInput, part transc
 	}
 	input.Parts = nil
 	if input.TranscriptSource != "bilibili" {
-		if previous, ok := p.transcripts.get(task.key, now); ok && previous.TranscriptSource == input.TranscriptSource && math.Abs(previous.Duration-input.Duration) <= 1 {
-			input.Parts = previous.Parts
+		p.transcripts.expire(now)
+		if previous, ok := p.transcripts.entries[task.key]; ok && previous.input.TranscriptSource == input.TranscriptSource && math.Abs(previous.input.Duration-input.Duration) <= 1 {
+			input.Parts = append(slices.Clone(previous.input.Parts), part)
+		} else {
+			input.Parts = []transcriptPart{part}
 		}
 	} else {
 		p.transcripts.remove(task.key)
+		input.Parts = []transcriptPart{part}
 	}
-	input.Parts = append(input.Parts, part)
 	p.transcripts.put(task.key, input, now, ttl, p.conf.CacheEntries)
 }

@@ -128,7 +128,7 @@ func (p *bilijump) finishTaskLocked(state *entry, ads []timeline.Segment, err er
 	state.FinishedAt = now
 	state.expires = state.FinishedAt.Add(p.conf.CacheTTL)
 	switch {
-	case (err == nil || policyStopped) && !canceled && shortVideo(state.Duration):
+	case (err == nil || policyStopped && !canceled) && shortVideo(state.Duration):
 		state.State, state.Reason = stateSkipped, "short_video"
 		state.ads, state.Ads = []timeline.Segment{}, 0
 	case err == nil && state.RecognitionWindow.Valid() && (state.RecognitionWindow.Start != 0 || !timeline.ValidDuration(state.Duration) || float64(state.RecognitionWindow.End)/1000 < state.Duration):
