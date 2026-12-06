@@ -30,6 +30,7 @@ type DanmakuResult struct {
 	Window        timeline.Window
 	Added         int
 	Continuations int
+	Reminders     int
 	Cues          []timeline.Cue
 }
 
@@ -113,21 +114,37 @@ func (m *DanmakuMessage) OriginalResult() DanmakuResult {
 	return m.result
 }
 
+func (m *DanmakuMessage) injectPending(pending []timeline.Segment, build func(ad timeline.Segment, cue timeline.Cue) ([]byte, bool)) ([]byte, []timeline.Cue) {
+	var addition []byte
+	var added []timeline.Cue
+	for _, ad := range pending {
+		cue, ok := m.result.Window.Cue(ad)
+		if !ok {
+			continue
+		}
+		encoded, ok := build(ad, cue)
+		if !ok {
+			continue
+		}
+		addition = append(addition, encoded...)
+		added = append(added, cue)
+	}
+	return addition, added
+}
+
 // Inject adds pending cues and landing descriptions, retaining original fields.
 func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, ads []timeline.Segment, content string, budget *membuffer.Budget) DanmakuResult {
 	result := m.result
 	if result.Closed {
 		return result
 	}
-	var addition []byte
-	var added []timeline.Cue
 	continuations := 0
 	// Recognition can finish while the upstream body is being read. Consult
 	// the result immediately before constructing cues, without adding a wait.
-	for _, ad := range pending {
-		cue, ok := result.Window.Cue(ad)
-		if !ok || m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] {
-			continue
+	addition, added := m.injectPending(pending, func(ad timeline.Segment, cue timeline.Cue) ([]byte, bool) {
+		key := "airborne:" + strconv.FormatUint(cue.End, 10)
+		if m.existing[key] {
+			return nil, false
 		}
 		cueContent := content
 		if cue.At > timeline.OriginalCue(ad).At {
@@ -136,10 +153,9 @@ func (m *DanmakuMessage) Inject(response *plugin.Response, cid uint64, pending, 
 				cueContent = ManualCueText
 			}
 		}
-		addition = append(addition, Airborne(cid, cue.At, cue.End, cueContent)...)
-		added = append(added, cue)
-		m.existing["airborne:"+strconv.FormatUint(cue.End, 10)] = true
-	}
+		m.existing[key] = true
+		return Airborne(cid, cue.At, cue.End, cueContent), true
+	})
 	cueBytes := len(addition)
 	for _, ad := range ads {
 		end := uint64(ad.End * 1000)
@@ -175,21 +191,14 @@ func (m *DanmakuMessage) InjectReminders(response *plugin.Response, pending []ti
 	if result.Closed {
 		return result
 	}
-	var addition []byte
-	var added []timeline.Cue
-	for _, ad := range pending {
-		cue, ok := result.Window.Cue(ad)
-		if !ok {
-			continue
-		}
+	addition, added := m.injectPending(pending, func(ad timeline.Segment, cue timeline.Cue) ([]byte, bool) {
 		key := "chapter:" + strconv.FormatUint(chapterNoticeIDBase+cue.At, 10)
 		if m.existing[key] {
-			continue
+			return nil, false
 		}
-		addition = append(addition, chapterNotice(ad, cue.At)...)
-		added = append(added, cue)
 		m.existing[key] = true
-	}
+		return chapterNotice(ad, cue.At), true
+	})
 	if len(addition) == 0 && m.original == nil {
 		return result
 	}
@@ -197,8 +206,22 @@ func (m *DanmakuMessage) InjectReminders(response *plugin.Response, pending []ti
 		return m.OriginalResult()
 	}
 	result.Rewritten = true
+	result.Reminders = len(added)
 	result.Cues = append(result.Cues, added...)
 	return result
+}
+
+func plainNotice(id, at, mode uint64, text string) []byte {
+	if runes := []rune(text); len(runes) > timeline.MaxSummaryRunes {
+		text = string(runes[:timeline.MaxSummaryRunes-1]) + "…"
+	}
+	var elem []byte
+	for _, field := range [][2]uint64{{1, id}, {2, at}, {3, mode}, {4, 25}, {5, 0xffffff}} {
+		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
+	}
+	elem = AppendString(elem, 7, text)
+	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))
+	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)
 }
 
 func chapterNotice(ad timeline.Segment, at uint64) []byte {
@@ -206,17 +229,7 @@ func chapterNotice(ad timeline.Segment, at uint64) []byte {
 	if desc := ad.Description(); desc != "" {
 		text += "：" + desc
 	}
-	if runes := []rune(text); len(runes) > timeline.MaxSummaryRunes {
-		text = string(runes[:timeline.MaxSummaryRunes-1]) + "…"
-	}
-	id := chapterNoticeIDBase + at
-	var elem []byte
-	for _, field := range [][2]uint64{{1, id}, {2, at}, {3, 5}, {4, 25}, {5, 0xffffff}} {
-		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
-	}
-	elem = AppendString(elem, 7, text)
-	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))
-	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)
+	return plainNotice(chapterNoticeIDBase+at, at, 5, text)
 }
 
 func formatNoticeTime(seconds float64) string {
@@ -232,18 +245,7 @@ func landingNotice(ad timeline.Segment, at uint64) []byte {
 	if text == "" {
 		return nil
 	}
-	text = "广告内容：" + text
-	if runes := []rune(text); len(runes) > timeline.MaxSummaryRunes {
-		text = string(runes[:timeline.MaxSummaryRunes-1]) + "…"
-	}
-	id := landingNoticeIDBase + at
-	var elem []byte
-	for _, field := range [][2]uint64{{1, id}, {2, at}, {3, 1}, {4, 25}, {5, 0xffffff}} {
-		elem = AppendNumber(elem, protowire.Number(field[0]), field[1])
-	}
-	elem = AppendString(elem, 7, text)
-	elem = AppendString(elem, 12, strconv.FormatUint(id, 10))
-	return protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), elem)
+	return plainNotice(landingNoticeIDBase+at, at, 1, "广告内容："+text)
 }
 
 // Airborne encodes a mobile cue using millisecond timestamps and the Chronos text contract.

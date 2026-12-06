@@ -217,16 +217,14 @@ func (p *bilijump) rewriteProgress(r *http.Request, response *plugin.Response, i
 	}
 	if attach {
 		state.AID, state.CID, state.BVID = info.video.Aid, info.video.CID, bvidForAid(info.video.Aid)
+		var prevDanmaku [2]*danmakuProgress
 		if original != nil {
-			state.danmaku = original.danmaku
-			for _, observation := range state.danmaku {
-				if observation != nil {
-					observation.owner = state
-				}
-			}
+			prevDanmaku = original.danmaku
 		}
-		delete(p.entries, victim)
-		p.entries[key] = state
+		p.installEntryLocked(key, victim, state, prevDanmaku)
+		if state == cloudState {
+			p.totals.Succeeded++
+		}
 		if state.result == nil {
 			p.rememberResultLocked(key, state)
 		}
@@ -268,7 +266,7 @@ func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video b
 	}
 	hasAds := len(state.chapterAds(now)) > 0
 	stopped := p.stopped
-	canQuery := !stopped && !hasAds && cached == nil && cacheReady == nil && (original == nil || original.State == stateObserved) && !shortVideo(knownDuration)
+	canQuery := !stopped && !hasAds && cached == nil && cacheReady == nil && (original == nil || original.State == stateObserved) && timeline.ValidDuration(knownDuration) && !shortVideo(knownDuration)
 	p.mu.Unlock()
 	if stopped || hasAds {
 		return nil
@@ -348,19 +346,15 @@ func (p *bilijump) resolveProgressCloud(ctx context.Context, key string, video b
 		used:              now,
 		done:              done,
 	}
-	if len(ads) == 0 && (original == nil || original.State == stateObserved) {
+	p.rememberResultLocked(key, cloudState)
+	if original == nil || original.State == stateObserved {
 		if victim, ok := p.cacheVictimLocked(key); ok {
+			var prevDanmaku [2]*danmakuProgress
 			if original != nil {
-				cloudState.danmaku = original.danmaku
-				for _, observation := range cloudState.danmaku {
-					if observation != nil {
-						observation.owner = cloudState
-					}
-				}
+				prevDanmaku = original.danmaku
 			}
-			delete(p.entries, victim)
-			p.entries[key] = cloudState
-			p.rememberResultLocked(key, cloudState)
+			p.installEntryLocked(key, victim, cloudState, prevDanmaku)
+			p.totals.Succeeded++
 		}
 	}
 	return cloudState

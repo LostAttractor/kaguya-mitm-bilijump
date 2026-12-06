@@ -224,10 +224,12 @@ func danmakuDetailFor(task taskStatus, dm *danmakuStatus) []string {
 	if dm.ChapterOnly {
 		delivery := "Delivery: manual chapters only"
 		if dm.ChaptersReturnedAt.IsZero() && task.State != stateSkipped && !(task.State == stateSuccess && task.Ads == 0) {
-			if task.Ads > 0 {
+			if dm.RemindersReturned > 0 {
+				delivery += fmt.Sprintf("; fallback reminder danmaku returned (%d)", dm.RemindersReturned)
+			} else if task.Ads > 0 {
 				delivery += "; not yet returned (needs another ViewProgress request)"
 			} else {
-				delivery += "; late results need another ViewProgress request"
+				delivery += "; late results fall back to reminder danmaku or another ViewProgress request"
 			}
 		}
 		lines = append(lines, delivery)

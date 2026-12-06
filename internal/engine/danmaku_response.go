@@ -40,7 +40,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	if message == nil {
 		return
 	}
-	if info.client == clientChapters && p.chaptersDelivered(progress) {
+	if p.chaptersDelivered(progress) {
 		progress.releaseMu.Lock()
 		defer progress.releaseMu.Unlock()
 		if r.Context().Err() == nil {
@@ -52,26 +52,18 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 		}
 		return
 	}
-	cloudWait := request.PullMode != 0 && request.PE == 0
-	initial := cloudWait && len(rules) > 0
-	if request.PullMode == 0 {
+	initial := request.PullMode != 0 && request.PE == 0 && len(rules) > 0
+	if request.PullMode == 0 || request.PE == 0 {
 		p.mu.Lock()
 		done, cacheReady := progress.owner.done, progress.owner.cacheReady
 		p.mu.Unlock()
-		if p.conf.WaitTimeout > 0 {
+		if request.PullMode == 0 && p.conf.WaitTimeout > 0 {
 			// Fixed six-minute segments cannot use the adaptive partition table.
 			waitDanmaku(r.Context(), started.Add(p.conf.WaitTimeout), done)
-		} else if cacheReady != nil {
+		} else {
 			// Give shared cloud hits a bounded wait without waiting for a model.
 			waitDanmaku(r.Context(), started.Add(p.conf.CloudTimeout), cacheReady)
 		}
-	} else if cloudWait {
-		p.mu.Lock()
-		cacheReady := progress.owner.cacheReady
-		p.mu.Unlock()
-		// Give the shared lookup its own bounded opportunity, without waiting
-		// for a model on cache misses. The budget includes upstream latency.
-		waitDanmaku(r.Context(), started.Add(p.conf.CloudTimeout), cacheReady)
 	}
 	if r.Context().Err() != nil {
 		return
@@ -79,8 +71,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	original := message
 	if initial {
 		p.mu.Lock()
-		pending := !progress.owner.finished() && !shortVideo(progress.owner.Duration) &&
-			(info.client != clientChapters || progress.chaptersReturnedAt.IsZero())
+		pending := !progress.owner.finished() && !shortVideo(progress.owner.Duration) && progress.chaptersReturnedAt.IsZero()
 		p.mu.Unlock()
 		if pending {
 			// iOS chooses all later intervals from the first partition table.
@@ -93,7 +84,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	p.mu.Lock()
 	active := progress.owner
 	policy := active.playbackPolicy()
-	chaptersReturned := info.client == clientChapters && !progress.chaptersReturnedAt.IsZero()
+	chaptersReturned := !progress.chaptersReturnedAt.IsZero()
 	if active.finished() || policy.mode == skipShortVideo || chaptersReturned {
 		// Recognition can finish while preparing a different table. Prefer
 		// the original response and its full cue range whenever it is ready.
@@ -109,15 +100,13 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	p.mu.Unlock()
 	result := original.OriginalResult()
 	var backup *responseBackup
-	needsRewrite := message != original || len(ads) > 0
-	if info.client == clientChapters {
-		needsRewrite = message != original || len(pending) > 0
-	}
+	reminderOnly := info.client == clientChapters
+	needsRewrite := message != original || len(pending) > 0 || !reminderOnly && len(ads) > 0
 	if needsRewrite && r.Context().Err() == nil {
 		backup = backupResponse(response)
 		if backup != nil {
 			defer backup.raw.Close()
-			if info.client == clientChapters {
+			if reminderOnly {
 				result = message.InjectReminders(response, pending, p.budget)
 			} else {
 				result = message.Inject(response, info.video.CID, pending, ads, policy.content, p.budget)
@@ -133,7 +122,7 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	if result.Rewritten {
 		valid := live && active.Duration == duration && active.result == record && (record == nil || record.Valid()) &&
 			(message == original || !active.finished()) && active.playbackPolicy().content == policy.content &&
-			(info.client != clientChapters || progress.chaptersReturnedAt.IsZero()) &&
+			progress.chaptersReturnedAt.IsZero() &&
 			(policy.content == "" || slices.Equal(active.advertisements(), ads))
 		if !valid {
 			restore = true
@@ -159,8 +148,8 @@ func (p *bilijump) processDanmaku(r *http.Request, response *plugin.Response, in
 	p.logDanmakuWarnings(snapshot, warnings)
 	if result.Added > 0 {
 		p.logTask(log.InfoLevel, "airborne cues added to danmaku", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "cues": result.Added, "continuation_cues": result.Continuations})
-	} else if addedReminders := len(result.Cues) - len(original.OriginalResult().Cues); info.client == clientChapters && result.Rewritten && addedReminders > 0 {
-		p.logTask(log.InfoLevel, "ad reminder danmaku added for chapter client", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "reminders": addedReminders})
+	} else if result.Reminders > 0 {
+		p.logTask(log.InfoLevel, "ad reminder danmaku added for chapter client", snapshot, log.Fields{"segment": request.Index, "start_ms": result.Window.Start, "end_ms": result.Window.End, "reminders": result.Reminders})
 	}
 	if !result.Closed {
 		delivered, owner = result.Window, active

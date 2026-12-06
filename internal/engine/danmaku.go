@@ -32,6 +32,7 @@ type danmakuProgress struct {
 	coverageIncomplete bool
 	slot               int
 	chaptersReturnedAt time.Time
+	reminders          int
 }
 
 type danmakuStatus struct {
@@ -42,6 +43,7 @@ type danmakuStatus struct {
 	LastResponseAt     time.Time         `json:"last_response_at,omitzero"`
 	ChapterOnly        bool              `json:"chapter_only,omitzero"`
 	ChaptersReturnedAt time.Time         `json:"chapters_returned_at,omitzero"`
+	RemindersReturned  int               `json:"reminders_returned,omitzero"`
 	Ads                []skipAdvice      `json:"ads,omitempty"`
 	ReturnedRanges     []timeline.Window `json:"returned_ranges,omitempty"`
 	CoverageIncomplete bool              `json:"coverage_incomplete,omitzero"`
@@ -146,6 +148,7 @@ func (p *bilijump) recordDanmakuLocked(progress *danmakuProgress, index uint64, 
 			progress.cues[cue.End] = cue.At
 		}
 	}
+	progress.reminders += response.Reminders
 	var warnings *danmakuStatus
 	if progress.slot == deliverySlot(clientAirborne) {
 		warnings = takeDanmakuWarnings(progress.owner)
@@ -158,7 +161,7 @@ func danmakuSnapshot(e *entry, now time.Time, client clientPlayback) *danmakuSta
 	if progress == nil || len(progress.ranges) == 0 && client != clientChapters || now.Sub(progress.lastActivity()) > danmakuIdleTTL {
 		return nil
 	}
-	status := &danmakuStatus{ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete, ChapterOnly: client == clientChapters, ChaptersReturnedAt: progress.chaptersReturnedAt}
+	status := &danmakuStatus{ReturnedRanges: slices.Clone(progress.ranges), CoverageIncomplete: progress.coverageIncomplete, ChapterOnly: client == clientChapters, ChaptersReturnedAt: progress.chaptersReturnedAt, RemindersReturned: progress.reminders}
 	if len(progress.ranges) > 0 {
 		status.LastResponseAt = progress.seen
 	}

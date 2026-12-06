@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -618,6 +619,9 @@ func TestProgressChaptersQueryCloudDirectlyBeforeDanmaku(t *testing.T) {
 				t.Fatalf("ViewProgress started background work or Bilibili API calls: %+v", status)
 			}
 			if tc.data != "" {
+				if status.Totals.Succeeded != 1 {
+					t.Fatalf("ViewProgress cloud hit did not increment Totals.Succeeded: %+v", status.Totals)
+				}
 				// Subsequent danmaku demand reuses the cached cloud hit without queuing.
 				if e := p.enqueue("192.0.2.1", "", video); e == nil || e.State != stateSuccess || len(p.queue) != 0 {
 					t.Fatalf("danmaku did not reuse ViewProgress cloud hit: entry=%+v queued=%d", e, len(p.queue))
@@ -625,6 +629,64 @@ func TestProgressChaptersQueryCloudDirectlyBeforeDanmaku(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProgressCloudSkipsWithoutDurationAndSharesWithRacingWorker(t *testing.T) {
+	t.Run("skips when duration unknown", func(t *testing.T) {
+		conf := cloudTestConfig(t)
+		p := newTestPlugin(t, conf)
+		queries := 0
+		p.httpClient = &http.Client{Transport: cacheTransport(t, func(_ *http.Request, _ cacheQuery) (*http.Response, error) {
+			queries++
+			return d1Response(map[string]any{"data": `{"ads":[{"start_time":10,"end_time":20}]}`, "model": "cloud-model"}), nil
+		}, nil)}
+		video := biliwire.Video{Aid: 100, CID: 200}
+		callMobile(t, p, progressRequest(t, viewUniteProgressPath, video, "bili-universal/91800000"), func(r *http.Request) (*http.Response, error) {
+			r.Body.Close()
+			return progressResponse(nestedMessage(2, chronosFixture("45b564f5ba1fdd3746406937059addd8"))), nil
+		}).Body.Close()
+		if queries != 0 {
+			t.Fatalf("ViewProgress queried cloud despite unknown duration: queries=%d", queries)
+		}
+	})
+
+	t.Run("racing DmSegMobile reuses published cloud hit without duplicate D1 query", func(t *testing.T) {
+		conf := cloudTestConfig(t)
+		conf.CloudWriteback = false
+		p := newTestPlugin(t, conf)
+		p.results = newTestResultCache(t, p.conf.CacheEntries)
+		video := biliwire.Video{Aid: 100, CID: 200}
+		p.recordMetadata("192.0.2.1", "", video, observedMetadata{Duration: 720})
+
+		inCloud, releaseCloud := make(chan struct{}), make(chan struct{})
+		var queries atomic.Int32
+		client := &http.Client{Transport: cacheTransport(t, func(_ *http.Request, _ cacheQuery) (*http.Response, error) {
+			if queries.Add(1) == 1 {
+				close(inCloud)
+				<-releaseCloud
+			}
+			return d1Response(map[string]any{"data": `{"ads":[{"start_time":10,"end_time":20,"product_name":"竞态命中"}]}`, "model": "cloud-model"}), nil
+		}, nil)}
+		p.httpClient = client
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			callMobile(t, p, progressRequest(t, viewUniteProgressPath, video, "bili-universal/91800000"), func(r *http.Request) (*http.Response, error) {
+				r.Body.Close()
+				return progressResponse(nestedMessage(2, chronosFixture("45b564f5ba1fdd3746406937059addd8"))), nil
+			}).Body.Close()
+		}()
+		<-inCloud
+		queued := p.enqueue("192.0.2.1", "", video)
+		close(releaseCloud)
+		<-done
+
+		p.runTask(t.Context(), client, <-p.queue)
+		if queries.Load() != 1 || queued.State != stateSuccess || len(queued.advertisements()) != 1 {
+			t.Fatalf("racing worker did not reuse ViewProgress cloud hit: queries=%d state=%+v", queries.Load(), queued.snapshot())
+		}
+	})
 }
 
 func TestChapterDeliveryStatusText(t *testing.T) {
@@ -658,6 +720,13 @@ func TestChapterDeliveryStatusText(t *testing.T) {
 			forbidden: "another ViewProgress request",
 		},
 		{
+			name:      "fallback reminders delivered",
+			task:      taskStatus{State: stateSuccess, Ads: 1},
+			dm:        danmakuStatus{ChapterOnly: true, RemindersReturned: 1},
+			want:      "Delivery: manual chapters only; fallback reminder danmaku returned (1)",
+			forbidden: "not yet returned",
+		},
+		{
 			name: "late ads undelivered",
 			task: taskStatus{State: stateSuccess, Ads: 2},
 			dm:   danmakuStatus{ChapterOnly: true},
@@ -667,7 +736,7 @@ func TestChapterDeliveryStatusText(t *testing.T) {
 			name: "pending recognition",
 			task: taskStatus{State: stateRunning},
 			dm:   danmakuStatus{ChapterOnly: true},
-			want: "Delivery: manual chapters only; late results need another ViewProgress request",
+			want: "Delivery: manual chapters only; late results fall back to reminder danmaku or another ViewProgress request",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

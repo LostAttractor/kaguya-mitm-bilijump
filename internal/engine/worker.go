@@ -62,13 +62,17 @@ type enqueueCarry struct {
 	subtitleHandoffUsed bool
 }
 
-func adoptDanmaku(state *entry, progress [2]*danmakuProgress) {
+func (p *bilijump) installEntryLocked(key, victim string, state *entry, progress [2]*danmakuProgress) {
 	state.danmaku = progress
 	for _, observation := range progress {
 		if observation != nil {
 			observation.owner = state
 		}
 	}
+	if victim != "" {
+		delete(p.entries, victim)
+	}
+	p.entries[key] = state
 }
 
 func (p *bilijump) enqueueKey(key, cookie string, v biliwire.Video, position uint64) *entry {
@@ -143,13 +147,11 @@ func (p *bilijump) promoteCachedLocked(key string, previous *entry, now time.Tim
 	if !available {
 		return false
 	}
+	var progress [2]*danmakuProgress
 	if previous != nil {
-		adoptDanmaku(state, previous.danmaku)
+		progress = previous.danmaku
 	}
-	if victim != "" {
-		delete(p.entries, victim)
-	}
-	p.entries[key] = state
+	p.installEntryLocked(key, victim, state, progress)
 	return true
 }
 
@@ -246,11 +248,7 @@ func (p *bilijump) commitEntryLocked(key, cookie string, v biliwire.Video, deman
 		}
 	}
 	if shortVideo(state.Duration) {
-		adoptDanmaku(state, carry.progress)
-		if victim != "" {
-			delete(p.entries, victim)
-		}
-		p.entries[key] = state
+		p.installEntryLocked(key, victim, state, carry.progress)
 		snapshot := p.finishTaskLocked(state, nil, nil, false)
 		p.rememberResultLocked(key, state)
 		close(state.done)
@@ -258,11 +256,7 @@ func (p *bilijump) commitEntryLocked(key, cookie string, v biliwire.Video, deman
 	}
 	select {
 	case p.queue <- job{key: key, video: v, cookie: cookie, entry: state}:
-		adoptDanmaku(state, carry.progress)
-		if victim != "" {
-			delete(p.entries, victim)
-		}
-		p.entries[key] = state
+		p.installEntryLocked(key, victim, state, carry.progress)
 		return state, log.InfoLevel, "recognition queued", state.snapshot()
 	default:
 		return nil, log.WarnLevel, "queue full; recognition skipped", state.snapshot()

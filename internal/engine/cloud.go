@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,6 +110,24 @@ func (p *bilijump) recognizeWithCache(ctx context.Context, client *http.Client, 
 		return nil, errRecognitionPolicyStopped
 	}
 	if p.conf.CloudCache {
+		if record := p.results.lookup(task.key, time.Now()); record != nil {
+			value := record.Result()
+			p.mu.Lock()
+			duration := cmp.Or(task.entry.Duration, value.Duration)
+			usable := record.Valid() && !shortVideo(duration) && value.validDuration(duration) && timeline.Validate(value.Ads, duration) == nil
+			if usable {
+				if !timeline.ValidDuration(task.entry.Duration) && timeline.ValidDuration(value.Duration) {
+					task.entry.Duration = value.Duration
+					task.entry.MetadataSource = "local_cache"
+				}
+				task.entry.Source = "cache"
+				task.entry.RecognitionWindow = timeline.Window{End: value.ASREndMS}
+				task.entry.finishCacheLookup()
+				p.mu.Unlock()
+				return value.Ads, nil
+			}
+			p.mu.Unlock()
+		}
 		p.stage(task, "cloud_cache")
 		ads, row, hit, err := p.lookupCloud(ctx, client, task.video.CID)
 		if hit && (len(ads) > 0 || row.asrEndMS != 0) {

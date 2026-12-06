@@ -28,7 +28,7 @@ func (p *bilijump) serveDanmaku(e *plugin.Exchange, next plugin.Handler, source,
 	r := e.Request.Head
 	var cacheKey [32]byte
 	var response *plugin.Response
-	if info.client != clientChapters || !p.chaptersDelivered(progress) {
+	if !p.chaptersDelivered(progress) {
 		cacheKey = danmakuCacheKey(key, r, info.payload)
 		response = p.cachedDanmakuResponse(e, info.danmaku, cacheKey)
 	}
