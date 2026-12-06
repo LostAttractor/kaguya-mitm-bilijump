@@ -18,6 +18,7 @@ import (
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/pkg/membuffer"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 )
 
 type transcriptionSegment struct {
@@ -50,20 +51,34 @@ func (p *bilijump) transcribeAudio(ctx context.Context, client *http.Client, tas
 	defer cancel()
 	p.mu.Lock()
 	task.entry.TranscriptSource = p.conf.ASRProvider
-	task.entry.TranscriptionModel = safeTitle(p.conf.ASRModel)
+	task.entry.TranscriptionModel = terminaltext.Line(p.conf.ASRModel)
 	p.mu.Unlock()
-	endpoint, err := p.audioURL(ctx, client, task, duration)
-	if err != nil {
-		return nil, err
-	}
-	p.stage(task, "audio_download")
 	remaining := window
 	if progress != nil {
 		remaining.Start += float64(progress.chunks * googleCloudChunkSeconds)
 	}
-	audio, err := p.sliceAudio(ctx, client, endpoint, remaining)
-	if err != nil {
-		return nil, requestFailure("audio_download", err, "")
+	var audio *membuffer.View
+	var err error
+	if observed := p.observedAudioURLs(task); len(observed) > 0 {
+		p.stage(task, "audio_download")
+		audio, err = p.sliceAudioCandidates(ctx, client, observed, remaining)
+		if err != nil && !shouldRetryAudioMirror(ctx, err) {
+			return nil, requestFailure("audio_download", err, "")
+		}
+	}
+	if audio == nil {
+		endpoints, urlErr := p.audioURLs(ctx, client, task, duration)
+		if urlErr != nil {
+			if err != nil {
+				return nil, requestFailure("audio_download", err, "")
+			}
+			return nil, urlErr
+		}
+		p.stage(task, "audio_download")
+		audio, err = p.sliceAudioCandidates(ctx, client, endpoints, remaining)
+		if err != nil {
+			return nil, requestFailure("audio_download", err, "")
+		}
 	}
 	defer audio.Close()
 	if p.taskIsShort(task) {
@@ -278,7 +293,7 @@ func (r transcriptionResponse) subtitles(duration float64) ([]subtitle, error) {
 			return nil, invalid
 		}
 		start, end := *part.Start, *part.End
-		if math.IsNaN(start) || math.IsNaN(end) || math.IsInf(start, 0) || math.IsInf(end, 0) || start < 0 || start >= duration || end <= start || end > duration+1 || start < previous {
+		if !(start >= 0 && start < duration && end > start && end <= duration+1 && start >= previous) {
 			return nil, invalid
 		}
 		previous = start

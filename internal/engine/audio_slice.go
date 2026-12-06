@@ -32,6 +32,33 @@ const (
 	wavHeaderSize      = 44
 )
 
+func shouldRetryAudioMirror(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if detail, ok := errors.AsType[*failure](err); ok {
+		if detail.kind == "audio_too_large" || strings.Contains(detail.message, "ffmpeg is required") {
+			return false
+		}
+	}
+	return !strings.Contains(err.Error(), "memory budget exhausted")
+}
+
+func (p *bilijump) sliceAudioCandidates(ctx context.Context, client *http.Client, endpoints []string, window timeline.Segment) (*membuffer.View, error) {
+	var lastErr error
+	for _, endpoint := range endpoints {
+		view, err := p.sliceAudio(ctx, client, endpoint, window)
+		if err == nil {
+			return view, nil
+		}
+		lastErr = err
+		if !shouldRetryAudioMirror(ctx, err) {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
 // sliceAudio 只返回样本数经过验证的完整窗口；真实 CDN 地址从不传给子进程。
 func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint string, window timeline.Segment) (*membuffer.View, error) {
 	endpoint, ok := allowedAudio(endpoint)
@@ -39,7 +66,7 @@ func (p *bilijump) sliceAudio(ctx context.Context, client *http.Client, endpoint
 		return nil, &failure{kind: "audio_unavailable", message: "unsupported audio URL"}
 	}
 	duration := window.End - window.Start
-	if math.IsNaN(window.Start) || math.IsInf(window.Start, 0) || window.Start < 0 || !timeline.ValidDuration(window.End) || !timeline.ValidDuration(duration) {
+	if !(window.Start >= 0 && timeline.ValidDuration(window.End) && timeline.ValidDuration(duration)) {
 		return nil, &failure{kind: "audio_unavailable", message: "invalid audio window"}
 	}
 	samples := int64(math.Round(duration * audioSampleRate))
@@ -178,14 +205,11 @@ type audioRangeSource struct {
 	budget                  *membuffer.Budget
 	limit, downloaded, size int64
 	requests                int
-	etag, modified          string
+	etag                    string
 }
 
 func (p *bilijump) audioSource(client *http.Client, endpoint string) *audioRangeSource {
-	isolated := *client
-	isolated.Jar = nil
-	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &audioRangeSource{client: isolated, endpoint: endpoint, budget: p.budget, limit: int64(p.conf.ASRMaxAudioBytes)}
+	return &audioRangeSource{client: isolateClient(client), endpoint: endpoint, budget: p.budget, limit: int64(p.conf.ASRMaxAudioBytes)}
 }
 
 // A wildcard, list or malformed tag must not become an identity precondition.
@@ -229,11 +253,8 @@ func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuf
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	etagKind := audioETagKind(s.etag)
-	previousTime, previousDateErr := http.ParseTime(s.modified)
 	if etagKind == "strong" {
 		req.Header.Set("If-Match", s.etag)
-	} else if previousDateErr == nil {
-		req.Header.Set("If-Unmodified-Since", previousTime.UTC().Format(http.TimeFormat))
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -253,42 +274,28 @@ func (s *audioRangeSource) fetch(ctx context.Context, start, end int64) (*membuf
 		resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity" {
 		return nil, &failure{kind: "invalid_response", message: "invalid audio partial response headers"}
 	}
-	etag, modified := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+	// Bilibili slice-cached CDNs often omit ETag and report per-slice cache
+	// timestamps in Last-Modified; validate length and ETag rather than dates.
+	etag := resp.Header.Get("ETag")
 	if s.size != 0 {
 		var changed []string
-		dateDetail := ""
-		currentTime, currentDateErr := http.ParseTime(modified)
-		sameTime := previousDateErr == nil && currentDateErr == nil && previousTime.Equal(currentTime)
 		if size != s.size {
 			changed = append(changed, "size")
 		}
-		for _, field := range []struct{ name, before, after string }{{"etag", s.etag, etag}, {"last_modified", s.modified, modified}} {
-			// Strong tags identify representation bytes; dates are the fallback.
-			if field.name == "last_modified" && (etagKind == "strong" || sameTime) {
-				continue
+		if s.etag != etag {
+			name := "etag"
+			if s.etag == "" {
+				name += "_added"
+			} else if etag == "" {
+				name += "_removed"
 			}
-			if field.before != field.after {
-				name := field.name
-				if field.before == "" {
-					name += "_added"
-				} else if field.after == "" {
-					name += "_removed"
-				}
-				changed = append(changed, name)
-				if field.name == "last_modified" {
-					delta := "unavailable"
-					if previousDateErr == nil && currentDateErr == nil {
-						delta = strconv.FormatInt(currentTime.Unix()-previousTime.Unix(), 10)
-					}
-					dateDetail = " last_modified_delta_seconds=" + delta
-				}
-			}
+			changed = append(changed, name)
 		}
 		if len(changed) > 0 {
-			return nil, &failure{kind: "invalid_response", message: fmt.Sprintf("audio object validators changed between range requests: fields=%s etag=%s range=%d-%d requests=%d bytes=%d%s", strings.Join(changed, ","), etagKind, start, end, s.requests, s.downloaded, dateDetail)}
+			return nil, &failure{kind: "invalid_response", message: fmt.Sprintf("audio object validators changed between range requests: fields=%s etag=%s range=%d-%d requests=%d bytes=%d", strings.Join(changed, ","), etagKind, start, end, s.requests, s.downloaded)}
 		}
 	}
-	s.size, s.etag, s.modified = size, etag, modified
+	s.size, s.etag = size, etag
 	view, err := membuffer.Read(resp.Body, n, s.budget)
 	if view != nil {
 		s.downloaded += int64(len(view.Bytes()))

@@ -17,6 +17,7 @@ import (
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/biliwire"
 	"github.com/LostAttractor/kaguya-mitm-bilijump/internal/timeline"
 	"github.com/LostAttractor/kaguya/component/plugin"
+	"github.com/LostAttractor/kaguya/pkg/terminaltext"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -25,6 +26,7 @@ const mobileViewPath = "/bilibili.app.view.v1.View/View"
 type observedMetadata struct {
 	Title       string
 	Duration    float64
+	AudioURLs   []string
 	viewSeconds bool
 	sequence    uint64
 	expires     time.Time
@@ -41,16 +43,17 @@ func (m observedMetadata) durationWith(known float64) float64 {
 type videoMetadataResponse struct {
 	Code *int `json:"code"`
 	Data struct {
-		Aid, CID uint64
-		Voucher  string `json:"v_voucher"`
-		Title    string
-		Duration float64
-		Videos   int
+		Aid      uint64  `json:"aid"`
+		CID      uint64  `json:"cid"`
+		Voucher  string  `json:"v_voucher"`
+		Title    string  `json:"title"`
+		Duration float64 `json:"duration"`
+		Videos   int     `json:"videos"`
 		Pages    []struct {
-			CID      uint64
-			Duration float64
-		}
-	}
+			CID      uint64  `json:"cid"`
+			Duration float64 `json:"duration"`
+		} `json:"pages"`
+	} `json:"data"`
 }
 
 func (v *videoMetadataResponse) apiCode() *int { return v.Code }
@@ -63,7 +66,7 @@ func (p *bilijump) recordMetadata(source, cookie string, v biliwire.Video, info 
 	if v.Aid == 0 || v.CID == 0 || !timeline.ValidDuration(info.Duration) {
 		return
 	}
-	info.Title = strings.TrimSpace(safeTitle(info.Title))
+	info.Title = strings.TrimSpace(terminaltext.Line(info.Title))
 	if len(info.Title) > 1024 {
 		info.Title = ""
 	}
@@ -82,6 +85,9 @@ func (p *bilijump) recordMetadata(source, cookie string, v biliwire.Video, info 
 	if previous, exists := p.metadata[key]; exists {
 		info.Title = cmp.Or(info.Title, previous.Title)
 		info.Duration = info.durationWith(previous.Duration)
+		if len(info.AudioURLs) == 0 {
+			info.AudioURLs = previous.AudioURLs
+		}
 	}
 	if _, exists := p.metadata[key]; !exists && len(p.metadata) >= p.conf.CacheEntries {
 		oldest := ""
@@ -191,14 +197,14 @@ func (p *bilijump) videoMetadata(ctx context.Context, client *http.Client, task 
 	// An App response can supply a more precise duration while this request is
 	// in flight. Keep it, including across the short-video threshold.
 	if !timeline.ValidDuration(task.entry.Duration) {
-		task.entry.Title = safeTitle(view.Data.Title)
+		task.entry.Title = terminaltext.Line(view.Data.Title)
 		task.entry.MetadataSource = "web_api"
 		task.entry.Duration = duration
 	} else if task.entry.MetadataSource == "playback" {
 		p.api.MetadataReused++
 	}
 	if task.entry.Title == "" {
-		task.entry.Title = safeTitle(view.Data.Title)
+		task.entry.Title = terminaltext.Line(view.Data.Title)
 	}
 	task.entry.MetadataError = ""
 	info := observedMetadata{Title: task.entry.Title, Duration: task.entry.Duration}
@@ -250,7 +256,46 @@ func (p *bilijump) observePlayback(source, cookie string, v biliwire.Video, path
 			}
 		}
 	}
-	p.recordMetadata(source, cookie, v, observedMetadata{Duration: float64(ms) / 1000})
+	p.recordMetadata(source, cookie, v, observedMetadata{
+		Duration:  float64(ms) / 1000,
+		AudioURLs: playbackAudioURLs(info),
+	})
+}
+
+// Both VideoInfo and VodInfo place repeated DashItem audio tracks at field 6
+// (id=1, base_url=2, backup_url=3, bandwidth=4).
+func playbackAudioURLs(info []byte) []string {
+	var tracks []audioTrack
+	biliwire.Fields(info, func(num protowire.Number, kind protowire.Type, raw []byte) {
+		if num != 6 || kind != protowire.BytesType || len(tracks) >= 16 {
+			return
+		}
+		item, _ := protowire.ConsumeBytes(raw)
+		id, idOK := biliwire.Number(item, 1)
+		if !idOK {
+			return
+		}
+		bw, _, bwOK := biliwire.OptionalNumber(item, 4)
+		if !bwOK {
+			return
+		}
+		baseURL, _ := biliwire.Bytes(item, 2)
+		var backups []string
+		biliwire.Fields(item, func(n protowire.Number, k protowire.Type, val []byte) {
+			if n == 3 && k == protowire.BytesType && len(backups) < 8 {
+				if u, size := protowire.ConsumeString(val); size >= 0 {
+					backups = append(backups, u)
+				}
+			}
+		})
+		tracks = append(tracks, audioTrack{
+			ID:        int(id),
+			BaseURL:   string(baseURL),
+			BackupURL: backups,
+			Bandwidth: int(bw),
+		})
+	})
+	return selectAudioCandidates(tracks)
 }
 
 func (p *bilijump) observeMobileView(source, cookie string, request []byte, response *plugin.Response) {

@@ -260,27 +260,26 @@ func TestAudioRangeValidatorSemantics(t *testing.T) {
 	const before = "Sun, 06 Nov 1994 08:49:37 GMT"
 	const after = "Sun, 06 Nov 1994 08:49:38 GMT"
 	for _, tc := range []struct {
-		name, tag, kind, before, after, field, delta string
+		name, beforeTag, afterTag, kind, beforeDate, afterDate, field string
 	}{
-		{"strong changed date", `"private-etag"`, "strong", before, after, "", ""},
-		{"strong added date", `"private-etag"`, "strong", "", after, "", ""},
-		{"strong removed date", `"private-etag"`, "strong", before, "", "", ""},
-		{"strong invalid date", `"private-etag"`, "strong", before, "private-date", "", ""},
-		{"weak changed date", `W/"private-etag"`, "weak", before, after, "last_modified", "1"},
-		{"absent changed date", "", "absent", before, after, "last_modified", "1"},
-		{"absent earlier date", "", "absent", after, before, "last_modified", "-1"},
-		{"absent added date", "", "absent", "", after, "last_modified_added", "unavailable"},
-		{"absent removed date", "", "absent", before, "", "last_modified_removed", "unavailable"},
-		{"equivalent RFC850", "", "absent", "Sunday, 06-Nov-94 08:49:37 GMT", before, "", ""},
-		{"equivalent asctime", "", "absent", "Sun Nov  6 08:49:37 1994", before, "", ""},
-		{"weak equivalent date", `W/"private-etag"`, "weak", before, "Sunday, 06-Nov-94 08:49:37 GMT", "", ""},
-		{"invalid unchanged date", "", "absent", "private-date", "private-date", "", ""},
-		{"invalid changed date", "", "absent", "private-date", "private-other-date", "last_modified", "unavailable"},
-		{"no validators", "", "absent", "", "", "", ""},
-		{"weak tag only", `W/"private-etag"`, "weak", "", "", "", ""},
-		{"wildcard not identity", "*", "invalid", before, after, "last_modified", "1"},
-		{"unquoted not identity", "private-etag", "invalid", before, after, "last_modified", "1"},
-		{"tag list not identity", `"private-etag", "another"`, "invalid", before, after, "last_modified", "1"},
+		{"strong changed date", `"private-etag"`, `"private-etag"`, "strong", before, after, ""},
+		{"strong added date", `"private-etag"`, `"private-etag"`, "strong", "", after, ""},
+		{"strong removed date", `"private-etag"`, `"private-etag"`, "strong", before, "", ""},
+		{"strong invalid date", `"private-etag"`, `"private-etag"`, "strong", before, "private-date", ""},
+		{"weak changed date", `W/"private-etag"`, `W/"private-etag"`, "weak", before, after, ""},
+		{"absent changed date across CDN slices", "", "", "absent", before, after, ""},
+		{"absent earlier date across CDN slices", "", "", "absent", after, before, ""},
+		{"absent added date", "", "", "absent", "", after, ""},
+		{"absent removed date", "", "", "absent", before, "", ""},
+		{"invalid changed date", "", "", "absent", "private-date", "private-other-date", ""},
+		{"no validators", "", "", "absent", "", "", ""},
+		{"weak tag only", `W/"private-etag"`, `W/"private-etag"`, "weak", "", "", ""},
+		{"wildcard not strong", "*", "*", "invalid", before, after, ""},
+		{"unquoted not strong", "private-etag", "private-etag", "invalid", before, after, ""},
+		{"tag list not strong", `"private-etag", "another"`, `"private-etag", "another"`, "invalid", before, after, ""},
+		{"etag added", "", `"private-etag"`, "absent", before, after, "etag_added"},
+		{"etag removed", `"private-etag"`, "", "strong", before, before, "etag_removed"},
+		{"weak etag changed", `W/"private-etag"`, `W/"other-etag"`, "weak", before, before, "etag"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newTestPlugin(t, asrTestConfig(t, "openai"))
@@ -289,26 +288,26 @@ func TestAudioRangeValidatorSemantics(t *testing.T) {
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				resp := serveAudioRange(r, bytes.Repeat([]byte("a"), 64))
 				resp.Header.Del("ETag")
-				if tc.tag != "" {
-					resp.Header.Set("ETag", tc.tag)
-				}
-				modified := tc.before
+				tag := tc.beforeTag
+				modified := tc.beforeDate
 				calls++
 				if calls == 1 {
 					if r.Header.Get("If-Match") != "" || r.Header.Get("If-Unmodified-Since") != "" {
 						t.Error("first request fabricated a precondition")
 					}
 				} else {
-					modified = tc.after
-					match, since := "", ""
+					tag = tc.afterTag
+					modified = tc.afterDate
+					match := ""
 					if tc.kind == "strong" {
-						match = tc.tag
-					} else if date, err := http.ParseTime(tc.before); err == nil {
-						since = date.UTC().Format(http.TimeFormat)
+						match = tc.beforeTag
 					}
-					if r.Header.Get("If-Match") != match || r.Header.Get("If-Unmodified-Since") != since {
+					if r.Header.Get("If-Match") != match || r.Header.Get("If-Unmodified-Since") != "" {
 						t.Error("incorrect validator precondition")
 					}
+				}
+				if tag != "" {
+					resp.Header.Set("ETag", tag)
 				}
 				if modified != "" {
 					resp.Header.Set("Last-Modified", modified)
@@ -327,14 +326,14 @@ func TestAudioRangeValidatorSemantics(t *testing.T) {
 			wantBytes := int64(16)
 			if tc.field == "" {
 				if err != nil {
-					t.Fatalf("equivalent identity rejected: %v", err)
+					t.Fatalf("valid range sequence rejected: %v", err)
 				}
 			} else {
 				wantBytes = 8
 				if err == nil {
-					t.Fatal("changed fallback validator accepted")
+					t.Fatal("changed ETag validator accepted")
 				}
-				for _, want := range []string{"fields=" + tc.field, "etag=" + tc.kind, "range=8-15", "requests=2 bytes=8", "last_modified_delta_seconds=" + tc.delta} {
+				for _, want := range []string{"fields=" + tc.field, "etag=" + tc.kind, "range=8-15", "requests=2 bytes=8"} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("missing diagnostic %q: %v", want, err)
 					}
